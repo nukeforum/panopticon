@@ -45,9 +45,8 @@ func botLoginSet() map[string]bool {
 }
 
 // isBot reports whether an author is automation. Prefers the GraphQL
-// __typename == "Bot" signal when available; otherwise (e.g. the SELF gh pr list
-// author objects, which carry only a login) falls back to the login
-// denylist/pattern.
+// __typename == "Bot" signal when available; otherwise (an author with only a
+// login, e.g. from `gh pr view`) falls back to the login denylist/pattern.
 func isBot(login, typename string, deny map[string]bool) bool {
 	if typename == "Bot" {
 		return true
@@ -124,28 +123,25 @@ func (a *App) runGh(args ...string) (stdout []byte, stderr string, err error) {
 	return stdout, stderr, err
 }
 
-// selfPRFields are the per-PR fields fetched for each of the user's own PRs.
-const selfPRFields = "number,title,url,headRefName,baseRefName,isDraft,reviewDecision,mergeStateStatus,updatedAt,statusCheckRollup,reviews,comments,latestReviews"
+// selfPRFields are the per-PR fields `gh pr view` fetches on the fallback path (a
+// PR whose check rollup overflows one GraphQL page — see gatherSelf).
+const selfPRFields = "number,title,url,headRefName,baseRefName,isDraft,reviewDecision,mergeStateStatus,updatedAt,statusCheckRollup,reviews,comments"
 
-// selfPRConcurrency bounds parallel `gh pr view` calls.
+// selfPRConcurrency bounds parallel fallback `gh pr view` calls.
 const selfPRConcurrency = 6
 
-// fetchSelfPRsRaw lists the user's open PR numbers using listArgs (which must
-// request only `--json number`), then fetches each PR's full detail via
-// `gh pr view` in parallel. It returns a JSON array in the same shape the old
-// single heavy `gh pr list` call produced, so parseSelfPRs is unchanged.
-func (a *App) fetchSelfPRsRaw(listArgs []string) ([]byte, string, error) {
-	listRaw, listErr, err := a.runGh(listArgs...)
-	if err != nil {
-		return nil, listErr, err
-	}
-	var nums []struct {
-		Number int `json:"number"`
-	}
-	if err := json.Unmarshal(listRaw, &nums); err != nil {
-		return nil, string(listRaw), fmt.Errorf("parse PR number list: %v", err)
-	}
+// SELF detail is fetched as batched GraphQL: selfBatchSize PRs per query (measured
+// against GitHub on 88 PRs: 10/query ≈ 4s; 50/query timed out; 88/query returned
+// partial data with resource-limit errors), selfBatchConcurrency queries in flight.
+const (
+	selfBatchSize        = 10
+	selfBatchConcurrency = 3
+)
 
+// fetchSelfPRViews fetches each PR's full detail via `gh pr view` in parallel (gh
+// pages every connection, so this is exact for any size) and returns a JSON array in
+// the shape parseSelfPRs reads, in nums order.
+func (a *App) fetchSelfPRViews(nums []int) ([]byte, string, error) {
 	type result struct {
 		raw []byte
 		se  string
@@ -162,25 +158,143 @@ func (a *App) fetchSelfPRsRaw(listArgs []string) ([]byte, string, error) {
 			defer func() { <-sem }()
 			raw, se, err := a.runGh("pr", "view", strconv.Itoa(num), "--repo", a.Repo, "--json", selfPRFields)
 			results[i] = result{raw: bytes.TrimSpace(raw), se: se, err: err}
-		}(i, n.Number)
+		}(i, n)
 	}
 	wg.Wait()
 
 	var buf bytes.Buffer
 	buf.WriteByte('[')
-	first := true
 	for i, r := range results {
 		if r.err != nil {
-			return nil, fmt.Sprintf("gh pr view %d: %s", nums[i].Number, r.se), fmt.Errorf("gh pr view %d failed: %v", nums[i].Number, r.err)
+			return nil, fmt.Sprintf("gh pr view %d: %s", nums[i], r.se), fmt.Errorf("gh pr view %d failed: %v", nums[i], r.err)
 		}
-		if !first {
+		if i > 0 {
 			buf.WriteByte(',')
 		}
-		first = false
 		buf.Write(r.raw)
 	}
 	buf.WriteByte(']')
 	return buf.Bytes(), "", nil
+}
+
+// gatherSelf builds the SELF facts: list the open PR numbers (cheap — numbers only;
+// heavy fields on the list call exceed GitHub's resource limits), then fetch detail +
+// waitingFeedback for selfBatchSize PRs per batched GraphQL query. A PR whose check
+// rollup has more than one page (>100 contexts) has its checks re-fetched via `gh pr
+// view`, which pages, so a failing check can never be silently cut off.
+func (a *App) gatherSelf(ts, me string, now time.Time, deny map[string]bool) ([]PRFact, error) {
+	listArgs := []string{"pr", "list", "--repo", a.Repo, "--author", "@me", "--state", "open", "--limit", "100",
+		"--json", "number"}
+	listRaw, listErr, err := a.runGh(listArgs...)
+	if err != nil {
+		a.writeLastError(ts, "gh pr list failed: "+err.Error(), "gh "+strings.Join(listArgs, " "), listErr)
+		return nil, fmt.Errorf("gh pr list failed: %v", err)
+	}
+	var listed []struct {
+		Number int `json:"number"`
+	}
+	if err := json.Unmarshal(listRaw, &listed); err != nil {
+		a.writeLastError(ts, "parse PR number list: "+err.Error(), "gh "+strings.Join(listArgs, " "), string(listRaw))
+		return nil, fmt.Errorf("parse PR number list: %v", err)
+	}
+	if len(listed) == 0 {
+		return nil, nil
+	}
+	nums := make([]int, len(listed))
+	for i, l := range listed {
+		nums[i] = l.Number
+	}
+
+	type batch struct {
+		raw []byte
+		se  string
+		err error
+	}
+	var chunks [][]int
+	for i := 0; i < len(nums); i += selfBatchSize {
+		chunks = append(chunks, nums[i:min(i+selfBatchSize, len(nums))])
+	}
+	owner, name := splitRepo(a.Repo)
+	results := make([]batch, len(chunks))
+	sem := make(chan struct{}, selfBatchConcurrency)
+	var wg sync.WaitGroup
+	for i, c := range chunks {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, c []int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			raw, se, err := a.runGh("api", "graphql", "-f", "query="+buildSelfGraphQL(owner, name, c))
+			results[i] = batch{raw: raw, se: se, err: err}
+		}(i, c)
+	}
+	wg.Wait()
+
+	details := map[int]selfDetail{}
+	waiting := map[int]bool{}
+	for i, r := range results {
+		what := fmt.Sprintf("gh api graphql -f query=<self batch %d/%d: PRs %v>", i+1, len(chunks), chunks[i])
+		if r.err != nil {
+			a.writeLastError(ts, "gh api graphql (self) failed: "+r.err.Error(), what, r.se)
+			return nil, fmt.Errorf("gh api graphql (self) failed: %v", r.err)
+		}
+		d, perr := parseSelfDetails(r.raw)
+		if perr == nil {
+			var w map[int]bool
+			if w, perr = parseSelfGraphQL(r.raw, deny, me); perr == nil {
+				for n, v := range w {
+					waiting[n] = v
+				}
+			}
+		}
+		if perr != nil {
+			a.writeLastError(ts, "parse self graphql: "+perr.Error(), what, string(r.raw))
+			return nil, fmt.Errorf("parse self graphql: %v", perr)
+		}
+		for n, v := range d {
+			details[n] = v
+		}
+	}
+
+	out := make([]PRFact, 0, len(nums))
+	idx := map[int]int{}
+	var overflow []int
+	for _, n := range nums {
+		d, ok := details[n]
+		if !ok {
+			// A listed PR the batch returned no data for: never drop it silently (it
+			// would read as merged/closed) — fail the gather loudly instead.
+			a.writeLastError(ts, fmt.Sprintf("self graphql returned no data for PR #%d", n), "gh api graphql -f query=<self batched>", "")
+			return nil, fmt.Errorf("self graphql returned no data for PR #%d", n)
+		}
+		if d.moreChecks {
+			overflow = append(overflow, n)
+		}
+		f := selfFact(d.pr, d.comments, d.reviews, me, now, deny)
+		f.WaitingFeedback = waiting[n]
+		idx[n] = len(out)
+		out = append(out, f)
+	}
+
+	if len(overflow) > 0 {
+		raw, se, err := a.fetchSelfPRViews(overflow)
+		if err != nil {
+			a.writeLastError(ts, "gh pr view (check-rollup overflow) failed: "+err.Error(), "gh pr view <n> --json "+selfPRFields, se)
+			return nil, err
+		}
+		exact, perr := parseSelfPRs(raw, me, now, deny)
+		if perr != nil {
+			a.writeLastError(ts, "parse self PRs: "+perr.Error(), "gh pr view <n> --json "+selfPRFields, string(raw))
+			return nil, fmt.Errorf("parse self PRs: %v", perr)
+		}
+		// Take ONLY the check results from the exact fetch: everything else the batch
+		// already has completely, and with __typename bot detection pr view lacks.
+		for _, e := range exact {
+			f := &out[idx[e.Number]]
+			f.Fails, f.FailDetails = e.Fails, e.FailDetails
+		}
+	}
+	return out, nil
 }
 
 // ---- Gather: the only collector -------------------------------------------
@@ -223,44 +337,9 @@ func (a *App) Gather() (Facts, error) {
 		return Facts{}, fmt.Errorf("could not resolve GitHub login (gh not authenticated?): %s", loginDiag)
 	}
 
-	// SELF (one call).
-	// A single `gh pr list --json <heavy fields>` over ~100 PRs exceeds GitHub's
-	// GraphQL resource limits, so list only the numbers (cheap) and then fetch
-	// each PR's details separately with bounded concurrency.
-	selfArgs := []string{"pr", "list", "--repo", a.Repo, "--author", "@me", "--state", "open", "--limit", "100",
-		"--json", "number"}
-	selfRaw, selfErr, err := a.fetchSelfPRsRaw(selfArgs)
+	selfPRs, err := a.gatherSelf(ts, me, now, deny)
 	if err != nil {
-		a.writeLastError(ts, "gh pr list failed: "+err.Error(), "gh "+strings.Join(selfArgs, " "), selfErr)
-		return Facts{}, fmt.Errorf("gh pr list failed: %v", err)
-	}
-	selfPRs, perr := parseSelfPRs(selfRaw, me, now, deny)
-	if perr != nil {
-		a.writeLastError(ts, "parse self PRs: "+perr.Error(), "gh "+strings.Join(selfArgs, " "), string(selfRaw))
-		return Facts{}, fmt.Errorf("parse self PRs: %v", perr)
-	}
-
-	// waitingFeedback per SELF PR: one batched GraphQL over the SELF numbers.
-	if len(selfPRs) > 0 {
-		nums := make([]int, 0, len(selfPRs))
-		for _, p := range selfPRs {
-			nums = append(nums, p.Number)
-		}
-		owner, name := splitRepo(a.Repo)
-		q := buildSelfGraphQL(owner, name, nums)
-		raw, se, err := a.runGh("api", "graphql", "-f", "query="+q)
-		if err != nil {
-			a.writeLastError(ts, "gh api graphql (self) failed: "+err.Error(), "gh api graphql -f query=<self batched>", se)
-			return Facts{}, fmt.Errorf("gh api graphql (self) failed: %v", err)
-		}
-		waiting, gerr := parseSelfGraphQL(raw, deny, me)
-		if gerr != nil {
-			a.writeLastError(ts, "parse self graphql: "+gerr.Error(), "gh api graphql -f query=<self batched>", string(raw))
-			return Facts{}, fmt.Errorf("parse self graphql: %v", gerr)
-		}
-		for i := range selfPRs {
-			selfPRs[i].WaitingFeedback = waiting[selfPRs[i].Number]
-		}
+		return Facts{}, err
 	}
 
 	// OTHERS (reviewed-by ∪ commenter, minus self-authored).
@@ -362,34 +441,44 @@ type ghAuthor struct {
 	Typename string `json:"__typename"`
 }
 
+// ghCheck is one statusCheckRollup context: a CheckRun (status/conclusion/name/
+// detailsUrl) or a StatusContext (state/context/targetUrl). gh pr view and GraphQL
+// use the same field names.
+type ghCheck struct {
+	Typename   string `json:"__typename"`
+	Status     string `json:"status"`     // CheckRun: QUEUED/IN_PROGRESS/COMPLETED
+	Conclusion string `json:"conclusion"` // CheckRun: SUCCESS/FAILURE/…
+	State      string `json:"state"`      // StatusContext: SUCCESS/PENDING/FAILURE/ERROR/EXPECTED
+	Name       string `json:"name"`
+	Context    string `json:"context"`
+	DetailsURL string `json:"detailsUrl"` // CheckRun build link (Buildkite)
+	TargetURL  string `json:"targetUrl"`  // StatusContext build link (Buildkite)
+}
+
+type ghReview struct {
+	Author      ghAuthor `json:"author"`
+	SubmittedAt string   `json:"submittedAt"`
+}
+
+type ghComment struct {
+	Author    ghAuthor `json:"author"`
+	CreatedAt string   `json:"createdAt"`
+}
+
+// ghSelfPR is one SELF PR's detail in `gh pr view --json` shape.
 type ghSelfPR struct {
-	Number            int    `json:"number"`
-	Title             string `json:"title"`
-	URL               string `json:"url"`
-	HeadRefName       string `json:"headRefName"`
-	BaseRefName       string `json:"baseRefName"`
-	IsDraft           bool   `json:"isDraft"`
-	ReviewDecision    string `json:"reviewDecision"`
-	MergeStateStatus  string `json:"mergeStateStatus"`
-	UpdatedAt         string `json:"updatedAt"`
-	StatusCheckRollup []struct {
-		Typename   string `json:"__typename"`
-		Status     string `json:"status"`     // CheckRun: QUEUED/IN_PROGRESS/COMPLETED
-		Conclusion string `json:"conclusion"` // CheckRun: SUCCESS/FAILURE/…
-		State      string `json:"state"`      // StatusContext: SUCCESS/PENDING/FAILURE/ERROR/EXPECTED
-		Name       string `json:"name"`
-		Context    string `json:"context"`
-		DetailsURL string `json:"detailsUrl"` // CheckRun build link (Buildkite)
-		TargetURL  string `json:"targetUrl"`  // StatusContext build link (Buildkite)
-	} `json:"statusCheckRollup"`
-	Reviews []struct {
-		Author      ghAuthor `json:"author"`
-		SubmittedAt string   `json:"submittedAt"`
-	} `json:"reviews"`
-	Comments []struct {
-		Author    ghAuthor `json:"author"`
-		CreatedAt string   `json:"createdAt"`
-	} `json:"comments"`
+	Number            int         `json:"number"`
+	Title             string      `json:"title"`
+	URL               string      `json:"url"`
+	HeadRefName       string      `json:"headRefName"`
+	BaseRefName       string      `json:"baseRefName"`
+	IsDraft           bool        `json:"isDraft"`
+	ReviewDecision    string      `json:"reviewDecision"`
+	MergeStateStatus  string      `json:"mergeStateStatus"`
+	UpdatedAt         string      `json:"updatedAt"`
+	StatusCheckRollup []ghCheck   `json:"statusCheckRollup"`
+	Reviews           []ghReview  `json:"reviews"`
+	Comments          []ghComment `json:"comments"`
 }
 
 var successConclusions = map[string]bool{"SUCCESS": true, "NEUTRAL": true, "SKIPPED": true}
@@ -411,63 +500,150 @@ func checkFailing(status, conclusion, state string) bool {
 	return state == "FAILURE" || state == "ERROR"
 }
 
-// parseSelfPRs computes SELF PRFacts from `gh pr list --json …` output.
+// parseSelfPRs computes SELF PRFacts from `gh pr view --json …` output (an array).
+// gh pages every connection, so the comment/review counts are the slice lengths.
 func parseSelfPRs(raw []byte, me string, now time.Time, deny map[string]bool) ([]PRFact, error) {
 	var list []ghSelfPR
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return nil, err
 	}
-	staleBefore := now.Add(-staleCutoff)
 	out := make([]PRFact, 0, len(list))
 	for _, p := range list {
-		var fails []string
-		var failDetails []CheckRef
-		for _, ch := range p.StatusCheckRollup {
-			if checkFailing(ch.Status, ch.Conclusion, ch.State) {
-				name := ch.Name
-				if name == "" {
-					name = ch.Context
-				}
-				fails = append(fails, name)
-				url := ch.DetailsURL
-				if url == "" {
-					url = ch.TargetURL
-				}
-				failDetails = append(failDetails, CheckRef{Name: name, URL: url})
+		out = append(out, selfFact(p, len(p.Comments), len(p.Reviews), me, now, deny))
+	}
+	return out, nil
+}
+
+// selfFact computes one SELF PRFact. comments/reviews are the TOTAL counts (the
+// newFeedback diff signal) — on the GraphQL path p carries only the latest page of
+// nodes, which still holds the newest timestamps the activity fields need.
+func selfFact(p ghSelfPR, comments, reviews int, me string, now time.Time, deny map[string]bool) PRFact {
+	var fails []string
+	var failDetails []CheckRef
+	for _, ch := range p.StatusCheckRollup {
+		if checkFailing(ch.Status, ch.Conclusion, ch.State) {
+			name := ch.Name
+			if name == "" {
+				name = ch.Context
+			}
+			fails = append(fails, name)
+			url := ch.DetailsURL
+			if url == "" {
+				url = ch.TargetURL
+			}
+			failDetails = append(failDetails, CheckRef{Name: name, URL: url})
+		}
+	}
+	var lastReview, myLast, otherLast string
+	for _, r := range p.Reviews {
+		if r.SubmittedAt != "" && r.SubmittedAt > lastReview {
+			lastReview = r.SubmittedAt
+		}
+		switch {
+		case r.Author.Login == me:
+			myLast = maxTS(myLast, r.SubmittedAt)
+		case !isBot(r.Author.Login, r.Author.Typename, deny):
+			otherLast = maxTS(otherLast, r.SubmittedAt)
+		}
+	}
+	for _, c := range p.Comments {
+		switch {
+		case c.Author.Login == me:
+			myLast = maxTS(myLast, c.CreatedAt)
+		case !isBot(c.Author.Login, c.Author.Typename, deny):
+			otherLast = maxTS(otherLast, c.CreatedAt)
+		}
+	}
+	stale := false
+	if t, err := time.Parse(time.RFC3339, p.UpdatedAt); err == nil {
+		stale = t.Before(now.Add(-staleCutoff))
+	}
+	return PRFact{
+		Number: p.Number, AuthoredByMe: true, Title: p.Title, URL: p.URL, Branch: p.HeadRefName, Base: p.BaseRefName,
+		IsDraft: p.IsDraft, RD: p.ReviewDecision, MS: p.MergeStateStatus,
+		C: comments, R: reviews,
+		LastReview: strOrNil(lastReview), Fails: fails, Stale: stale,
+		MyLastActivityAt: strOrNil(myLast), LatestOthersActivityAt: strOrNil(otherLast),
+		FailDetails: failDetails,
+	}
+}
+
+// selfDetail is one PR's parsed batched-GraphQL detail.
+type selfDetail struct {
+	pr                ghSelfPR // latest-page nodes in gh pr view shape
+	comments, reviews int      // totalCounts
+	moreChecks        bool     // check rollup overflowed its page → refetch via gh pr view
+}
+
+// ghSelfDetailResp is the detail half of the SELF batched query response (the
+// waitingFeedback half is read from the same bytes by parseSelfGraphQL).
+type ghSelfDetailResp struct {
+	Data map[string]struct {
+		PullRequest *struct {
+			Number           int    `json:"number"`
+			Title            string `json:"title"`
+			URL              string `json:"url"`
+			HeadRefName      string `json:"headRefName"`
+			BaseRefName      string `json:"baseRefName"`
+			IsDraft          bool   `json:"isDraft"`
+			ReviewDecision   string `json:"reviewDecision"`
+			MergeStateStatus string `json:"mergeStateStatus"`
+			UpdatedAt        string `json:"updatedAt"`
+			Commits          struct {
+				Nodes []struct {
+					Commit struct {
+						StatusCheckRollup *struct {
+							Contexts struct {
+								PageInfo struct {
+									HasNextPage bool `json:"hasNextPage"`
+								} `json:"pageInfo"`
+								Nodes []ghCheck `json:"nodes"`
+							} `json:"contexts"`
+						} `json:"statusCheckRollup"`
+					} `json:"commit"`
+				} `json:"nodes"`
+			} `json:"commits"`
+			Reviews struct {
+				TotalCount int        `json:"totalCount"`
+				Nodes      []ghReview `json:"nodes"`
+			} `json:"reviews"`
+			Comments struct {
+				TotalCount int         `json:"totalCount"`
+				Nodes      []ghComment `json:"nodes"`
+			} `json:"comments"`
+		} `json:"pullRequest"`
+	} `json:"data"`
+}
+
+// parseSelfDetails reads the per-PR detail out of a SELF batched query response,
+// keyed by PR number. A null pullRequest is omitted (the caller fails on a missing PR).
+func parseSelfDetails(raw []byte) (map[int]selfDetail, error) {
+	var resp ghSelfDetailResp
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, err
+	}
+	out := map[int]selfDetail{}
+	for alias, node := range resp.Data {
+		if !strings.HasPrefix(alias, "sf") || node.PullRequest == nil {
+			continue
+		}
+		pr := node.PullRequest
+		d := selfDetail{
+			pr: ghSelfPR{
+				Number: pr.Number, Title: pr.Title, URL: pr.URL, HeadRefName: pr.HeadRefName, BaseRefName: pr.BaseRefName,
+				IsDraft: pr.IsDraft, ReviewDecision: pr.ReviewDecision, MergeStateStatus: pr.MergeStateStatus, UpdatedAt: pr.UpdatedAt,
+				Reviews: pr.Reviews.Nodes, Comments: pr.Comments.Nodes,
+			},
+			comments: pr.Comments.TotalCount,
+			reviews:  pr.Reviews.TotalCount,
+		}
+		for _, c := range pr.Commits.Nodes {
+			if r := c.Commit.StatusCheckRollup; r != nil {
+				d.pr.StatusCheckRollup = append(d.pr.StatusCheckRollup, r.Contexts.Nodes...)
+				d.moreChecks = d.moreChecks || r.Contexts.PageInfo.HasNextPage
 			}
 		}
-		var lastReview, myLast, otherLast string
-		for _, r := range p.Reviews {
-			if r.SubmittedAt != "" && r.SubmittedAt > lastReview {
-				lastReview = r.SubmittedAt
-			}
-			switch {
-			case r.Author.Login == me:
-				myLast = maxTS(myLast, r.SubmittedAt)
-			case !isBot(r.Author.Login, r.Author.Typename, deny):
-				otherLast = maxTS(otherLast, r.SubmittedAt)
-			}
-		}
-		for _, c := range p.Comments {
-			switch {
-			case c.Author.Login == me:
-				myLast = maxTS(myLast, c.CreatedAt)
-			case !isBot(c.Author.Login, c.Author.Typename, deny):
-				otherLast = maxTS(otherLast, c.CreatedAt)
-			}
-		}
-		stale := false
-		if t, err := time.Parse(time.RFC3339, p.UpdatedAt); err == nil {
-			stale = t.Before(staleBefore)
-		}
-		out = append(out, PRFact{
-			Number: p.Number, AuthoredByMe: true, Title: p.Title, URL: p.URL, Branch: p.HeadRefName, Base: p.BaseRefName,
-			IsDraft: p.IsDraft, RD: p.ReviewDecision, MS: p.MergeStateStatus,
-			C: len(p.Comments), R: len(p.Reviews),
-			LastReview: strOrNil(lastReview), Fails: fails, Stale: stale,
-			MyLastActivityAt: strOrNil(myLast), LatestOthersActivityAt: strOrNil(otherLast),
-			FailDetails: failDetails,
-		})
+		out[pr.Number] = d
 	}
 	return out, nil
 }
@@ -639,14 +815,20 @@ func parseSelfGraphQL(raw []byte, deny map[string]bool, me string) (map[int]bool
 	return out, nil
 }
 
-// buildSelfGraphQL builds one aliased block per SELF PR: unresolved review
-// threads, the last commit date, and review/comment authors+timestamps.
+// buildSelfGraphQL builds one aliased block per SELF PR carrying everything SELF
+// needs: the PR detail (scalars, the last commit's check rollup, review/comment
+// totals + latest nodes) and the waitingFeedback inputs (unresolved review threads,
+// last commit date, review/comment authors+timestamps).
 func buildSelfGraphQL(owner, name string, numbers []int) string {
 	var sb strings.Builder
 	sb.WriteString("query{")
 	for _, n := range numbers {
 		sb.WriteString(fmt.Sprintf(
-			`sf%d: repository(owner:%q,name:%q){pullRequest(number:%d){reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}} commits(last:1){nodes{commit{committedDate}}} reviews(last:100){nodes{author{login __typename} submittedAt}} comments(last:100){nodes{author{login __typename} createdAt}}}} `,
+			`sf%d: repository(owner:%q,name:%q){pullRequest(number:%d){number title url headRefName baseRefName isDraft reviewDecision mergeStateStatus updatedAt `+
+				`reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}} `+
+				`commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}} `+
+				`reviews(last:100){totalCount nodes{author{login __typename} submittedAt}} `+
+				`comments(last:100){totalCount nodes{author{login __typename} createdAt}}}} `,
 			n, owner, name, n))
 	}
 	sb.WriteString("}")

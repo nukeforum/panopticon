@@ -165,16 +165,33 @@ EligibleJobs() → dispatch                              — watch only
 
 `me` is resolved once via `gh api user --jq .login`. Then:
 
-- **SELF (list, then per-PR, 6 in parallel):** one heavy `gh pr list` over ~100
-  PRs exceeds GitHub's GraphQL resource limits, so list numbers only, then fetch
-  each PR's detail:
+- **SELF (list, then batched GraphQL):** one heavy `gh pr list` over ~100
+  PRs exceeds GitHub's GraphQL resource limits, so list numbers only:
   ```
   gh pr list --repo <repo> --author "@me" --state open --limit 100 --json number
-  gh pr view <number> --repo <repo> \
-    --json number,title,url,headRefName,baseRefName,isDraft,reviewDecision,mergeStateStatus,updatedAt,statusCheckRollup,reviews,comments,latestReviews
   ```
+  then fetch every PR's detail **and** its `waitingFeedback` inputs in batched
+  `gh api graphql` queries — **10 PRs per query, 3 queries in flight** — one
+  aliased block per PR:
+  ```
+  sf<N>: repository(owner,name){pullRequest(number:N){
+    number title url headRefName baseRefName isDraft reviewDecision mergeStateStatus updatedAt
+    reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}}
+    commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100){pageInfo{hasNextPage}
+      nodes{__typename ...on CheckRun{name status conclusion detailsUrl} ...on StatusContext{context state targetUrl}}}}}}}
+    reviews(last:100){totalCount nodes{author{login __typename} submittedAt}}
+    comments(last:100){totalCount nodes{author{login __typename} createdAt}} }}
+  ```
+  The batch size was measured against GitHub on 88 open PRs: 10/query ≈ 4s,
+  25/query ≈ 6s, 50/query timed out, and all 88 in one query returned partial
+  data with resource-limit errors. A PR whose check rollup has a second page
+  (>100 contexts) has its checks (only) re-fetched exactly with `gh pr view <n> --json
+  number,title,url,headRefName,baseRefName,isDraft,reviewDecision,mergeStateStatus,updatedAt,statusCheckRollup,reviews,comments`
+  (gh pages every connection), so a failing check is never cut off. A listed
+  PR the batch returns no data for fails the gather rather than being dropped.
+
   Per PR the CLI computes: `rd`=reviewDecision, `ms`=mergeStateStatus,
-  `c`=len(comments), `r`=len(reviews), `lastReview`=max(reviews.submittedAt),
+  `c`=comments.totalCount, `r`=reviews.totalCount, `lastReview`=max(reviews.submittedAt),
   `fails`=failing statusCheckRollup entries (name, else context), where a
   check is failing if it is a CheckRun with `status==COMPLETED` and
   `conclusion ∉ {SUCCESS,NEUTRAL,SKIPPED}`, **or** a StatusContext with
@@ -182,11 +199,12 @@ EligibleJobs() → dispatch                              — watch only
   commonly report this way; a PENDING/EXPECTED StatusContext or IN_PROGRESS
   CheckRun is not yet failing), `stale`=updatedAt older than 18h, `isDraft`,
   `branch`=headRefName (resolved to a worktree path on the SELF row's second
-  line — see below), `myLastActivityAt`=max of my reviews/comments,
-  `latestOthersActivityAt`=max of non-me, non-bot reviews/comments.
-- **SELF `waitingFeedback` (one batched GraphQL):** one aliased
-  `sf<N>: repository(owner,name){pullRequest(number:N){ reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}} commits(last:1){...} reviews(...) comments(...) }}`
-  block per SELF PR. `waitingFeedback` = **(any unresolved review thread —
+  line — see below), `base`=baseRefName (handed to job sessions),
+  `myLastActivityAt`=max of my reviews/comments,
+  `latestOthersActivityAt`=max of non-me, non-bot reviews/comments (the
+  latest 100 of each carry the newest timestamps).
+
+  `waitingFeedback` = **(any unresolved review thread —
   `isResolved==false`, ignoring `isOutdated==true` — with a non-bot,
   non-author author)** OR **(any non-bot human comment/review after the PR's
   last commit, excluding the PR's own author)** — i.e. feedback is sitting in
@@ -214,9 +232,11 @@ EligibleJobs() → dispatch                              — watch only
   your query". Deterministic failures (auth, a bad query, a missing PR) fail
   immediately. A gather is still all-or-nothing once retries are exhausted.
 
-Field shapes were verified against the installed `gh` (2.97.0): `gh pr list`
-review/comment authors carry only `login` (so SELF bot detection is
-login-based), `statusCheckRollup` entries are one of two shapes — a CheckRun
+Field shapes were verified against the installed `gh` (2.97.0) and the live
+GraphQL API: `gh pr view` review/comment authors carry only `login` (which is why the
+overflow fallback takes only checks from it — the batched path has
+`__typename`, which is how e.g. `flip-ci` is recognized as a bot),
+`mergeStateStatus` needs no preview header, `statusCheckRollup` entries are one of two shapes — a CheckRun
 carries `__typename`/`status`/`conclusion`/`name`/`detailsUrl`, a
 StatusContext carries `__typename`/`state`/`context`/`targetUrl` (no
 status/conclusion) — the GraphQL author nodes carry `__typename`
@@ -859,7 +879,7 @@ internal/core/               framework-independent logic (unit-tested)
   app.go                    App struct + NewApp (env>config>default resolution, notifier detection)
   interval.go               interval parsing + clamp
   repo.go                   repo resolution / precedence / validity
-  gather.go                 native gh gather (SELF pr list + waitingFeedback graphql, OTHERS search+graphql), bot detection, gh runner
+  gather.go                 native gh gather (SELF pr list + batched detail/waitingFeedback graphql w/ pr-view overflow fallback, OTHERS search+graphql), bot detection, gh runner (transient retry)
   diag.go                   last-error + debug-log helpers
   derive.go                 facts -> render + persistence model (+ DirtySelf/CIFailures/FeedbackSelf)
   notify.go                 notification command construction + firing

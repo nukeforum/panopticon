@@ -229,7 +229,8 @@ func TestParseSelfGraphQLSelfThreadExcluded(t *testing.T) {
 
 func TestBuildSelfGraphQL(t *testing.T) {
 	q := buildSelfGraphQL("acme", "widgets", []int{9})
-	for _, want := range []string{"sf9: repository(owner:\"acme\",name:\"widgets\")", "reviewThreads(first:100)", "isResolved isOutdated", "commits(last:1)"} {
+	for _, want := range []string{"sf9: repository(owner:\"acme\",name:\"widgets\")", "reviewThreads(first:100)", "isResolved isOutdated", "commits(last:1)",
+		"baseRefName", "mergeStateStatus", "statusCheckRollup{contexts(first:100){pageInfo{hasNextPage}", "reviews(last:100){totalCount", "comments(last:100){totalCount"} {
 		if !contains(q, want) {
 			t.Errorf("self graphql query missing %q: %s", want, q)
 		}
@@ -240,19 +241,18 @@ func TestBuildSelfGraphQL(t *testing.T) {
 // (PANOPTICON_GH), with no network.
 func TestGatherViaFakeGh(t *testing.T) {
 	bin := t.TempDir()
-	selfViewJSON := `{"number":5,"title":"self pr","url":"https://gh/5","isDraft":false,"reviewDecision":"APPROVED","mergeStateStatus":"CLEAN","updatedAt":"2026-08-12T23:00:00Z","statusCheckRollup":[],"reviews":[{"author":{"login":"reviewer"},"submittedAt":"2026-08-11T00:00:00Z"}],"comments":[]}`
 	reviewedJSON := `[{"number":100,"title":"other pr","url":"https://gh/100","author":{"login":"other","is_bot":false,"type":"User"}}]`
 	graphqlJSON := `{"data":{"pr100":{"pullRequest":{"reviews":{"nodes":[{"author":{"login":"me","__typename":"User"},"submittedAt":"2026-05-01T00:00:00Z"}]},"comments":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-01T00:00:00Z"}}]}}}}}`
-	selfGraphqlJSON := `{"data":{"sf5":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer","__typename":"User"}}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-10T00:00:00Z"}}]},"reviews":{"nodes":[]},"comments":{"nodes":[]}}}}}`
+	selfGraphqlJSON := `{"data":{"sf5":{"pullRequest":{"number":5,"title":"self pr","url":"https://gh/5","headRefName":"feat","baseRefName":"develop","isDraft":false,"reviewDecision":"APPROVED","mergeStateStatus":"CLEAN","updatedAt":"2026-08-12T23:00:00Z","reviewThreads":{"nodes":[{"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer","__typename":"User"}}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-10T00:00:00Z","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}]},"reviews":{"totalCount":1,"nodes":[{"author":{"login":"reviewer","__typename":"User"},"submittedAt":"2026-08-11T00:00:00Z"}]},"comments":{"totalCount":0,"nodes":[]}}}}}`
 
 	script := `#!/bin/bash
 sub="$1 $2"
 case "$sub" in
-  "pr list") echo '[{"number":5}]' ;;
-  "pr view") cat <<'J'
-` + selfViewJSON + `
-J
-  ;;
+  "pr list")
+    # The list must request numbers only (heavy fields exceed GitHub's resource limits).
+    if printf '%s ' "$@" | grep -q 'statusCheckRollup'; then echo 'Resource limits for this query exceeded' >&2; exit 1; fi
+    echo '[{"number":5}]' ;;
+  "pr view") echo 'pr view must not be called (detail comes from batched graphql)' >&2; exit 1 ;;
   "search prs")
     if printf '%s ' "$@" | grep -q -- '--reviewed-by'; then
 cat <<'J'
@@ -305,7 +305,7 @@ esac
 			other = &facts.PRs[i]
 		}
 	}
-	if self == nil || self.Number != 5 || self.RD != "APPROVED" || self.MS != "CLEAN" {
+	if self == nil || self.Number != 5 || self.RD != "APPROVED" || self.MS != "CLEAN" || self.R != 1 || self.Base != "develop" {
 		t.Errorf("self fact wrong: %+v", self)
 	}
 	if self == nil || !self.WaitingFeedback {
@@ -322,18 +322,12 @@ esac
 	}
 }
 
-// TestFetchSelfPRsRawPagesPerPR guards the GraphQL resource-limit fix: the list
-// call must request only PR numbers (the fake fails if heavy fields are asked
-// for), and each PR's detail must come from its own `pr view` call.
-func TestFetchSelfPRsRawPagesPerPR(t *testing.T) {
+// TestFetchSelfPRViewsInOrder: the overflow fallback fetches each PR's exact detail
+// via its own `pr view` and returns them as one JSON array in the requested order.
+func TestFetchSelfPRViewsInOrder(t *testing.T) {
 	bin := t.TempDir()
 	script := `#!/bin/bash
 case "$1 $2" in
-  "pr list")
-    if printf '%s ' "$@" | grep -q 'statusCheckRollup'; then
-      echo 'Resource limits for this query exceeded' >&2; exit 1
-    fi
-    echo '[{"number":11},{"number":12},{"number":13}]' ;;
   "pr view") echo "{\"number\":$3,\"title\":\"pr $3\"}" ;;
   *) echo '' ;;
 esac
@@ -346,9 +340,9 @@ esac
 	dir := t.TempDir()
 	a := &App{Dir: dir, DebugLog: filepath.Join(dir, "dbg.log"), Out: &bytes.Buffer{}, Err: &bytes.Buffer{}, Repo: "acme/widgets"}
 
-	raw, _, err := a.fetchSelfPRsRaw([]string{"pr", "list", "--json", "number"})
+	raw, _, err := a.fetchSelfPRViews([]int{11, 12, 13})
 	if err != nil {
-		t.Fatalf("fetchSelfPRsRaw: %v", err)
+		t.Fatalf("fetchSelfPRViews: %v", err)
 	}
 	var got []struct {
 		Number int    `json:"number"`
