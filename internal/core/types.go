@@ -1,0 +1,165 @@
+// Package core holds the framework-independent logic ported from panopticon.sh:
+// interval parsing, repo resolution, the collector pipeline (unwrap / fence-strip
+// / brace-slice / balance-repair / schema-guard / bounded retry), the facts->
+// derive transform, notification construction, and state/config persistence.
+//
+// None of this imports Bubble Tea; the TUI (package tui) and main both build on it.
+package core
+
+// PRFact is one record from the collector's `prs` array. SELF records populate
+// the review/merge/CI fields; OTHERS records populate only the OTHERS subset.
+type PRFact struct {
+	Number                 int        `json:"number"`
+	AuthoredByMe           bool       `json:"authoredByMe"`
+	Title                  string     `json:"title"`
+	URL                    string     `json:"url"`
+	Branch                 string     `json:"branch,omitempty"` // headRefName (SELF PRs) — for worktree lookup
+	IsDraft                bool       `json:"isDraft"`
+	RD                     string     `json:"rd"`
+	MS                     string     `json:"ms"`
+	C                      int        `json:"c"`
+	R                      int        `json:"r"`
+	LastReview             *string    `json:"lastReview"`
+	Fails                  []string   `json:"fails"`
+	Stale                  bool       `json:"stale"`
+	MyLastActivityAt       *string    `json:"myLastActivityAt"`
+	LatestOthersActivityAt *string    `json:"latestOthersActivityAt"`
+	LastCommitAt           *string    `json:"lastCommitAt"`
+	WaitingFeedback        bool       `json:"waitingFeedback"`
+	FailDetails            []CheckRef `json:"failDetails,omitempty"` // failing checks + Buildkite build links
+}
+
+// CheckRef is a failing status check and the build URL to triage it.
+type CheckRef struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// CIFailure is the CI-triage dispatch signal for one SELF PR: its current failing
+// check names (the debounce signature) and the Buildkite build URL(s).
+type CIFailure struct {
+	Number int
+	Checks []string
+	URLs   []string
+}
+
+// Facts is the whole collector JSON object (the facts contract).
+type Facts struct {
+	GeneratedAt   string   `json:"generatedAt"`
+	PRs           []PRFact `json:"prs"`
+	Notifications []Notif  `json:"notifications"`
+}
+
+// Notif is both a model-authored notification and a CLI-derived one.
+type Notif struct {
+	Emoji   string `json:"emoji"`
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Message string `json:"message"`
+}
+
+// PriorState is the prior per-PR state keyed by PR-number string. It is exported
+// as an alias so callers (the TUI) can hold and pass it through Derive /
+// ComputeMergedClosed without needing to construct the unexported element type.
+type PriorState = map[string]priorRec
+
+// priorRec is a permissive read of a stored per-PR state record. Zero values
+// stand in for jq's `// 0` / `// ""` / `// false` / `// []` defaults.
+type priorRec struct {
+	MS                     string   `json:"ms"`
+	C                      int      `json:"c"`
+	R                      int      `json:"r"`
+	LastReview             *string  `json:"lastReview"`
+	Fails                  []string `json:"fails"`
+	Stale                  bool     `json:"stale"`
+	RD                     string   `json:"rd"`
+	ResponseSinceMyComment bool     `json:"responseSinceMyComment"`
+	CommitsSinceMyComment  bool     `json:"commitsSinceMyComment"`
+}
+
+// selfState is the persisted SELF record shape (drop-in with the bash schema).
+type selfState struct {
+	AuthoredByMe           bool     `json:"authoredByMe"`
+	IsDraft                bool     `json:"isDraft"`
+	RD                     string   `json:"rd"`
+	MS                     string   `json:"ms"`
+	C                      int      `json:"c"`
+	R                      int      `json:"r"`
+	LastReview             *string  `json:"lastReview"`
+	Fails                  []string `json:"fails"`
+	Stale                  bool     `json:"stale"`
+	MyLastActivityAt       *string  `json:"myLastActivityAt"`
+	LatestOthersActivityAt *string  `json:"latestOthersActivityAt"`
+	ResponseSinceMyComment bool     `json:"responseSinceMyComment"`
+	WaitingFeedback        bool     `json:"waitingFeedback"`
+}
+
+// otherState is the persisted OTHERS record shape.
+type otherState struct {
+	AuthoredByMe          bool    `json:"authoredByMe"`
+	MyLastActivityAt      *string `json:"myLastActivityAt"`
+	LastCommitAt          *string `json:"lastCommitAt"`
+	CommitsSinceMyComment bool    `json:"commitsSinceMyComment"`
+}
+
+// DispRec is the disposition-check output for a dropped PR.
+type DispRec struct {
+	Number      int    `json:"number"`
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Disposition string `json:"disposition"` // "merged" | "closed"
+}
+
+// Row is a Table 1 (SELF) render row.
+type Row struct {
+	Number  int
+	Changed bool
+	Draft   bool
+	Title   string
+	URL     string
+	Branch  string // headRefName — resolved to a worktree path on the row's second line
+	Review  string
+	Merge   string
+	Flags   string
+}
+
+// ListRow is a 💬 / 🔁 render row (# + title only, no timestamp column).
+type ListRow struct {
+	Number int
+	New    bool
+	Title  string
+	URL    string
+}
+
+// MCRow is a merged/closed render row.
+type MCRow struct {
+	Emoji  string
+	Number int
+	Title  string
+	URL    string
+}
+
+// RenderModel is the derived render + persistence model. It mirrors, field for
+// field, the object the bash derive.jq emitted, plus DirtySelf (the remediation
+// dispatch signal).
+type RenderModel struct {
+	GeneratedAt   string
+	State         map[string]interface{}
+	MergedClosed  []MCRow
+	Table1        []Row
+	Responses     []ListRow
+	Commits       []ListRow
+	Notifications []Notif
+	// DirtySelf lists SELF PR numbers whose effective (known) mergeState is DIRTY —
+	// the rebase-remediation dispatch signal.
+	DirtySelf []int
+	// CIFailures lists SELF PRs with failing checks — the CI-triage dispatch signal.
+	CIFailures []CIFailure
+	// FeedbackSelf lists SELF PR numbers with reviewDecision CHANGES_REQUESTED OR a
+	// waiting-feedback signal — the address-PR-feedback dispatch signal.
+	FeedbackSelf []int
+	// OthersActivityAt maps a SELF PR number to its latest human (non-bot, non-me)
+	// review/comment timestamp — what lets feedback re-dispatch after an auto-cleared job.
+	OthersActivityAt map[int]string
+}
