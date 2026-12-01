@@ -74,20 +74,58 @@ func GhAvailable() bool {
 	return err == nil
 }
 
-// runGh executes gh with the given args, returning stdout, stderr, and error.
-func (a *App) runGh(args ...string) (stdout []byte, stderr string, err error) {
-	c := exec.Command(ghBin(), args...)
-	var so, se bytes.Buffer
-	c.Stdout, c.Stderr = &so, &se
-	err = c.Run()
-	if a.Debug {
-		a.appendDebug(fmt.Sprintf("--- gh %s ---\n%s\n", strings.Join(args, " "), so.String()))
+// ghRetryDelays is the backoff before each re-attempt of a gh call that failed
+// transiently (len = max retries). A var so tests can zero the sleeps.
+var ghRetryDelays = []time.Duration{1 * time.Second, 3 * time.Second}
+
+// transientGhMarkers are lower-cased stderr fragments that mark a gh failure as a
+// network/server blip worth retrying (as opposed to auth, a bad query, or a missing
+// PR, which fail the same way every time and are returned immediately).
+var transientGhMarkers = []string{
+	"connection reset", "connection refused", "broken pipe", "unexpected eof",
+	"i/o timeout", "timed out", "tls handshake", "no such host", "network is unreachable",
+	"http 500", "http 502", "http 503", "http 504",
+	"bad gateway", "service unavailable", "gateway timeout",
+	"something went wrong while executing your query",
+}
+
+func transientGhFailure(stderr string) bool {
+	s := strings.ToLower(stderr)
+	for _, m := range transientGhMarkers {
+		if strings.Contains(s, m) {
+			return true
+		}
 	}
-	return so.Bytes(), se.String(), err
+	return false
+}
+
+// execGh runs gh with args, retrying (per ghRetryDelays) only when a failure's
+// stderr looks transient. It returns the final attempt's stdout, stderr and error.
+func execGh(args ...string) (stdout []byte, stderr string, err error) {
+	for attempt := 0; ; attempt++ {
+		c := exec.Command(ghBin(), args...)
+		var so, se bytes.Buffer
+		c.Stdout, c.Stderr = &so, &se
+		err = c.Run()
+		if err == nil || attempt >= len(ghRetryDelays) || !transientGhFailure(se.String()) {
+			return so.Bytes(), se.String(), err
+		}
+		time.Sleep(ghRetryDelays[attempt])
+	}
+}
+
+// runGh executes gh with the given args (with transient-failure retry), returning
+// stdout, stderr, and error.
+func (a *App) runGh(args ...string) (stdout []byte, stderr string, err error) {
+	stdout, stderr, err = execGh(args...)
+	if a.Debug {
+		a.appendDebug(fmt.Sprintf("--- gh %s ---\n%s\n", strings.Join(args, " "), stdout))
+	}
+	return stdout, stderr, err
 }
 
 // selfPRFields are the per-PR fields fetched for each of the user's own PRs.
-const selfPRFields = "number,title,url,headRefName,isDraft,reviewDecision,mergeStateStatus,updatedAt,statusCheckRollup,reviews,comments,latestReviews"
+const selfPRFields = "number,title,url,headRefName,baseRefName,isDraft,reviewDecision,mergeStateStatus,updatedAt,statusCheckRollup,reviews,comments,latestReviews"
 
 // selfPRConcurrency bounds parallel `gh pr view` calls.
 const selfPRConcurrency = 6
@@ -329,6 +367,7 @@ type ghSelfPR struct {
 	Title             string `json:"title"`
 	URL               string `json:"url"`
 	HeadRefName       string `json:"headRefName"`
+	BaseRefName       string `json:"baseRefName"`
 	IsDraft           bool   `json:"isDraft"`
 	ReviewDecision    string `json:"reviewDecision"`
 	MergeStateStatus  string `json:"mergeStateStatus"`
@@ -422,7 +461,7 @@ func parseSelfPRs(raw []byte, me string, now time.Time, deny map[string]bool) ([
 			stale = t.Before(staleBefore)
 		}
 		out = append(out, PRFact{
-			Number: p.Number, AuthoredByMe: true, Title: p.Title, URL: p.URL, Branch: p.HeadRefName,
+			Number: p.Number, AuthoredByMe: true, Title: p.Title, URL: p.URL, Branch: p.HeadRefName, Base: p.BaseRefName,
 			IsDraft: p.IsDraft, RD: p.ReviewDecision, MS: p.MergeStateStatus,
 			C: len(p.Comments), R: len(p.Reviews),
 			LastReview: strOrNil(lastReview), Fails: fails, Stale: stale,

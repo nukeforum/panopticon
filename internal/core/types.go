@@ -13,7 +13,8 @@ type PRFact struct {
 	AuthoredByMe           bool       `json:"authoredByMe"`
 	Title                  string     `json:"title"`
 	URL                    string     `json:"url"`
-	Branch                 string     `json:"branch,omitempty"` // headRefName (SELF PRs) — for worktree lookup
+	Branch                 string     `json:"branch,omitempty"` // headRefName (SELF PRs) — for worktree lookup + job prompts
+	Base                   string     `json:"base,omitempty"`   // baseRefName (SELF PRs) — for job prompts
 	IsDraft                bool       `json:"isDraft"`
 	RD                     string     `json:"rd"`
 	MS                     string     `json:"ms"`
@@ -119,6 +120,7 @@ type Row struct {
 	Title   string
 	URL     string
 	Branch  string // headRefName — resolved to a worktree path on the row's second line
+	Base    string // baseRefName — the rebase/merge target handed to a job session
 	Review  string
 	Merge   string
 	Flags   string

@@ -248,6 +248,18 @@ func Derive(facts Facts, stored PriorState, mc []DispRec) RenderModel {
 	for _, a := range agg {
 		rm.State[itoa(a.num)] = a.state
 	}
+	// Carry forward stored PRs that left the live set but whose disposition is not
+	// yet known (no mc record: the lookup failed or the PR is still open). Pruning
+	// them now would lose their merged/closed notification for good.
+	resolved := make(map[string]bool, len(mc))
+	for _, d := range mc {
+		resolved[itoa(d.Number)] = true
+	}
+	for k, prior := range stored {
+		if _, live := rm.State[k]; !live && !resolved[k] {
+			rm.State[k] = prior
+		}
+	}
 
 	// DirtySelf: SELF PRs whose effective (known) mergeState is DIRTY (desc order).
 	for _, a := range descByNum(agg) {
@@ -322,7 +334,7 @@ func Derive(facts Facts, stored PriorState, mc []DispRec) RenderModel {
 		}
 		rm.Table1 = append(rm.Table1, Row{
 			Number: a.p.Number, Changed: a.changed, Draft: a.p.IsDraft,
-			Title: a.p.Title, URL: a.p.URL, Branch: a.p.Branch,
+			Title: a.p.Title, URL: a.p.URL, Branch: a.p.Branch, Base: a.p.Base,
 			Review: reviewGlyph(a.p.RD, a.p.WaitingFeedback), Merge: mrgEmoji(a.effMs), Flags: flags,
 		})
 	}
