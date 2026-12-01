@@ -768,3 +768,31 @@ func TestMuxLayoutNoOverflow(t *testing.T) {
 		}
 	}
 }
+
+// TestMuxCloseUnblocksDrain: teardown must end the drain goroutine (emulator input →
+// PTY), which blocks in em.Read until the emulator's input pipe is closed. close() does
+// that via the pipe writer rather than em.Close() (whose unsynchronized `closed` write
+// races the drain's Read under -race); dropping the pipe close would leak the goroutine.
+func TestMuxCloseUnblocksDrain(t *testing.T) {
+	a, _ := seedMuxApp(t, "sleep 30")
+	s, err := startMuxSessionNew(a, core.Job{Number: 41, Kind: "rebase", SessionID: "sess-41"}, "seed", 1, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.drained:
+		t.Fatal("drain exited before teardown — it should block on the live session's input")
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.close()
+	select {
+	case <-s.drained:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close() did not unblock the drain goroutine (goroutine leak)")
+	}
+	select {
+	case <-s.waited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("child was not reaped")
+	}
+}

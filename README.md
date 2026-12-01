@@ -65,6 +65,7 @@ Run the test suite (fully hermetic — no network, fake `gh` / facts-JSON seam):
 
 ```bash
 go test ./...
+go test -race ./...   # must be race-clean (the mux PTY/emulator teardown is concurrent)
 go vet ./...
 gofmt -l .        # should print nothing
 ```
