@@ -106,6 +106,10 @@ type muxSession struct {
 
 	emMu sync.Mutex // serializes every emulator screen op (Write/Render/Resize/SendKey/SendMouse)
 	em   *vt.Emulator
+	// emIn is the write end of the emulator's input pipe (em.InputPipe()). close() closes
+	// it to unblock the drain's em.Read instead of calling em.Close(), which writes
+	// x/vt's unsynchronized `closed` flag that the drain's em.Read reads (a data race).
+	emIn io.Closer
 
 	snapMu   sync.Mutex
 	snapshot []string // last rendered screen, one ANSI-styled string per row
@@ -120,6 +124,9 @@ type muxSession struct {
 	input  chan func(*vt.Emulator) // ordered key/mouse sends, applied under emMu
 	quit   chan struct{}           // closed on teardown to stop the frame/input goroutines
 	waited chan struct{}           // closed after cmd.Wait returns (leak-free teardown assertion)
+	// drained is closed when the drain goroutine (emulator input → PTY) returns — which
+	// only happens once close() shuts the emulator input pipe (leak-free teardown assertion).
+	drained chan struct{}
 
 	traceFrame *log.Logger // PANOPTICON_MUX_TRACE diagnostic sink; nil unless tracing is on. tracer.
 
@@ -143,19 +150,30 @@ func newMuxSession(cmd *exec.Cmd, id, num int, kind string, cols, rows int) (*mu
 	if err != nil {
 		return nil, err
 	}
+	em := vt.NewEmulator(cols, rows)
+	emIn, ok := em.InputPipe().(io.Closer)
+	if !ok {
+		// x/vt changed its input-pipe type; teardown could no longer unblock the drain.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = ptmx.Close()
+		_ = cmd.Wait()
+		return nil, fmt.Errorf("x/vt emulator input pipe (%T) is not closable", em.InputPipe())
+	}
 	s := &muxSession{
-		id:     id,
-		num:    num,
-		kind:   kind,
-		cmd:    cmd,
-		ptmx:   ptmx,
-		em:     vt.NewEmulator(cols, rows),
-		cols:   cols,
-		rows:   rows,
-		out:    make(chan muxOutputMsg, 1),
-		input:  make(chan func(*vt.Emulator), muxInputBuf),
-		quit:   make(chan struct{}),
-		waited: make(chan struct{}),
+		id:      id,
+		num:     num,
+		kind:    kind,
+		cmd:     cmd,
+		ptmx:    ptmx,
+		em:      em,
+		emIn:    emIn,
+		cols:    cols,
+		rows:    rows,
+		out:     make(chan muxOutputMsg, 1),
+		input:   make(chan func(*vt.Emulator), muxInputBuf),
+		quit:    make(chan struct{}),
+		waited:  make(chan struct{}),
+		drained: make(chan struct{}),
 	}
 
 	// PANOPTICON_MUX_TRACE diagnostic wiring (off by default; see muxTraceDir). tracer.
@@ -187,7 +205,10 @@ func newMuxSession(cmd *exec.Cmd, id, num int, kind string, cols, rows int) (*mu
 
 	// drain: emulator input pipe → PTY. Carries SendKey/SendText encodings AND the
 	// emulator's auto-replies to child queries (DSR/DA) — mandatory or the child stalls.
-	go func() { _, _ = io.Copy(ptmx, s.em) }()
+	go func() {
+		defer close(s.drained)
+		_, _ = io.Copy(ptmx, s.em)
+	}()
 
 	// input: apply ordered key/mouse sends under emMu (SendKey/SendText/SendMouse read
 	// emulator mode state, so they must not race the reader's Write).
@@ -433,19 +454,18 @@ func (s *muxSession) resize(cols, rows int) {
 
 // close tears the session down with no leaked goroutine or process: it stops the
 // frame/input goroutines, SIGKILLs the child's whole process group (Setsid leader),
-// closes the PTY (unblocks the reader) and the emulator (unblocks the drain and any
-// pending SendText). The waiter goroutine then reaps the child and closes waited.
+// closes the PTY (unblocks the reader) and the emulator's input pipe (unblocks the drain
+// and any pending SendText). The waiter goroutine then reaps the child and closes waited.
 // Idempotent.
 //
-// em.Close() is mandatory to unblock the drain's blocking em.Read (otherwise that
-// goroutine leaks). It writes x/vt's internal `closed` bool while the drain may be
-// reading it — a benign library-internal data race on a bool with no torn-read
-// consequence (Read returns EOF via the pipe close regardless). It is inherent to
-// x/vt's synchronous-pipe input model (the Phase-0 spike's exact pattern); the
-// project gate does not run -race. All of THIS package's emulator access is serialized
-// by emMu; close() intentionally does NOT take emMu (the input goroutine may hold it
-// blocked in SendText until the drain reads, so taking it here would deadlock the
-// teardown).
+// Closing the input pipe is mandatory to unblock the drain's blocking em.Read (otherwise
+// that goroutine leaks). It is done through emIn, NOT em.Close(): x/vt's Emulator is not
+// goroutine-safe, and Close() writes its plain `closed` bool while the drain's Read reads
+// it — a real data race. Closing the pipe writer gives the same effect (the drain's Read
+// returns EOF; a blocked SendText write returns ErrClosedPipe) through io.Pipe, which IS
+// goroutine-safe. All of THIS package's emulator access is otherwise serialized by emMu;
+// close() intentionally does NOT take emMu (the input goroutine may hold it blocked in
+// SendText until the drain reads, so taking it here would deadlock the teardown).
 func (s *muxSession) close() {
 	s.closeOnce.Do(func() {
 		close(s.quit)
@@ -455,8 +475,8 @@ func (s *muxSession) close() {
 		if s.ptmx != nil {
 			_ = s.ptmx.Close()
 		}
-		if s.em != nil {
-			_ = s.em.Close()
+		if s.emIn != nil {
+			_ = s.emIn.Close()
 		}
 	})
 }
