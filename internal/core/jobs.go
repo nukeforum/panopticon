@@ -1,0 +1,443 @@
+package core
+
+import (
+	"encoding/json"
+	"os"
+	"sort"
+	"strings"
+	"time"
+)
+
+// JobState is the lifecycle state of a remediation job.
+type JobState string
+
+const (
+	JobQueued      JobState = "queued"
+	JobRunning     JobState = "running"
+	JobNeedsInput  JobState = "needs_input"
+	JobReadyReview JobState = "ready_review"
+	JobPushing     JobState = "pushing"
+	JobPushed      JobState = "pushed"
+	JobRetried     JobState = "retried" // CI: unrelated failure, pipeline retried (terminal)
+	JobNoop        JobState = "noop"    // session found nothing to do — no change made (terminal)
+	JobFailed      JobState = "failed"
+	JobCancelled   JobState = "cancelled"
+)
+
+// jobDebounce is how long a terminal job blocks re-dispatch for the same PR.
+const jobDebounce = 30 * time.Minute
+
+// Job is one remediation job. Kind is "rebase" (merge conflict), "ci" (pipeline
+// failure), or "feedback" (open review feedback — CHANGES_REQUESTED / waiting
+// feedback). panopticon delegates git/workspace setup to the session: Workspace is
+// where the SESSION reported it worked, Diff is the agent-reported change.
+// SessionID is captured from the headless `claude -p` envelope so the chat overlay
+// / `reply` / approve-push can `claude -r` (resume) it. FailSig is the failing-
+// check signature a CI job triaged (debounce). BuildURLs are the Buildkite build
+// links handed to a CI session.
+type Job struct {
+	Number    int      `json:"number"`
+	Kind      string   `json:"kind"` // "rebase" | "ci" | "feedback"
+	State     JobState `json:"state"`
+	Workspace string   `json:"workspace,omitempty"` // where the SESSION set up its isolated work (agent-reported)
+	Branch    string   `json:"branch"`              // headRefName (hint for the prompt)
+	Base      string   `json:"base"`                // baseRefName (hint for the prompt)
+	SessionID string   `json:"sessionId"`
+	StartedAt string   `json:"startedAt"`
+	UpdatedAt string   `json:"updatedAt"`
+	Summary   string   `json:"summary"`
+	Diff      string   `json:"diff,omitempty"` // agent-reported unified diff (inline text or a path it wrote)
+	Question  string   `json:"question"`
+	Error     string   `json:"error"`
+	FailSig   string   `json:"failSig,omitempty"`
+	Related   bool     `json:"related,omitempty"`
+	BuildURLs []string `json:"buildUrls,omitempty"`
+
+	// Beg-job fields (Kind == "beg"). A beg job batches one Slack review request for
+	// a set of SELF PRs sharing one target channel: BegPRs are the PR numbers,
+	// BegURLs the PR links handed to the compose session, BegChannel the target
+	// (#name or resolved id), and BegMessage the composed message text approved in
+	// the TUI before the send phase posts it.
+	BegPRs     []int    `json:"begPrs,omitempty"`
+	BegURLs    []string `json:"begUrls,omitempty"`
+	BegChannel string   `json:"begChannel,omitempty"`
+	BegMessage string   `json:"begMessage,omitempty"`
+}
+
+// IsTerminal reports whether a job state is an end state (no further transitions).
+func IsTerminal(s JobState) bool {
+	switch s {
+	case JobPushed, JobRetried, JobNoop, JobFailed, JobCancelled:
+		return true
+	}
+	return false
+}
+
+// IsCheckedOff reports whether the job finished successfully with nothing left for the
+// user — pushed, or the session found nothing to do. Checked-off jobs auto-clear (see
+// ClearCheckedOff) so later PR activity can dispatch a fresh session.
+func (j Job) IsCheckedOff() bool {
+	return j.State == JobPushed || j.State == JobNoop
+}
+
+// IsTerminal reports whether the job has reached an end state.
+func (j Job) IsTerminal() bool {
+	return IsTerminal(j.State)
+}
+
+// IsActive reports whether the job is in flight (counts against MaxJobs).
+func (j Job) IsActive() bool {
+	switch j.State {
+	case JobQueued, JobRunning, JobNeedsInput, JobReadyReview, JobPushing:
+		return true
+	}
+	return false
+}
+
+// InProgressProcessState reports whether the job is in an actively-processing state
+// (queued/running/pushing) — the states that imply a session process should be doing
+// work for it right now. This is the ACTIVE set MINUS needs_input and ready_review,
+// which are active but legitimately wait on the USER (and so are durable across a
+// panopticon restart), not on a running process. Terminal states never qualify.
+//
+// It is the shared basis for the "no live session" row badge and the startup
+// reconciliation: a job in one of these states with no registry session either just
+// started (a brief race) or — after a fresh start, when the registry is empty by
+// definition — was orphaned when the previous process died.
+func (j Job) InProgressProcessState() bool {
+	switch j.State {
+	case JobQueued, JobRunning, JobPushing:
+		return true
+	}
+	return false
+}
+
+// ReconcileOrphanedJobs fails every job stuck in an actively-processing state
+// (InProgressProcessState) and returns the reconciled PR numbers, sorted. It is meant
+// to run once at startup, when the live-session registry is empty by definition, so
+// any such job's process died with the previous panopticon run and would otherwise
+// masquerade as still working. Reconciled jobs become terminal (failed) — clearable
+// with `x`, and no longer IsActive(), so the PR is eligible for a fresh auto-dispatch
+// next cycle if it still qualifies. needs_input / ready_review (waiting on the user)
+// and already-terminal jobs are left untouched. The caller persists the store.
+func (s *JobStore) ReconcileOrphanedJobs() []int {
+	var reconciled []int
+	for k, j := range s.Jobs {
+		if !j.InProgressProcessState() {
+			continue
+		}
+		j.State = JobFailed
+		j.Error = "session not running (panopticon restarted)"
+		j.Summary = "session not running (panopticon restarted)"
+		j.Question = ""
+		j.UpdatedAt = nowUTC()
+		s.Jobs[k] = j
+		reconciled = append(reconciled, j.Number)
+	}
+	sort.Ints(reconciled)
+	return reconciled
+}
+
+// JobStore is the persisted set of jobs keyed by PR number (jobs.json). Cleared holds a
+// memo of the last auto-cleared checked-off job per PR, so re-dispatch after the clear
+// still waits for something new (see clearedBlocks).
+type JobStore struct {
+	Jobs    map[string]Job        `json:"jobs"`
+	Cleared map[string]ClearedJob `json:"cleared,omitempty"`
+}
+
+// ClearedJob is the memo left behind when a checked-off job auto-clears.
+type ClearedJob struct {
+	Kind      string   `json:"kind"`
+	State     JobState `json:"state"`
+	FailSig   string   `json:"failSig,omitempty"`
+	StartedAt string   `json:"startedAt"`
+	ClearedAt string   `json:"clearedAt"`
+}
+
+// ClearCheckedOff removes every checked-off (pushed / noop) job from the store, leaving a
+// ClearedJob memo per PR, and returns the removed jobs sorted by PR number. keep, when
+// non-nil, exempts a PR (e.g. the session the user is typing into right now). The caller
+// tears down any live session and persists the store.
+func (s *JobStore) ClearCheckedOff(keep func(int) bool) []Job {
+	var out []Job
+	for k, j := range s.Jobs {
+		if !j.IsCheckedOff() || (keep != nil && keep(j.Number)) {
+			continue
+		}
+		if s.Cleared == nil {
+			s.Cleared = map[string]ClearedJob{}
+		}
+		s.Cleared[k] = ClearedJob{Kind: j.Kind, State: j.State, FailSig: j.FailSig, StartedAt: j.StartedAt, ClearedAt: nowUTC()}
+		delete(s.Jobs, k)
+		out = append(out, j)
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Number < out[b].Number })
+	return out
+}
+
+// clearedBlocks reports whether an auto-cleared memo still holds off a new intent of the
+// given kind for the PR:
+//   - feedback after a feedback job: only once a human posted new activity
+//     (othersAt) after that job started — review decisions and unresolved threads
+//     linger after a push, so the bare signal would re-dispatch every tick;
+//   - ci after a noop ci job on the SAME failing-check signature: blocked (a push
+//     re-runs CI, so a pushed fix may re-triage);
+//   - rebase after a noop rebase: the usual per-PR debounce from the clear.
+//
+// A pushed rebase / ci memo never blocks — the push changed the head, so a still-dirty
+// or still-failing PR is a genuinely new problem.
+func clearedBlocks(c ClearedJob, kind, sig, othersAt string, now time.Time) bool {
+	if c.Kind != kind {
+		return false
+	}
+	switch kind {
+	case "feedback":
+		return othersAt == "" || othersAt <= c.StartedAt
+	case "ci":
+		return c.State == JobNoop && c.FailSig == sig
+	case "rebase":
+		if c.State != JobNoop {
+			return false
+		}
+		t, err := time.Parse(time.RFC3339, c.ClearedAt)
+		return err == nil && now.Sub(t) <= jobDebounce
+	}
+	return false
+}
+
+// LoadJobs reads jobs.json (empty store if absent/invalid).
+func (a *App) LoadJobs() *JobStore {
+	s := &JobStore{Jobs: map[string]Job{}}
+	b, err := os.ReadFile(a.JobsPath)
+	if err != nil {
+		return s
+	}
+	_ = json.Unmarshal(b, s)
+	if s.Jobs == nil {
+		s.Jobs = map[string]Job{}
+	}
+	return s
+}
+
+// SaveJobs atomically persists the store.
+func (a *App) SaveJobs(s *JobStore) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	return atomicWrite(a.JobsPath, b)
+}
+
+// Get returns the job for a PR number.
+func (s *JobStore) Get(number int) (Job, bool) {
+	j, ok := s.Jobs[itoa(number)]
+	return j, ok
+}
+
+// Put upserts a job (stamping UpdatedAt). A live job record supersedes any
+// auto-cleared memo for the PR.
+func (s *JobStore) Put(j Job) {
+	j.UpdatedAt = nowUTC()
+	s.Jobs[itoa(j.Number)] = j
+	delete(s.Cleared, itoa(j.Number))
+}
+
+// ActiveCount counts in-flight jobs (against MaxJobs).
+func (s *JobStore) ActiveCount() int {
+	n := 0
+	for _, j := range s.Jobs {
+		if j.IsActive() {
+			n++
+		}
+	}
+	return n
+}
+
+// ClearTerminalJobs removes every terminal job (pushed/retried/failed/cancelled)
+// from the store and returns the count removed.
+func (s *JobStore) ClearTerminalJobs() int {
+	n := 0
+	for k, j := range s.Jobs {
+		if j.IsTerminal() {
+			delete(s.Jobs, k)
+			n++
+		}
+	}
+	return n
+}
+
+// List returns jobs sorted by PR number (descending).
+func (s *JobStore) List() []Job {
+	out := make([]Job, 0, len(s.Jobs))
+	for _, j := range s.Jobs {
+		out = append(out, j)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Number > out[j].Number })
+	return out
+}
+
+// eligibleForDispatch reports whether a PR (with an optional existing job) may be
+// (re)dispatched now: no record, or a terminal record older than the debounce.
+func eligibleForDispatch(j Job, exists bool, now time.Time) bool {
+	if !exists {
+		return true
+	}
+	if !j.IsTerminal() {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, j.UpdatedAt)
+	if err != nil {
+		return false
+	}
+	return now.Sub(t) > jobDebounce
+}
+
+// EligibleDispatch decides which DIRTY SELF PRs to enqueue this cycle, honoring
+// AutoFix mode, per-PR debounce, and the global MaxJobs cap. It does NOT check
+// the clone (a missing clone surfaces as a failed job from the runner, so the
+// reason is visible rather than silently skipped).
+func (a *App) EligibleDispatch(dirtySelf []int, s *JobStore, now time.Time) []int {
+	if a.AutoFix == "off" {
+		return nil
+	}
+	active := s.ActiveCount()
+	var out []int
+	for _, n := range dirtySelf {
+		if active >= a.MaxJobs {
+			break
+		}
+		j, exists := s.Get(n)
+		if !eligibleForDispatch(j, exists, now) {
+			continue
+		}
+		out = append(out, n)
+		active++
+	}
+	return out
+}
+
+// JobIntent is a decision to (re)dispatch a job for a PR.
+type JobIntent struct {
+	Number    int
+	Kind      string // "rebase" | "ci" | "feedback"
+	FailSig   string
+	BuildURLs []string
+}
+
+// SignatureOf is the debounce signature for a CI failing-check set (sorted names).
+func SignatureOf(checks []string) string {
+	cp := append([]string(nil), checks...)
+	sort.Strings(cp)
+	return strings.Join(cp, ",")
+}
+
+// ciEligible: a CI job may (re)dispatch if there is no prior job, or the prior job
+// is not the same CI signature (a new/changed failure set). A same-signature CI
+// job — active or terminal — is NOT re-dispatched (debounce by signature).
+func ciEligible(j Job, exists bool, sig string) bool {
+	if !exists {
+		return true
+	}
+	if j.Kind == "ci" && j.FailSig == sig {
+		return false
+	}
+	return true
+}
+
+// EligibleJobs decides which jobs to (re)dispatch this cycle across all kinds.
+// Priority per PR is rebase (DIRTY) > ci (failing checks) > feedback (changes
+// requested / waiting feedback); at most one intent per PR; one active job per PR;
+// global MaxJobs cap; AutoFix off disables everything. A terminal feedback job is
+// held off re-dispatch by the shared per-PR backoff (eligibleForDispatch) so a PR
+// that still shows feedback is not re-queued every tick.
+//
+// A PR that is HELD is excluded from every kind — panopticon takes NO automated
+// remediation for it regardless of updates. The effective hold predicate is
+// explicitlyHeld(pr) || pr.Draft: `held` is the caller-passed explicit user-hold
+// set (watch passes the loaded holds; poll loads them from disk), and drafts are
+// derived here from rm.Table1 (a draft is always auto-held). Holding scopes to
+// remediation dispatch only — beg and notifications are unaffected.
+func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held map[int]bool, now time.Time) []JobIntent {
+	if a.AutoFix == "off" {
+		return nil
+	}
+	// Draft SELF PRs are auto-held: build the draft set from the render model so a
+	// draft is skipped even without an explicit hold entry.
+	draftSelf := map[int]bool{}
+	for _, r := range rm.Table1 {
+		if r.Draft {
+			draftSelf[r.Number] = true
+		}
+	}
+	skip := func(n int) bool { return held[n] || draftSelf[n] }
+	blocked := func(n int, kind, sig string) bool {
+		c, ok := s.Cleared[itoa(n)]
+		return ok && clearedBlocks(c, kind, sig, rm.OthersActivityAt[n], now)
+	}
+
+	active := s.ActiveCount()
+	emitted := map[int]bool{}
+	var out []JobIntent
+
+	for _, n := range rm.DirtySelf {
+		if active >= a.MaxJobs {
+			return out
+		}
+		if emitted[n] || skip(n) {
+			continue
+		}
+		j, exists := s.Get(n)
+		if exists && j.IsActive() {
+			continue // one active job per PR
+		}
+		if !eligibleForDispatch(j, exists, now) || (!exists && blocked(n, "rebase", "")) {
+			continue
+		}
+		out = append(out, JobIntent{Number: n, Kind: "rebase"})
+		emitted[n] = true
+		active++
+	}
+
+	for _, cf := range rm.CIFailures {
+		if active >= a.MaxJobs {
+			return out
+		}
+		n := cf.Number
+		if emitted[n] || skip(n) {
+			continue
+		}
+		j, exists := s.Get(n)
+		if exists && j.IsActive() {
+			continue
+		}
+		sig := SignatureOf(cf.Checks)
+		if !ciEligible(j, exists, sig) || (!exists && blocked(n, "ci", sig)) {
+			continue
+		}
+		out = append(out, JobIntent{Number: n, Kind: "ci", FailSig: sig, BuildURLs: cf.URLs})
+		emitted[n] = true
+		active++
+	}
+
+	for _, n := range rm.FeedbackSelf {
+		if active >= a.MaxJobs {
+			return out
+		}
+		if emitted[n] || skip(n) {
+			continue // already getting a rebase/ci intent this cycle (priority), or held
+		}
+		j, exists := s.Get(n)
+		if exists && j.IsActive() {
+			continue // one active job per PR
+		}
+		if !eligibleForDispatch(j, exists, now) || (!exists && blocked(n, "feedback", "")) {
+			continue
+		}
+		out = append(out, JobIntent{Number: n, Kind: "feedback"})
+		emitted[n] = true
+		active++
+	}
+	return out
+}
