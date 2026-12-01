@@ -119,9 +119,21 @@ panopticon --help
   how). A foreground `watch` is stopped with Ctrl-C.
 - **`jobs`** — list remediation jobs from `jobs.json` (state + a one-line
   detail + a steer/push hint), for scripting or a quick look outside the TUI.
-- **`cancel <n>`** — mark PR `<n>`'s job cancelled in `jobs.json`. This is a
-  bookkeeping update only; a *live* session's PTY is torn down in-app with
-  `x` on the [Jobs tab](#jobs-tab-terminal-multiplexer).
+- **`cancel <n>`** — cancel PR `<n>`'s job. With no other panopticon
+  running it marks the job cancelled in `jobs.json` directly. With a `watch`
+  running, `watch` owns `jobs.json` and the live session, so `cancel` drops a
+  `cancel-<n>.request` file instead; `watch` applies it on its next 1-second
+  tick (stops the job's live session, marks it cancelled, persists) and
+  `cancel` waits up to 5s for that, exiting non-zero if it isn't applied
+  (the request stays queued). Behind a short-lived `poll`/`start` it waits
+  up to 30s for the lock.
+
+**One writer at a time.** `start`, `poll` and `watch` each take an exclusive
+`flock` on `$PANOPTICON_DIR/panopticon.lock` (released automatically when the
+process exits, however it exits). A second one refuses to run and names the
+holder (`another panopticon is running (watch, pid N)`), so two writers can't
+clobber `state.json` / `jobs.json`, double-fire notifications, or (two
+watches) double-dispatch job sessions. `jobs` is read-only and takes no lock.
 
 If `watch`/`poll` cannot resolve a repo they fail fast and gather nothing:
 `panopticon: no repo configured — run 'panopticon start [--repo owner/name]' first`.
@@ -158,7 +170,7 @@ EligibleJobs() → dispatch                              — watch only
   ```
   gh pr list --repo <repo> --author "@me" --state open --limit 100 --json number
   gh pr view <number> --repo <repo> \
-    --json number,title,url,headRefName,isDraft,reviewDecision,mergeStateStatus,updatedAt,statusCheckRollup,reviews,comments,latestReviews
+    --json number,title,url,headRefName,baseRefName,isDraft,reviewDecision,mergeStateStatus,updatedAt,statusCheckRollup,reviews,comments,latestReviews
   ```
   Per PR the CLI computes: `rd`=reviewDecision, `ms`=mergeStateStatus,
   `c`=len(comments), `r`=len(reviews), `lastReview`=max(reviews.submittedAt),
@@ -189,7 +201,17 @@ EligibleJobs() → dispatch                              — watch only
 - **Disposition** (merged/closed): `gh pr view <n> --repo <repo> --json
   state,mergedAt,title,url`, run only for stored PR numbers absent from the
   live set (stubbable via `PANOPTICON_DISPOSITION_CMD`). 🔀 merged / 🚪
-  closed, notified and pruned.
+  closed, notified and pruned. A PR whose lookup fails, or that is still
+  `OPEN` (it only fell out of this tick's live set, e.g. search-index lag),
+  is neither notified nor pruned: its stored state is carried forward and
+  the lookup retried next tick, so a blip can't swallow a merged
+  notification.
+- **Transient retry.** Every `gh` call (including login and disposition)
+  is retried up to twice (after 1s, then 3s) when its stderr looks like a
+  network/server blip — connection reset/refused, timeouts, TLS handshake,
+  DNS, HTTP 500/502/503/504, GitHub's "something went wrong while executing
+  your query". Deterministic failures (auth, a bad query, a missing PR) fail
+  immediately. A gather is still all-or-nothing once retries are exhausted.
 
 Field shapes were verified against the installed `gh` (2.97.0): `gh pr list`
 review/comment authors carry only `login` (so SELF bot detection is
@@ -369,8 +391,10 @@ Jobs run **async** (they never block a `watch` tick). States: `queued →
 running → (needs_input | ready_review | failed)`; `ready_review → pushing →
 pushed` (you push a prepared session with `p`; or `auto` reports `pushed`
 directly); plus `noop` (nothing to do), `retried` (CI) and `cancelled`. `cancel` marks the job
-cancelled — workspace teardown is delegated to the session / your worktree
-tooling. The job store is `$PANOPTICON_DIR/jobs.json` (atomic; survives
+cancelled (via the running `watch`, which also stops its live session, when
+one is up) — workspace teardown is delegated to the session / your worktree
+tooling. Each job carries the PR's head and base branch (from the last
+gather's `headRefName`/`baseRefName`), which the seed prompt names. The job store is `$PANOPTICON_DIR/jobs.json` (atomic; survives
 restart). On startup, any job stuck `queued`/`running`/`pushing` with no
 live session (its process died with a previous panopticon run) is
 reconciled to `failed` so it stops masquerading as working.
@@ -767,7 +791,8 @@ built-in default**, as described under [Settings screen](#settings-screen-s).
 ### Errors & debug
 
 If a required `gh` call fails (not installed / not authenticated /
-rate-limited / bad repo), the gather fails gracefully: `poll` prints the
+rate-limited / bad repo — or a transient error that outlasted its retries),
+the gather fails gracefully: `poll` prints the
 reason and exits non-zero; `watch` shows `collector: ERROR: <reason>` in the
 status bar and keeps the last good frame (press `e` for the full
 diagnostics) — **state is left untouched**. Every failure stashes the
@@ -796,7 +821,9 @@ cron (`start` prints the exact line):
 
 Cron granularity is minutes, so the persisted `intervalSeconds` maps to
 `*/<minutes>` (hourly for ≥60 min). The `# panopticon-watch` marker lets
-`panopticon stop` remove the line. Because ticks no longer spawn a model,
+`panopticon stop` remove the line. Use cron `poll` *or* `watch`, not both:
+while a `watch` holds the directory lock, a cron `poll` refuses to run (exit
+1, holder named in the cron log). Because ticks no longer spawn a model,
 there is no per-tick dollar cost — the only budget is `gh`/GitHub API rate
 limits.
 
@@ -836,6 +863,7 @@ internal/core/               framework-independent logic (unit-tested)
   derive.go                 facts -> render + persistence model (+ DirtySelf/CIFailures/FeedbackSelf)
   notify.go                 notification command construction + firing
   state.go                  atomic state/config IO, merged/closed disposition
+  lock.go                   single-writer flock on PANOPTICON_DIR + cancel-request handoff to a running watch
   render.go                 poll stdout render + key block + link/green
   text.go                   asciiize / trunc / wrap / display-width helpers
   commands.go               start / poll / stop / cron hint / poll beg-eligibility report

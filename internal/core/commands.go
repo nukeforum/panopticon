@@ -50,6 +50,11 @@ func (a *App) RunStart(args []string) int {
 
 	interval := ParseInterval(intervalArg)
 	_ = os.MkdirAll(a.Dir, 0o755)
+	lock, ok := a.LockFor("start")
+	if !ok {
+		return 1
+	}
+	defer lock.Release()
 	repo := ResolveRepoStart(repoArg)
 	if !ValidRepo(repo) {
 		fmt.Fprintln(a.Err, "panopticon start: could not determine the repo — run from inside the target git repo, or pass --repo owner/name")
@@ -123,6 +128,11 @@ func (a *App) RunPoll(args []string) int {
 	}
 
 	_ = os.MkdirAll(a.Dir, 0o755)
+	lock, ok := a.LockFor("poll")
+	if !ok {
+		return 1
+	}
+	defer lock.Release()
 	interval, cfgRepo, cfgClone := a.ReadConfig()
 	repo := ResolveRepoPinned(repoArg, cfgRepo)
 	if !ValidRepo(repo) {

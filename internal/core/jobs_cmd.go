@@ -1,8 +1,10 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
+	"time"
 )
 
 // loadJobContext fills Repo/ClonePath from config.json when not already set, so
@@ -107,22 +109,69 @@ func parseJobNumber(a *App, args []string, verb string) (int, bool) {
 	return n, true
 }
 
-// RunCancel implements `panopticon cancel <n>`.
+// RunCancel implements `panopticon cancel <n>`. With no other panopticon running it
+// updates jobs.json directly (under the directory lock). With a watch running, watch
+// owns jobs.json and the live session, so the cancel is handed to it as a request and
+// this waits for watch to apply it. A short-lived poll/start holder is waited out.
 func (a *App) RunCancel(args []string) int {
 	n, ok := parseJobNumber(a, args, "cancel")
 	if !ok {
 		return 1
 	}
 	a.loadJobContext()
+	if _, ok := a.LoadJobs().Get(n); !ok {
+		fmt.Fprintf(a.Err, "panopticon cancel: no job for PR #%d\n", n)
+		return 1
+	}
+
+	deadline := time.Now().Add(cancelLockTimeout)
+	for {
+		lock, err := a.TryLock("cancel")
+		if err == nil {
+			defer lock.Release()
+			break
+		}
+		var le *LockedError
+		if !errors.As(err, &le) {
+			return a.die("cancel: could not lock " + a.Dir + ": " + err.Error())
+		}
+		if le.Mode == "watch" {
+			return a.cancelViaWatch(n, le.PID)
+		}
+		if time.Now().After(deadline) {
+			return a.die("cancel: " + le.Error() + " — try again when it finishes")
+		}
+		time.Sleep(cancelPollEvery)
+	}
+
 	s := a.LoadJobs()
 	j, ok := s.Get(n)
 	if !ok {
 		fmt.Fprintf(a.Err, "panopticon cancel: no job for PR #%d\n", n)
 		return 1
 	}
-	j = a.CancelJob(j)
-	s.Put(j)
-	_ = a.SaveJobs(s)
-	fmt.Fprintf(a.Out, "panopticon: cancelled job for PR #%d (session teardown delegated)\n", n)
+	s.Put(a.CancelJob(j))
+	if err := a.SaveJobs(s); err != nil {
+		return a.die("cancel: could not save jobs: " + err.Error())
+	}
+	fmt.Fprintf(a.Out, "panopticon: cancelled job for PR #%d\n", n)
+	return 0
+}
+
+// cancelViaWatch hands the cancel to the running watch and waits for it to apply it.
+func (a *App) cancelViaWatch(n, pid int) int {
+	if err := a.RequestCancel(n); err != nil {
+		return a.die("cancel: could not write request: " + err.Error())
+	}
+	deadline := time.Now().Add(cancelAckTimeout)
+	for a.CancelRequestPending(n) {
+		if time.Now().After(deadline) {
+			fmt.Fprintf(a.Err, "panopticon cancel: request for PR #%d queued, but watch (pid %d) has not applied it after %s — it will on its next tick\n",
+				n, pid, cancelAckTimeout)
+			return 1
+		}
+		time.Sleep(cancelPollEvery)
+	}
+	fmt.Fprintf(a.Out, "panopticon: cancelled job for PR #%d (applied by watch, pid %d — its session was stopped)\n", n, pid)
 	return 0
 }

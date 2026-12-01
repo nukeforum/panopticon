@@ -131,7 +131,10 @@ func (a *App) WriteConfig(interval int, repo, clonePath string) error {
 
 // ComputeMergedClosed returns disposition records for stored PR numbers that are
 // no longer present in the live prs set. Dropped numbers are processed in
-// ascending numeric order for deterministic output.
+// ascending numeric order for deterministic output. A dropped PR whose lookup
+// fails (or that is still OPEN) gets no record; Derive then carries its stored
+// state forward so the lookup is retried next tick rather than the PR being
+// pruned without a merged/closed notification.
 func (a *App) ComputeMergedClosed(prs []PRFact, stored PriorState) []DispRec {
 	live := make(map[string]bool, len(prs))
 	for _, p := range prs {
@@ -169,8 +172,8 @@ func (a *App) dispositionOf(n int) (DispRec, bool) {
 		}
 		return d, true
 	}
-	out, err := exec.Command("gh", "pr", "view", strconv.Itoa(n), "--repo", a.Repo,
-		"--json", "state,mergedAt,title,url").Output()
+	out, _, err := a.runGh("pr", "view", strconv.Itoa(n), "--repo", a.Repo,
+		"--json", "state,mergedAt,title,url")
 	if err != nil {
 		return DispRec{}, false
 	}
@@ -181,6 +184,11 @@ func (a *App) dispositionOf(n int) (DispRec, bool) {
 		URL      string  `json:"url"`
 	}
 	if json.Unmarshal(out, &v) != nil {
+		return DispRec{}, false
+	}
+	if v.State == "OPEN" {
+		// Still open — it merely fell out of this tick's live set (e.g. search-index
+		// lag). Not a disposition: leave it unresolved so Derive keeps its state.
 		return DispRec{}, false
 	}
 	disp := "closed"

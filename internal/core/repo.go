@@ -37,11 +37,11 @@ var ghRepoView = func() string {
 // surfaced only on failure so the last-error file explains WHY login resolution
 // failed rather than just reporting that it did. Empty on success.
 var ghLogin = func() (string, string) {
-	out, err := exec.Command(ghBin(), "api", "user", "--jq", ".login").Output()
+	out, stderr, err := execGh("api", "user", "--jq", ".login")
 	if err != nil {
 		diag := err.Error()
-		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
-			diag = strings.TrimSpace(string(ee.Stderr))
+		if se := strings.TrimSpace(stderr); se != "" {
+			diag = se
 		}
 		return "?", diag
 	}

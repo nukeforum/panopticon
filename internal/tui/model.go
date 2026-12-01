@@ -567,8 +567,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.transientMsg = ""
 			}
 		}
-		// Keep the mux side-list / SELF-row job glyphs fresh between collects by folding
-		// any status artifacts the watched sessions wrote since the last tick.
+		// Apply any `panopticon cancel <n>` requests (watch is the sole jobs.json writer
+		// while it runs), then keep the mux side-list / SELF-row job glyphs fresh between
+		// collects by folding any status artifacts the watched sessions wrote.
+		(&m).applyCancelRequests()
 		(&m).sweepArtifacts()
 		if m.collecting {
 			return m, tick1s()
@@ -777,15 +779,21 @@ func (m *Model) dispatchJobs() []tea.Cmd {
 // createJobSession creates a background interactive muxed session for one job intent: a
 // running Job with a generated SessionID and a seeded interactive `claude` (via
 // MuxCommandNew / the PANOPTICON_MUX_CMD stub) added to the registry. It never switches
-// tabs and never steals focus. Head/base are left for the session to discover (avoids a
-// gh call in the hot path). Returns the session's waiters, or nil on a start failure
-// (recorded as a failed job).
+// tabs and never steals focus. Head/base come from the PR's row in the last gather
+// (already fetched — no extra gh call), so the seed names the real branches. Returns the
+// session's waiters, or nil on a start failure (recorded as a failed job).
 func (m *Model) createJobSession(intent core.JobIntent) []tea.Cmd {
 	j := core.Job{
 		Number: intent.Number, Kind: intent.Kind, State: core.JobRunning,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
 		FailSig:   intent.FailSig, BuildURLs: intent.BuildURLs,
 		SessionID: core.NewSessionID(),
+	}
+	for _, r := range m.cached.Table1 {
+		if r.Number == j.Number {
+			j.Branch, j.Base = r.Branch, r.Base
+			break
+		}
 	}
 	// The status file is keyed by PR number: drop a prior session's report so this one
 	// is not instantly folded to that session's final state.
@@ -864,6 +872,37 @@ func (m *Model) sweepArtifacts() {
 	}
 	if changed {
 		_ = m.app.SaveJobs(m.jobs)
+	}
+}
+
+// applyCancelRequests applies `panopticon cancel <n>` requests from the CLI: it stops the
+// job's live session (if any), marks the job cancelled, persists, and acknowledges the
+// request (the CLI waits on that). A request for a PR with no job is just acknowledged.
+func (m *Model) applyCancelRequests() {
+	reqs := m.app.PendingCancelRequests()
+	if len(reqs) == 0 {
+		return
+	}
+	for _, n := range reqs {
+		if j, ok := m.jobs.Get(n); ok {
+			for i, s := range m.muxSessions {
+				if s.num == n && s.kind != "shell" {
+					m.dropSession(i)
+					break
+				}
+			}
+			m.jobs.Put(m.app.CancelJob(j))
+			m.setTransient(fmt.Sprintf("cancelled #%d (panopticon cancel)", n))
+		}
+	}
+	if err := m.app.SaveJobs(m.jobs); err != nil {
+		// Leave the requests pending (the CLI must not report an unpersisted cancel);
+		// the next tick retries the save.
+		m.setTransient("cancel: could not save jobs.json — " + core.Asciiize(err.Error()))
+		return
+	}
+	for _, n := range reqs {
+		m.app.ClearCancelRequest(n)
 	}
 }
 
@@ -2413,6 +2452,11 @@ func RunWatch(a *core.App, args []string) int {
 	}
 
 	_ = os.MkdirAll(a.Dir, 0o755)
+	lock, ok := a.LockFor("watch")
+	if !ok {
+		return 1
+	}
+	defer lock.Release()
 	interval, cfgRepo, cfgClone := a.ReadConfig()
 	repo := core.ResolveRepoPinned(repoArg, cfgRepo)
 	if !core.ValidRepo(repo) {

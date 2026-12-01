@@ -405,10 +405,10 @@ func (a *App) applyFixOutcome(j Job, st fixStatus) Job {
 	}
 }
 
-// CancelJob marks the job cancelled (for the `panopticon cancel <n>` CLI). A live
-// interactive muxed session, when present, is torn down in the TUI mux layer (its `x`
-// action closes the PTY); the CLI runs in a separate process and only updates the
-// persisted record. Workspace teardown is delegated to the session; panopticon runs no git.
+// CancelJob marks the job cancelled (for `panopticon cancel <n>`). With no watch running
+// the CLI applies it to jobs.json directly; with a watch running the CLI hands it over as
+// a cancel request, and watch tears down the live session (if any) and applies this.
+// Workspace teardown is delegated to the session; panopticon runs no git.
 func (a *App) CancelJob(j Job) Job {
 	j.State = JobCancelled
 	return j

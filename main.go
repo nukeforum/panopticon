@@ -34,7 +34,7 @@ Usage:
   panopticon poll  [--repo owner/name] [--debug]
   panopticon stop
   panopticon jobs                 list auto-remediation jobs
-  panopticon cancel  <n>          cancel a job (session teardown delegated)
+  panopticon cancel  <n>          cancel a job (a running watch applies it + stops its session)
   panopticon --help
 
 Data is gathered natively from 'gh' each tick (no model, no per-tick cost).
@@ -170,7 +170,9 @@ Cancelling or clearing an active job session (x on the Jobs tab) kills its under
 process. The session reports a JSON status artifact to PANOPTICON_STATUS_FILE; a per-tick
 sweep folds {glyph, summary, state} onto the job, which is the sole status home (the mux
 side-list and the SELF-row inline glyph both read it). 'jobs' lists jobs and 'cancel <n>'
-cancels one from a non-TTY/scripting context.
+cancels one from a non-TTY/scripting context (handed to a running watch, which stops the
+live session). start/poll/watch take an exclusive lock on PANOPTICON_DIR: only one runs
+at a time (a cron poll refuses while a watch is up).
 
 Interval: raw seconds (600) or suffixed (30s/10m/1h), clamped [60,3600], default 600.
 Repo:     start = --repo > PANOPTICON_REPO > 'gh repo view' (cwd);
