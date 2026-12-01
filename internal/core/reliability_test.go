@@ -96,18 +96,17 @@ func TestTransientGhFailureClassification(t *testing.T) {
 	}
 }
 
-// One PR's `gh pr view` hitting a connection reset must not abort the whole gather.
-func TestGatherSurvivesTransientPerPRFailure(t *testing.T) {
+// One batched self query hitting a connection reset must not abort the whole gather.
+func TestGatherSurvivesTransientBatchFailure(t *testing.T) {
 	bin := t.TempDir()
 	flag := filepath.Join(bin, "failed-once")
 	script := `#!/bin/bash
 case "$1 $2" in
   "pr list") echo '[{"number":5}]' ;;
-  "pr view")
-    if [ ! -e "` + flag + `" ]; then touch "` + flag + `"; echo '` + resetStderr + `' >&2; exit 1; fi
-    echo '{"number":5,"title":"self","url":"u5","headRefName":"feat","baseRefName":"develop","isDraft":false,"reviewDecision":"","mergeStateStatus":"DIRTY","updatedAt":"2026-08-12T23:00:00Z","statusCheckRollup":[],"reviews":[],"comments":[]}' ;;
   "search prs") echo '[]' ;;
-  "api graphql") echo '{"data":{"sf5":{"pullRequest":{"reviewThreads":{"nodes":[]},"commits":{"nodes":[]},"reviews":{"nodes":[]},"comments":{"nodes":[]}}}}}' ;;
+  "api graphql")
+    if [ ! -e "` + flag + `" ]; then touch "` + flag + `"; echo '` + resetStderr + `' >&2; exit 1; fi
+    echo '{"data":{"sf5":{"pullRequest":{"number":5,"title":"self","url":"u5","headRefName":"feat","baseRefName":"develop","isDraft":false,"reviewDecision":"","mergeStateStatus":"DIRTY","updatedAt":"2026-08-12T23:00:00Z","reviewThreads":{"nodes":[]},"commits":{"nodes":[]},"reviews":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]}}}}}' ;;
 esac
 `
 	fake := filepath.Join(bin, "gh")
@@ -125,7 +124,7 @@ esac
 	a.Repo = "acme/widgets"
 	facts, err := a.Gather()
 	if err != nil {
-		t.Fatalf("gather must survive one transient per-PR failure: %v", err)
+		t.Fatalf("gather must survive one transient batch failure: %v", err)
 	}
 	if len(facts.PRs) != 1 || facts.PRs[0].Branch != "feat" || facts.PRs[0].Base != "develop" {
 		t.Errorf("want PR 5 with head feat / base develop, got %+v", facts.PRs)
