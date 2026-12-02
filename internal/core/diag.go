@@ -24,8 +24,16 @@ func (a *App) writeLastError(ts, reason, cmd, stderr string) {
 	}
 }
 
+// debugLogMax caps the debug log. --debug dumps every gh response, ~1MB per gather
+// at ~100 PRs, so an always-on debug watch grew one to 166MB. Past the cap the log
+// rotates to <log>.1 (replacing the previous one), keeping at most ~2x the cap on disk.
+var debugLogMax int64 = 20 << 20
+
 func (a *App) appendDebug(s string) {
 	_ = os.MkdirAll(a.Dir, 0o755)
+	if fi, err := os.Stat(a.DebugLog); err == nil && fi.Size()+int64(len(s)) > debugLogMax {
+		_ = os.Rename(a.DebugLog, a.DebugLog+".1")
+	}
 	f, err := os.OpenFile(a.DebugLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return

@@ -77,12 +77,18 @@ func (l *DirLock) Release() {
 	l.f = nil
 }
 
-// LockFor takes the lock for a state-writing mode, or reports on a.Err why it can't
-// (ok=false) so the caller exits non-zero instead of racing the other process.
+// LockFor takes the lock for a state-writing mode and validates the persisted files
+// (CheckStores), or reports on a.Err why it can't (ok=false) so the caller exits
+// non-zero instead of racing the other process or overwriting a corrupt file.
 func (a *App) LockFor(mode string) (lock *DirLock, ok bool) {
 	lock, err := a.TryLock(mode)
 	if err != nil {
 		fmt.Fprintf(a.Err, "panopticon %s: %s — only one panopticon may write %s at a time\n", mode, err.Error(), a.Dir)
+		return nil, false
+	}
+	if err := a.CheckStores(); err != nil {
+		lock.Release()
+		fmt.Fprintf(a.Err, "panopticon %s: %s\n", mode, err.Error())
 		return nil, false
 	}
 	return lock, true

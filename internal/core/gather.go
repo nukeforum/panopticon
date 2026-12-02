@@ -177,13 +177,28 @@ func (a *App) fetchSelfPRViews(nums []int) ([]byte, string, error) {
 	return buf.Bytes(), "", nil
 }
 
+// prListLimit is the --limit on the PR list/search calls. gh pages these for us; 1000
+// is GitHub search's hard result cap. The old limit of 100 truncated silently, 12 PRs
+// above a real user's 88 open ones.
+const prListLimit = 1000
+
+// checkListCap fails a list that came back full. A full list may be truncated, and
+// the PRs past the cap would vanish from the tables (reading as merged/closed), so
+// fail loudly instead of guessing.
+func checkListCap(n int, what string) error {
+	if n >= prListLimit {
+		return fmt.Errorf("%d %s hit the %d-result list cap; panopticon cannot see past it", n, what, prListLimit)
+	}
+	return nil
+}
+
 // gatherSelf builds the SELF facts: list the open PR numbers (cheap — numbers only;
 // heavy fields on the list call exceed GitHub's resource limits), then fetch detail +
 // waitingFeedback for selfBatchSize PRs per batched GraphQL query. A PR whose check
 // rollup has more than one page (>100 contexts) has its checks re-fetched via `gh pr
 // view`, which pages, so a failing check can never be silently cut off.
 func (a *App) gatherSelf(ts, me string, now time.Time, deny map[string]bool) ([]PRFact, error) {
-	listArgs := []string{"pr", "list", "--repo", a.Repo, "--author", "@me", "--state", "open", "--limit", "100",
+	listArgs := []string{"pr", "list", "--repo", a.Repo, "--author", "@me", "--state", "open", "--limit", strconv.Itoa(prListLimit),
 		"--json", "number"}
 	listRaw, listErr, err := a.runGh(listArgs...)
 	if err != nil {
@@ -196,6 +211,10 @@ func (a *App) gatherSelf(ts, me string, now time.Time, deny map[string]bool) ([]
 	if err := json.Unmarshal(listRaw, &listed); err != nil {
 		a.writeLastError(ts, "parse PR number list: "+err.Error(), "gh "+strings.Join(listArgs, " "), string(listRaw))
 		return nil, fmt.Errorf("parse PR number list: %v", err)
+	}
+	if err := checkListCap(len(listed), "open self-authored PRs"); err != nil {
+		a.writeLastError(ts, err.Error(), "gh "+strings.Join(listArgs, " "), "")
+		return nil, err
 	}
 	if len(listed) == 0 {
 		return nil, nil
@@ -366,7 +385,7 @@ func (a *App) gatherOthers(ts, me string) ([]PRFact, error) {
 		} `json:"author"`
 	}
 	collect := func(flag string) ([]searchPR, error) {
-		args := []string{"search", "prs", "--repo", a.Repo, "--state", "open", flag, "@me", "--limit", "100",
+		args := []string{"search", "prs", "--repo", a.Repo, "--state", "open", flag, "@me", "--limit", strconv.Itoa(prListLimit),
 			"--json", "number,title,url,author"}
 		raw, se, err := a.runGh(args...)
 		if err != nil {
@@ -377,6 +396,10 @@ func (a *App) gatherOthers(ts, me string) ([]PRFact, error) {
 		if err := json.Unmarshal(raw, &res); err != nil {
 			a.writeLastError(ts, "parse search prs: "+err.Error(), "gh "+strings.Join(args, " "), string(raw))
 			return nil, fmt.Errorf("parse search prs: %v", err)
+		}
+		if err := checkListCap(len(res), "open PRs matching "+flag+" @me"); err != nil {
+			a.writeLastError(ts, err.Error(), "gh "+strings.Join(args, " "), "")
+			return nil, err
 		}
 		return res, nil
 	}

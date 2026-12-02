@@ -9,8 +9,9 @@ import (
 	"strconv"
 )
 
-// ReadStored loads state.json into a map keyed by PR-number string. A missing or
-// invalid file yields an empty map (matching read_stored's `{}` default).
+// ReadStored loads state.json into a map keyed by PR-number string. A missing file
+// yields an empty map (matching read_stored's `{}` default); entry points refuse a
+// present-but-invalid one before reaching here (CheckStores).
 func (a *App) ReadStored() PriorState {
 	out := PriorState{}
 	b, err := os.ReadFile(a.StatePath)
