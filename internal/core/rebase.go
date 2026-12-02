@@ -201,72 +201,59 @@ func parseFixOutput(raw string) (fixStatus, string, error) {
 	return st, sid, err
 }
 
-// pushClause tells the interactive watched session whether it may push autonomously
-// (auto) or must prepare-and-stop for the operator (confirm/off). This is remapped for
-// the Phase-2 model where a job IS an interactive muxed session: in confirm/off mode the
-// session prepares the change and WAITS for the operator to steer or push it (with `p`)
-// in the watched session — there is no unattended auto-push (the accepted regression).
-func (a *App) pushClause() string {
+// Job sessions are interactive: a person watches and steers each one. So the seed is the
+// task as the user would type it (a feedback job is literally the skill invocation), and
+// everything panopticon itself needs (PR context, where to work, the push policy and the
+// status-file contract) goes into the appended system prompt, where it neither clutters
+// the conversation nor ends up in a skill's arguments.
+
+// SeedFor returns the first user message for a NEW job session.
+func (a *App) SeedFor(j Job) string {
+	switch j.Kind {
+	case "feedback":
+		return fmt.Sprintf("/address-pr-feedback %d", j.Number)
+	case "ci":
+		return fmt.Sprintf("CI is failing on PR #%d (failing builds: %s). Work out whether this branch caused it. "+
+			"If it did, fix it. If it's infra or flaky, retry it with the Buildkite MCP tools.",
+			j.Number, joinOr(j.BuildURLs, "none recorded"))
+	default: // rebase
+		return fmt.Sprintf("Rebase PR #%d (%q) onto %q and resolve the conflicts, keeping the PR's intent.",
+			j.Number, j.Branch, j.Base)
+	}
+}
+
+// SystemPromptFor returns the panopticon contract appended to a job session's system
+// prompt (claude --append-system-prompt), for new and resumed sessions alike.
+func (a *App) SystemPromptFor(j Job) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "panopticon, the user's PR watcher, started this session for a %s job on PR #%d in %s (head %q, base %q). ",
+		j.Kind, j.Number, a.Repo, j.Branch, j.Base)
+	switch {
+	case a.LaunchesInWorktree():
+		b.WriteString("You are in the PR's own worktree, on its head branch: work here, not in another worktree or the user's primary checkout. ")
+	case a.ClonePath != "":
+		fmt.Fprintf(&b, "Work in an isolated worktree, set up the way this environment does it, never in the user's primary checkout (a clone is at %q). ", a.ClonePath)
+	default:
+		b.WriteString("Work in an isolated worktree, set up the way this environment does it, never in the user's primary checkout. ")
+	}
 	if a.AutoFix == "auto" {
-		return "You are authorized to push the head branch autonomously with --force-with-lease when the change is ready, then report {\"status\":\"pushed\",...}."
+		b.WriteString("You may push the head branch (git push --force-with-lease) once the change is ready. ")
+	} else {
+		b.WriteString("Do not push until the user tells you to. ")
 	}
-	return "Do NOT push on your own. Prepare the change and STOP before pushing: report the prepared change (status \"prepared\"/\"ready\") and WAIT for the operator to steer or push it in this watched session."
-}
-
-func (a *App) cloneHint() string {
-	if a.ClonePath != "" {
-		return fmt.Sprintf(" A local clone may exist at %q (optional hint).", a.ClonePath)
-	}
-	return ""
-}
-
-// promptFor builds the delegated-workspace task prompt for a job. panopticon hands
-// the session the goal + context and trusts it to set up its own isolated
-// workspace (via the local dev conventions / worktree tooling) and run git itself.
-func (a *App) promptFor(j Job) string {
-	setup := "Set up an isolated workspace the way this local environment does — use the local dev conventions / worktree tooling; do NOT modify the user's primary working checkout."
-	if a.LaunchesInWorktree() {
-		setup = "You have been started in this PR's own worktree (your current working directory, on the PR's head branch) — do the work there; do NOT create another worktree or modify the user's primary working checkout."
-	}
-	report := `When done, write ONLY your final JSON status object — {"status":"<state>","summary":"<one paragraph>","diff":"<unified diff or a path you wrote>","workspace":"<where you worked>","question":"<only if needs_input>","pushed":<true|false>%s} — to the file at the path in the PANOPTICON_STATUS_FILE environment variable. Set "pushed":true whenever you have pushed the branch to its remote, and re-write this file EVERY time that becomes true — including later in this same conversation, e.g. if the operator asks you to push after your initial report. "pushed":true is authoritative over "status" even if by then you phrase status as something other than the literal word "pushed". If you find there is NOTHING TO DO (e.g. no conflict to resolve, the failure is already fixed on the branch, or all the feedback is already addressed), make no changes and report status "nothing_to_do" with a summary of why. It is fine to also explain your work in your normal reply.`
+	statuses := `"prepared" | "pushed" | "nothing_to_do" | "needs_input" | "failed"`
+	related := ""
 	if j.Kind == "ci" {
-		report = fmt.Sprintf(report, `,"related":<true|false>`)
-		return fmt.Sprintf(
-			"You are triaging a failing CI pipeline for pull request #%d in repo %s (head %q, base %q). "+
-				"Failing Buildkite build(s): %s. %s "+
-				"Use the buildkite MCP tools (mcp__buildkite__get_build / read_logs / get_failed_executions) to fetch the "+
-				"build and logs. Decide whether the failure is caused by this branch's changes or is infra/flaky/unrelated. "+
-				"If RELATED: fix it in your workspace (validate with the build where feasible); status \"fixed\" (related:true). %s "+
-				"If UNRELATED: write a concise triage summary and retry the pipeline via mcp__buildkite__retry_job (or "+
-				"create_build); status \"retried\" (related:false), never push. "+
-				"You may ask a clarifying question at any point with status \"needs_input\".%s %s",
-			j.Number, a.Repo, j.Branch, j.Base, joinOr(j.BuildURLs, "(none provided)"),
-			setup, a.pushClause(), a.cloneHint(), report)
+		statuses = `"prepared" | "pushed" | "retried" | "nothing_to_do" | "needs_input" | "failed"`
+		related = `, "related": <true if this branch caused the failure>`
 	}
-	if j.Kind == "feedback" {
-		report = fmt.Sprintf(report, "")
-		return fmt.Sprintf(
-			"Address the open code-review feedback on pull request #%d in repo %s (head %q, base %q) by running the "+
-				"skill: /address-pr-feedback %d. "+
-				"STRICT OVERRIDES FOR THIS AUTOMATED RUN (they take precedence over the skill's interactive steps): "+
-				"(1) %s "+
-				"(2) Source and assess the PR's open review feedback, then implement the clear, low-risk changes to "+
-				"address it IN YOUR WORKSPACE; validate with the module build where feasible. "+
-				"(3) Do NOT wait for interactive plan approval — proceed autonomously. If a finding is ambiguous or "+
-				"needs a product decision, STOP and report status \"needs_input\" with a \"question\"; the user steers. "+
-				"(4) Do NOT reply to reviewers or post any GitHub comments — the user reviews and approves in panopticon first. "+
-				"(5) %s "+
-				"When the changes are prepared, report status \"prepared\".%s %s",
-			j.Number, a.Repo, j.Branch, j.Base, j.Number,
-			setup, a.pushClause(), a.cloneHint(), report)
-	}
-	report = fmt.Sprintf(report, "")
-	return fmt.Sprintf(
-		"You are resolving a merge conflict for pull request #%d in repo %s (head %q, base %q). %s "+
-			"In that workspace, rebase the head branch onto the base and resolve every conflict faithfully, preserving the "+
-			"PR's intent; validate with the module build where feasible. %s "+
-			"You may ask a clarifying question with status \"needs_input\".%s %s",
-		j.Number, a.Repo, j.Branch, j.Base, setup, a.pushClause(), a.cloneHint(), report)
+	fmt.Fprintf(&b, "Keep panopticon informed: whenever your state changes, overwrite the file named by $PANOPTICON_STATUS_FILE "+
+		`with one JSON object: {"status": %s%s, "summary": "<one paragraph>", "question": "<only for needs_input>", `+
+		`"workspace": "<directory you worked in>", "pushed": <true once you have pushed>}. `+
+		`Use "prepared" when the change is ready for the user's review, "nothing_to_do" when no change is needed, `+
+		`and "needs_input" when you are waiting on the user.`,
+		statuses, related)
+	return b.String()
 }
 
 func joinOr(xs []string, def string) string {

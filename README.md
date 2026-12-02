@@ -329,7 +329,7 @@ tab](#jobs-tab-terminal-multiplexer)) to remediate a **SELF** PR; there is
 |---|---|---|
 | `rebase` | effective (known, non-UNKNOWN) merge state is `DIRTY` | rebases the head branch onto base, resolves conflicts |
 | `ci` | a failing check (see `checkFailing` above) | triages via the Buildkite MCP — fixes if related to this branch, retries the pipeline if infra/flaky |
-| `feedback` | review decision `CHANGES_REQUESTED`, or `waitingFeedback` | runs the `/address-pr-feedback <PR#>` skill to prepare (not post) changes |
+| `feedback` | review decision `CHANGES_REQUESTED`, or `waitingFeedback` | runs the `/address-pr-feedback <PR#>` skill, as it is designed to run |
 
 Only SELF PRs are ever remediated; OTHERS are never touched. A session is
 created only on such an event (never per tick).
@@ -356,10 +356,11 @@ issues zero `git` commands itself.
 
 **Launched in the PR's worktree.** When a clone is configured and the
 `worktree` CLI is on `PATH`, every job session starts as `worktree -r <PR URL>
--- --session-id <uuid> "<seed>"`, run from the clone. The CLI resolves the PR to
-its head branch (fork PRs included), finds that branch's worktree or creates
-one under the shared naming convention, then execs `claude` there. The seed
-tells the session to work in its cwd instead of setting up a workspace. A
+-- --session-id <uuid> --append-system-prompt "<contract>" "<seed>"`, run from
+the clone. The CLI resolves the PR to its head branch (fork PRs included), finds
+that branch's worktree or creates one under the shared naming convention, then
+execs `claude` there. The contract tells the session to work in its cwd instead
+of setting up a workspace. A
 detached re-attach runs `worktree -r <PR URL> -- --resume <id>`, which
 resolves to the same worktree. If the session reported a workspace that still
 exists, the re-attach runs plain `claude --resume` there instead. Without a
@@ -384,8 +385,8 @@ lookup to resolve each SELF row's worktree directory for display (see below).
 | Mode | Behavior |
 |---|---|
 | `off` | never dispatch / auto-create a job |
-| `confirm` (default) | the seed tells the session to prepare the change and **STOP before pushing** (reports `prepared`/`ready`); you review and push it with `p` in the watched session (`--force-with-lease`) |
-| `auto` | the seed authorizes the session to push when done; it reports `pushed` |
+| `confirm` (default) | the session's contract says **don't push until the user says so** (it reports `prepared`); you review and push it with `p` (or by telling the session) |
+| `auto` | the contract lets the session push (`--force-with-lease`) when the change is ready; it reports `pushed` |
 
 `AUTOFIX` gates **code pushes** (rebase resolves, CI code-fixes, feedback
 changes) identically; `off` disables all three kinds. A CI **retry** of an
@@ -400,14 +401,25 @@ after it went terminal (CI instead debounces by the *failing-check
 signature* — it re-triages only when the set of failing checks changes, with
 no time component).
 
-A **seeded interactive muxed session** is created — `claude --session-id
-<uuid> "<seed>"` under a PTY (model `PANOPTICON_FIX_MODEL`, default = claude's
-normal default — a strong model, not haiku), where `<seed>` is the delegated
-task prompt (`promptFor`). The session id is generated up front so a later
-run can `--resume` it. It reports its final JSON status object to
-`PANOPTICON_STATUS_FILE`
-(`{"status":"resolved|pushed|nothing_to_do|needs_input|failed","summary":…,"diff":"<unified
-diff or a path>","workspace":"<where it worked>","question":…}`) which the
+An **interactive session** is created — `claude --session-id <uuid>
+--append-system-prompt "<contract>" "<seed>"` (model `PANOPTICON_FIX_MODEL`,
+default = claude's normal default — a strong model, not haiku). Because a
+person watches and steers every session, the two parts are kept apart:
+
+- **`<seed>`** (`SeedFor`) is the task as you would type it: *rebase PR #N
+  onto base*, *CI is failing on PR #N (builds …)*, or, for feedback, exactly
+  `/address-pr-feedback <N>`.
+- **`<contract>`** (`SystemPromptFor`) is what panopticon needs: the PR and
+  job, where to work, the `AUTOFIX` push policy, and the status file. It goes
+  in the system prompt, so it neither clutters the conversation nor lands in a
+  skill's arguments. Claude stores it with the session, so a `--resume` keeps
+  it (and would ignore a new one).
+
+The session id is generated up front so a later run can `--resume` it. The
+session overwrites a JSON status object in `PANOPTICON_STATUS_FILE` whenever
+its state changes
+(`{"status":"prepared|pushed|nothing_to_do|needs_input|failed","summary":…,"workspace":"<where it worked>","question":…,"pushed":…}`;
+a `diff` field and synonyms such as `resolved` are still accepted) which the
 per-tick artifact sweep folds onto the job:
 
 - `resolved`/`prepared` (confirm) → job → `ready_review` (steer/push with `p`);
@@ -477,8 +489,8 @@ the session, which uses the **buildkite MCP** tools: `mcp__buildkite__get_build`
 `mcp__buildkite__list_builds`, `mcp__buildkite__retry_job`,
 `mcp__buildkite__create_build`.
 
-- **related** (branch's fault) → fixes it in its workspace, ends
-  `{"status":"fixed","related":true,...}` → job `ready_review`. Code fixes
+- **related** (branch's fault) → fixes it in its workspace, reports
+  `{"status":"prepared","related":true,...}` → job `ready_review`. Code fixes
   obey `AUTOFIX` exactly like rebase.
 - **unrelated** (infra/flaky) → writes a triage summary, **retries the
   pipeline**, ends `{"status":"retried","related":false,...}` → terminal
@@ -491,18 +503,14 @@ panopticon never calls Buildkite itself — the session does.
 ### Review-feedback remediation (`kind:"feedback"`)
 
 When a SELF PR is `CHANGES_REQUESTED` or waiting on the author's feedback,
-panopticon can dispatch a `kind:"feedback"` job that runs the
-**`/address-pr-feedback <PR#>`** skill, wrapped with strict overrides for the
-automated run:
+panopticon can dispatch a `kind:"feedback"` job whose first message is
+exactly **`/address-pr-feedback <PR#>`**, so the skill runs as designed: it
+assesses the feedback and presents a plan for your approval, implements what
+you approve, replies to reviewers in the threads, then commits and pushes. The
+only things panopticon adds are in the session contract (where to work, and in
+`confirm` mode, don't push until you say so), plus the status file.
 
-- Set up an isolated workspace (never touch your primary checkout).
-- Do **not** wait for interactive plan approval — prepare autonomously; if a
-  finding is ambiguous, STOP with `{"status":"needs_input","question":…}`.
-- Do **not** reply to reviewers or post GitHub comments — you review and push
-  the prepared change in panopticon first.
-- Respect `AUTOFIX` exactly like rebase.
-
-It ends with `{"status":"prepared|needs_input|failed",...}` and follows the
+It reports `{"status":"prepared|needs_input|failed",...}` and follows the
 same job-state mapping as rebase.
 
 ### Inline job status glyphs
@@ -712,11 +720,13 @@ gating falls back to when the env var is unset.
 ### Jobs tab (terminal multiplexer)
 
 The **Jobs** tab (`2` / `tab` / `t`) is where **each remediation job IS an
-interactive muxed session** — a real `claude --session-id <uuid> "<seed>"`
-(new job) or `claude --resume <id>` running under a **PTY** (`creack/pty`)
-with its output rendered by the **`charmbracelet/x/vt`** terminal emulator,
-so the session's actual TUI (colors, spinners, menus) renders inside
-panopticon.
+interactive muxed session** — a real `claude --session-id <uuid>
+--append-system-prompt "<contract>" "<seed>"` (new job) or `claude --resume
+<id>` running under a **PTY** (`creack/pty`) with its output rendered by the
+**`charmbracelet/x/vt`** terminal emulator, so the session's actual TUI
+(colors, spinners, menus) renders inside panopticon. (When `watch` runs in a
+Rex pane, job sessions are Rex tabs instead and there is no Jobs tab — see
+[Hosting job sessions in Rex](#hosting-job-sessions-in-rex).)
 
 - **Auto-create (queue + badge).** On each collect tick, `dispatchJobs` feeds
   the unchanged `EligibleJobs` decision (holds / drafts / `MaxJobs` / per-PR
@@ -762,6 +772,74 @@ panopticon.
 - Test seam: `PANOPTICON_MUX_CMD` (a `bash -c <stub>` under the PTY instead
   of `claude`).
 
+### Hosting job sessions in Rex
+
+When `watch` runs in a Rex pane, each job session is started as a block in
+Rex instead of in the in-process PTY multiplexer described above. Rex owns the
+terminal, rendering, focus and lifetime, so **there is no Jobs tab**, and the
+job keys move to the Tracker's SELF rows. Outside Rex nothing changes.
+
+`PANOPTICON_MUX_BACKEND` picks the backend:
+
+| Value | Job sessions run |
+|---|---|
+| unset / `auto` | in Rex when `watch` runs in a Rex pane (`REX_BLOCK` set and confirmed with `rex whoami`), else in the PTY mux. If Rex can't be used (no `rex` CLI, Rex not answering, a stale inherited `REX_BLOCK`), the jobs go to the PTY mux and the startup message says why. |
+| `pty` | in the PTY mux, even inside Rex. |
+| `rex` | in Rex, even outside a Rex pane. If Rex can't be reached, `watch` refuses to start rather than fall back. |
+
+Any other value is an error.
+
+- **Where.** Job blocks go to the first of:
+  1. the session named by `PANOPTICON_REX_SESSION`;
+  2. panopticon's own session, when `watch` runs in a Rex pane;
+  3. (`rex` only) a session labelled `panopticon-jobs`, created on first use.
+
+  Each job gets its own tab, labelled `#<PR> <kind>`, opened without taking
+  focus. (Split panes were tried and dropped: a column of jobs beside the
+  dashboard halves into unusable sizes.)
+- **Same command, same env.** The block runs the same `worktree -r … --
+  claude …` / `claude …` command (and `PANOPTICON_MUX_CMD` stub) the PTY mux
+  would, with the job env (`PANOPTICON_STATUS_FILE`, `PANOPTICON_SESSION_ID`, …)
+  passed explicitly, since Rex starts blocks from the login shell's environment.
+- **Record.** The job's block lives in `jobs.json` as `rexBlockId`, and the
+  Rex session it was started in as `rexSession`. A non-empty ID means the
+  session is running. Every later call (focus, push, close, liveness) is
+  scoped to that session, so a block ID, which Rex resolves only within its
+  session, still works when a later `watch` runs in a different session.
+- **Keys (SELF row).** The tab bar and `1`/`2`/`tab`/`t` are gone, and the
+  row's inline job glyph shows the job's state.
+  - `g` (`G` past a hold) starts a job. On a PR whose job is active, `g`
+    instead focuses its tab, or resumes an ended session (`claude --resume`)
+    in a new one.
+  - `p` types the push instruction into the job's tab and presses Enter.
+  - `x` closes the tab and clears the job.
+
+  `panopticon cancel` and checked-off auto-clear also close the tab. With no
+  Jobs tab, a `needs_input` question shows only in the job's own tab; the
+  SELF row's glyph shows the state.
+- **Exits.** panopticon follows `rex events` for its own hosting session. When a block's
+  program exits, the status artifact is folded first. A job still
+  queued/running/pushing after that is failed ("session exited (code N)
+  without reporting a status"). If the event stream drops, it is restarted
+  after 5s, and every hosted block is re-checked for exits missed in the gap.
+- **Quitting keeps them.** Unlike the PTY mux, quitting `watch` leaves
+  Rex-hosted sessions running. The next `watch` adopts every job whose block
+  `rex block ls` still lists, and reconciles the rest as usual. If that check
+  itself fails, jobs are left as they are and the startup message says so.
+  Jobs adopted from another session are found and driven there, but their
+  exits are not streamed; their status file is still folded every tick.
+- **Rex jobs seen from the PTY mux.** A `watch` on the PTY mux (outside Rex,
+  or `pty`) leaves jobs running in Rex alone. Their Jobs-tab rows show
+  `● #N kind (rex)` and count as live, and they are never failed as orphaned.
+  `enter` and `p` on them refuse with a hint to run `watch` in a Rex pane.
+  `x`, `panopticon cancel` and auto-clear close their Rex tab, when a `rex`
+  CLI is available. At startup, with `rex` available, jobs whose Rex tab is
+  gone are released and reconciled as usual. Without `rex`, they are left as
+  they are and the startup message says so.
+- **Real-Rex test.** `PANOPTICON_REX_INTEGRATION=1 go test ./internal/core
+  -run AgainstRealRex` drives a real Rex server in a throwaway session
+  (launch, push, exit event, close).
+
 ## Configuration
 
 ### `config.json` fields
@@ -801,6 +879,9 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `PANOPTICON_MAX_JOBS` | Global cap on concurrent remediation jobs (default 2). |
 | `PANOPTICON_SESSION_TIMEOUT` | Parsed and stored (default `15m`, accepts Go durations like `900s`) but **not currently enforced** — a session runs until its process exits or is killed with `x`. |
 | `PANOPTICON_FIX_MODEL` | Model for the job session (default = claude's normal default; do not force haiku). |
+| `PANOPTICON_MUX_BACKEND` | Where job sessions run: `auto` (default: Rex blocks when `watch` runs in a Rex pane, else the in-process Jobs-tab mux), `pty` or `rex`. See [Hosting job sessions in Rex](#hosting-job-sessions-in-rex). Any other value is an error. |
+| `PANOPTICON_REX_SESSION` | Rex session for job blocks when they run in Rex (default: panopticon's own session when it runs in a Rex pane, else, under `rex`, a `panopticon-jobs` session, created on first use). |
+| `PANOPTICON_REX_BIN` | `rex` binary (default: `rex` on `PATH`; also a test seam). |
 | `PANOPTICON_MUX_CMD` | Stub for a [Jobs-tab](#jobs-tab-terminal-multiplexer) mux session (test seam): runs `bash -c <stub>` under a PTY instead of `claude --session-id …`; sees the standard job env incl. `PANOPTICON_SESSION_ID`, `PANOPTICON_SEED`, `PANOPTICON_STATUS_FILE`. |
 | `PANOPTICON_BEG_SEND` | Review-beg send path: `direct` (default) \| `draft`. |
 | `PANOPTICON_TODAY` | `YYYY-MM-DD` override for the beg guards' notion of "today" (weekday + once/day). Deterministic-test seam. |
@@ -866,7 +947,8 @@ limits.
   it's the collector, the `Derive` transform, notification construction, and
   state/config/job/beg/hold persistence, all unit-tested against canned JSON
   fixtures and stub commands (`PANOPTICON_COLLECT_CMD`, `PANOPTICON_MUX_CMD`,
-  `PANOPTICON_BEG_CMD`, `PANOPTICON_WORKTREE_CMD`, `PANOPTICON_DISPOSITION_CMD`).
+  `PANOPTICON_BEG_CMD`, `PANOPTICON_WORKTREE_CMD`, `PANOPTICON_DISPOSITION_CMD`,
+  `PANOPTICON_REX_BIN`).
   This means the whole gather→derive→persist pipeline (and `poll`'s render
   path) can be tested and reasoned about with no terminal, no PTY, and no
   network.
@@ -904,12 +986,13 @@ internal/core/               framework-independent logic (unit-tested)
   jobs.go                   Job model (incl. beg fields) + JobStore + dispatch eligibility (rebase + ci + feedback; skips held/draft PRs) + checked-off auto-clear memo (ClearCheckedOff)
   holds.go                  auto-remediation holds: holds.json store (atomic), Toggle/IsHeld/HeldSet
   dropped.go                pinned merged/closed rows: dropped.json store (atomic), Add/Clear/List
-  rebase.go                 job status contract: promptFor (session seed), NormalizeStatus, readJobStatus/ApplyReportedStatus (artifact sweep), workDir; no git
+  rebase.go                 job session prompts (SeedFor: the task; SystemPromptFor: the panopticon contract), NormalizeStatus, readJobStatus/ApplyReportedStatus (artifact sweep), workDir; no git
   mux.go                    interactive muxed-session command builders (SeedFor, MuxCommandNew / MuxCommandResume via `worktree -r <PR URL>` when available, MuxShellCommand) + NewSessionID
   beg.go                    review-beg: beg.json store, NowDate seam, weekday/once-day guard, clock-trigger eligibility (ClockBatches), target batching, BegDraft, compose/send flow, auto-clear
   chat.go                   per-job Q&A transcript store (AppendChat), used by the beg send path
   jobs_cmd.go               jobs / cancel CLI subcommands + JobGlyph
   worktree.go               `git worktree list --porcelain` parse + ~/home path abbreviation/expansion
+  rexmux.go                 Rex CLI driver for the rex mux backend: ResolveMuxBackend, RexMux (Launch/Push/Close/Focus/BlockAlive/EnsureSession/In), child_exited parsing + WatchExits
 internal/tui/               Bubble Tea watch dashboard
   model.go                  Model + messages + NewModel/Init/Update (tick + collect dispatch) + tab switching + RunWatch
   keys.go                   key/mouse routing, section/row navigation, hold toggle (context-sensitive h), unseen tracking, help/error overlay keys
@@ -919,5 +1002,7 @@ internal/tui/               Bubble Tea watch dashboard
   view.go                   View/render/frame assembly, padding, scrolling, help + error panels
   frame.go                  frame renderer (+ SELF beg checkbox column, beg-drafts header indicator, inline job glyph on SELF rows, ✋ held marker, shared prStatusLine)
   mux.go                    the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
+  host.go                   jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
+  rexjobs.go                rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling
 panopticon.sh               original bash implementation (fallback, not on PATH)
 ```

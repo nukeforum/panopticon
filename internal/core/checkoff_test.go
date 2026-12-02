@@ -46,8 +46,8 @@ func TestApplyReportedStatusNoop(t *testing.T) {
 func TestPromptTeachesNothingToDo(t *testing.T) {
 	a := newTestApp(t.TempDir())
 	for _, k := range []string{"rebase", "ci", "feedback"} {
-		if p := a.promptFor(Job{Number: 1, Kind: k}); !strings.Contains(p, `"nothing_to_do"`) {
-			t.Errorf("%s prompt should teach the nothing_to_do status", k)
+		if p := a.SystemPromptFor(Job{Number: 1, Kind: k}); !strings.Contains(p, `"nothing_to_do"`) {
+			t.Errorf("%s system prompt should teach the nothing_to_do status", k)
 		}
 	}
 }
@@ -177,7 +177,8 @@ func TestMuxCommandNewViaWorktree(t *testing.T) {
 	sid := NewSessionID()
 	j := Job{Number: 77, Kind: "feedback", SessionID: sid}
 	c := a.MuxCommandNew(j, "SEED")
-	want := []string{bin, "-r", "https://github.com/acme/widgets/pull/77", "--", "--session-id", sid, "SEED"}
+	want := []string{bin, "-r", "https://github.com/acme/widgets/pull/77", "--", "--session-id", sid,
+		"--append-system-prompt", a.SystemPromptFor(j), "SEED"}
 	if strings.Join(c.Args, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("args = %q, want %q", c.Args, want)
 	}
@@ -221,13 +222,13 @@ func TestPromptForWorktree(t *testing.T) {
 	installWorktreeShim(t)
 	a := newTestApp(t.TempDir())
 	a.Repo, a.ClonePath = "acme/widgets", t.TempDir()
-	p := a.promptFor(Job{Number: 1, Kind: "rebase"})
-	if !strings.Contains(p, "started in this PR's own worktree") || strings.Contains(p, "Set up an isolated workspace") {
-		t.Errorf("worktree seed should point at the cwd worktree instead of setup: %s", p)
+	p := a.SystemPromptFor(Job{Number: 1, Kind: "rebase"})
+	if !strings.Contains(p, "You are in the PR's own worktree") || strings.Contains(p, "set up the way this environment does it") {
+		t.Errorf("a worktree launch should point at the cwd worktree instead of setup: %s", p)
 	}
 	a.ClonePath = ""
-	if p := a.promptFor(Job{Number: 1, Kind: "rebase"}); !strings.Contains(p, "Set up an isolated workspace") {
-		t.Errorf("without the worktree launch the seed should keep delegated setup")
+	if p := a.SystemPromptFor(Job{Number: 1, Kind: "rebase"}); !strings.Contains(p, "Work in an isolated worktree") {
+		t.Errorf("without the worktree launch the session should set up its own worktree: %s", p)
 	}
 }
 

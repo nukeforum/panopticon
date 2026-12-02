@@ -208,6 +208,10 @@ type Model struct {
 	muxTermFocus bool // false == LIST focus, true == TERMINAL focus
 	muxNextID    int  // monotonic unique-id source for registry sessions
 
+	// host is where job sessions run: the in-process PTY mux above (ptyHost, default) or
+	// Rex blocks (rexHost). See host.go.
+	host jobHost
+
 	// help overlay — a full-screen modal listing every key binding + the glyph
 	// legend. When open the dashboard is not drawn (the timer keeps ticking
 	// underneath). Toggled by `h`/`?`; dismissed by `h`/`?`/`esc`/`q`. The overlay
@@ -235,8 +239,13 @@ type Model struct {
 	height int
 }
 
-// NewModel builds the initial watch model.
+// NewModel builds the initial watch model on the default in-process PTY host.
 func NewModel(a *core.App, ticksLimit, interval int) Model {
+	return newModelWithHost(a, ticksLimit, interval, ptyHost{})
+}
+
+// newModelWithHost builds the initial watch model with job sessions on host.
+func newModelWithHost(a *core.App, ticksLimit, interval int, host jobHost) Model {
 	bi := textinput.New()
 	bi.Placeholder = "#channel"
 	bi.Prompt = "beg to > "
@@ -256,8 +265,16 @@ func NewModel(a *core.App, ticksLimit, interval int) Model {
 	jobs := a.LoadJobs()
 	var startupMsg string
 	var startupTTL int
-	if reconciled := jobs.ReconcileOrphanedJobs(); len(reconciled) > 0 {
+	adopted, adoptErr := host.adopt(jobs)
+	reconciled := jobs.ReconcileOrphanedJobs(host.hosts)
+	if adopted || len(reconciled) > 0 {
 		_ = a.SaveJobs(jobs)
+	}
+	switch {
+	case adoptErr != nil:
+		startupMsg = host.name() + ": could not check running sessions — " + core.Asciiize(adoptErr.Error())
+		startupTTL = transientTTLTicks
+	case len(reconciled) > 0:
 		startupMsg = fmt.Sprintf("reconciled %d stalled job(s) from a prior run", len(reconciled))
 		startupTTL = transientTTLTicks
 	}
@@ -281,6 +298,7 @@ func NewModel(a *core.App, ticksLimit, interval int) Model {
 		begInput:     bi,
 		cloneInput:   ci,
 		muxFocused:   -1, // no primary session until one is added
+		host:         host,
 		transientMsg: startupMsg,
 		transientTTL: startupTTL,
 	}
@@ -305,7 +323,7 @@ func (m Model) collectCmd() tea.Cmd {
 }
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.collectCmd(), tick1s())
+	return tea.Batch(m.collectCmd(), tick1s(), m.host.init())
 }
 
 // activeJobs returns the current job list (sorted).
@@ -367,6 +385,9 @@ func (m *Model) switchToTracker() {
 // and reports whether the key was a tab-switch key. Shared by the Tracker base handler
 // and the mux LIST-focus handler so the keys behave identically from either tab.
 func (m *Model) tabSwitchKey(s string) bool {
+	if !m.host.hasJobsTab() {
+		return false // rex: there is only the Tracker
+	}
 	switch s {
 	case "1":
 		m.switchToTracker()
@@ -497,13 +518,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, nil
-	case quitMsg:
-		// Program quit must reap EVERY registry session — no leaked process/goroutine.
-		for _, s := range m.muxSessions {
-			s.close()
+	case rexExitMsg, rexWatchEndedMsg, rexWatchRestartMsg:
+		if h, ok := m.host.(*rexHost); ok {
+			return m.handleRexMsg(h, msg)
 		}
-		m.muxSessions = nil
-		m.muxFocused = -1
+		return m, nil
+	case quitMsg:
+		// Program quit must reap EVERY in-process session — no leaked process/goroutine.
+		// (Rex-hosted job sessions are left running for the next watch to adopt.)
+		m.host.shutdown(&m)
 		m.activeTab = tabTracker
 		return m, tea.Quit
 	case secondMsg:
@@ -718,7 +741,18 @@ func RunWatch(a *core.App, args []string) int {
 	// mouse capture on, the terminal's native click-to-select needs a modifier (e.g.
 	// Option-drag in Warp) — accepted, since mouse toggling was the explicit ask.
 	zone.NewGlobal()
-	m := NewModel(a, ticks, interval)
+	host, note, err := hostFromEnv(a)
+	if err != nil {
+		fmt.Fprintf(a.Err, "panopticon: watch: %s\n", err.Error())
+		return 1
+	}
+	m := newModelWithHost(a, ticks, interval, host)
+	if note != "" { // why job sessions are not in Rex; keep any startup message too
+		if m.transientMsg != "" {
+			note = m.transientMsg + " · " + note
+		}
+		m.setTransient(note)
+	}
 	// Pin the color profile to ANSI-256. bubbletea v2 downsamples/strips color at the
 	// program renderer based on the detected terminal profile (a non-TTY output would
 	// otherwise emit ZERO color); pinning it reproduces v1's forced-ANSI256 renderer so

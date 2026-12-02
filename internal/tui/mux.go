@@ -610,6 +610,7 @@ func (m Model) reattachDetached(j core.Job) (tea.Model, tea.Cmd) {
 // selection. This is the in-TUI clear for a job with no live session (the old accordion
 // `x`); a live row's `x` keeps its kill+drop path (killSelected).
 func (m *Model) clearDetached(j core.Job) {
+	m.host.stop(m, j) // rex: a "detached" row may still have a running block
 	delete(m.jobs.Jobs, strconv.Itoa(j.Number))
 	_ = m.app.SaveJobs(m.jobs)
 	m.clampMuxSel()
@@ -665,28 +666,41 @@ func (m *Model) killSelected() {
 	}
 }
 
-// pushSelected is the `p` push affordance (Jobs LIST focus): it injects a push instruction
-// into the selected job session's PTY (in confirm/off mode an explicit force-with-lease
-// instruction; in auto mode a terse "push it" — the seed already authorized it). A scratch
-// shell pane is not a job, so `p` is a no-op there.
+// pushSelected is the `p` push affordance (Jobs LIST focus): it has the host type a push
+// instruction into the selected job's session — its PTY, or its Rex block (in confirm/off
+// mode an explicit force-with-lease instruction; in auto mode a terse "push it" — the seed
+// already authorized it). A scratch shell pane is not a job, so `p` only explains that
+// there; so does a row with no running session.
 func (m *Model) pushSelected() {
-	idx := m.muxSel
-	if idx < 0 || idx >= len(m.muxSessions) {
-		// A detached row (merged index past the live registry) has no PTY to push into.
-		m.setTransient("push: select a live job session (re-attach a detached job first)")
+	rows := m.mergedRows()
+	if m.muxSel < 0 || m.muxSel >= len(rows) {
 		return
 	}
-	s := m.muxSessions[idx]
-	if s.num == 0 {
-		m.setTransient("push: select a job session (not a shell pane)")
-		return
-	}
+	m.pushRow(rows[m.muxSel])
+}
+
+// selectedRexJob reports whether the selected Jobs row is a job hosted in a Rex tab.
+func (m Model) selectedRexJob() bool {
+	rows := m.mergedRows()
+	return m.muxSel >= 0 && m.muxSel < len(rows) && rows[m.muxSel].detached() && rows[m.muxSel].job.RexBlockID != ""
+}
+
+// pushRow types the push instruction into r's session (see pushSelected); the rex
+// Tracker's `p` on a SELF row calls it directly.
+func (m *Model) pushRow(r muxRow) {
 	instr := "push it"
 	if m.app.AutoFix != "auto" {
 		instr = "The change looks good — push the head branch now with git push --force-with-lease, then report {\"status\":\"pushed\",\"pushed\":true}."
 	}
-	s.sendText(instr)
-	m.setTransient(fmt.Sprintf("push instruction sent to #%d", s.num))
+	if err := m.host.push(m, r, instr); err != nil {
+		m.setTransient("push: " + core.Asciiize(err.Error()))
+		return
+	}
+	num := r.job.Number
+	if !r.detached() {
+		num = r.live.num
+	}
+	m.setTransient(fmt.Sprintf("push instruction sent to #%d", num))
 }
 
 // dropSession closes session idx (idempotent teardown) and removes it from the registry,
@@ -877,7 +891,7 @@ func (m Model) handleMuxListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if r := rows[m.muxSel]; r.detached() {
-			return m.reattachDetached(r.job)
+			return m.host.reattach(m, r.job)
 		}
 		(&m).setPrimary(m.muxSel) // a live row's merged index == its registry index
 		m.muxTermFocus = true
@@ -896,7 +910,10 @@ func (m Model) handleMuxListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case msg.Code == 'p':
 		// `p` push affordance: inject the push instruction into the selected job session.
-		if len(m.muxSessions) > 0 {
+		// Under the PTY mux, `p` with no live session stays a silent no-op (as it always
+		// was), except on a job running in Rex, where it says why it can't push. Under rex,
+		// a job is always a detached row, so there `p` always tries.
+		if len(m.muxSessions) > 0 || m.host.name() != core.BackendPTY || m.selectedRexJob() {
 			(&m).pushSelected()
 		}
 		return m, nil
@@ -946,7 +963,20 @@ func (m Model) muxPanel(budget int) []string {
 	joined := lipgloss.JoinHorizontal(lipgloss.Top, sideBlock, primaryBlock)
 
 	title := fmt.Sprintf("Mux — %d session(s)", len(m.muxSessions))
-	if d := len(merged) - len(m.muxSessions); d > 0 {
+	// Rex-hosted jobs are merged rows without an in-process session: count the ones still
+	// running in Rex apart from the truly detached ones (on either host).
+	inRex := 0
+	for _, r := range merged {
+		if r.detached() && m.host.hosts(r.job) {
+			inRex++
+		}
+	}
+	if h, ok := m.host.(*rexHost); ok {
+		title += fmt.Sprintf(", %d in Rex (%s)", inRex, h.label)
+	} else if inRex > 0 {
+		title += fmt.Sprintf(", %d in Rex", inRex)
+	}
+	if d := len(merged) - len(m.muxSessions) - inRex; d > 0 {
 		title += fmt.Sprintf(", %d detached", d)
 	}
 	out := make([]string, 0, rows+4)
@@ -1008,7 +1038,12 @@ func (m Model) muxSidePanel(sideTotal int) []string {
 			// then the same folded artifact. Kept compact so the artifact fits the narrow
 			// side panel; the panel title's "N detached" count names the state in full.
 			j := r.job
-			row := cursor + sgr(color, "2", "◌ "+strings.TrimSpace(fmt.Sprintf("#%d %s", j.Number, j.Kind)))
+			label := strings.TrimSpace(fmt.Sprintf("#%d %s", j.Number, j.Kind))
+			row := cursor + sgr(color, "2", "◌ "+label)
+			if m.host.hosts(j) {
+				// Running in a Rex block: live, not detached.
+				row = cursor + sgr(color, "32", "●") + " " + label + sgr(color, "2", " (rex)")
+			}
 			if art := muxArtifact(color, j); art != "" {
 				row += "  " + art
 			}
@@ -1071,6 +1106,9 @@ func (m Model) muxPrimaryPanel(primaryTotal, rows int) []string {
 	}
 	var frame []string
 	title := "no session"
+	if m.host.name() == core.BackendRex {
+		title = "job sessions run in Rex — enter focuses one"
+	}
 	s := m.focusedSession()
 	if s != nil {
 		frame = s.frame()

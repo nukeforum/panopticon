@@ -222,10 +222,13 @@ func TestPromptNamesHeadAndBase(t *testing.T) {
 	a := newTestApp(t.TempDir())
 	a.Repo = "acme/widgets"
 	for _, kind := range []string{"rebase", "ci", "feedback"} {
-		p := a.promptFor(Job{Number: 5, Kind: kind, Branch: "feat", Base: "develop"})
+		p := a.SystemPromptFor(Job{Number: 5, Kind: kind, Branch: "feat", Base: "develop"})
 		if !strings.Contains(p, `head "feat", base "develop"`) {
-			t.Errorf("%s prompt must name head/base: %s", kind, p)
+			t.Errorf("%s system prompt must name head/base: %s", kind, p)
 		}
+	}
+	if s := a.SeedFor(Job{Number: 5, Kind: "rebase", Branch: "feat", Base: "develop"}); !strings.Contains(s, `"feat"`) || !strings.Contains(s, `"develop"`) {
+		t.Errorf("the rebase seed names the branches it rebases: %s", s)
 	}
 }
 

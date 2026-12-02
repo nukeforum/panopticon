@@ -115,33 +115,28 @@ func TestEligibleJobsFeedbackTerminalDebounce(t *testing.T) {
 	}
 }
 
-// ---- promptFor: feedback override clauses (seeds the interactive muxed session) ----
+// ---- feedback seed: the skill invocation, nothing else ------------------------
 
-func TestPromptForFeedback(t *testing.T) {
+// TestFeedbackSeedIsTheSkill: a feedback job's first message is exactly the skill
+// invocation, so the skill runs as designed and its arguments carry nothing but the PR
+// number. The old automated-run overrides (skip plan approval, never reply to reviewers)
+// are gone from both the seed and the system prompt: the user is in the session.
+func TestFeedbackSeedIsTheSkill(t *testing.T) {
 	a := newTestApp(t.TempDir())
-	a.AutoFix = "confirm"
-	a.Repo = "acme/widgets"
+	a.AutoFix, a.Repo = "confirm", "acme/widgets"
 	j := Job{Number: 314, Kind: "feedback", Branch: "feature", Base: "main"}
-	p := a.promptFor(j)
 
-	mustContain := []string{
-		"/address-pr-feedback 314", // invokes the skill with the PR number
-		"#314",                     // PR number in the sentence
-		"Do NOT reply to reviewers or post any GitHub comments", // no-reply override
-		"Do NOT push",        // no-push override (confirm mode pushClause)
-		"needs_input",        // ambiguity escape hatch
-		"prepared",           // the ready-review status word
-		"isolated workspace", // setup clause
+	if got := a.SeedFor(j); got != "/address-pr-feedback 314" {
+		t.Errorf("feedback seed = %q, want exactly the skill invocation", got)
 	}
-	for _, s := range mustContain {
-		if !strings.Contains(p, s) {
-			t.Errorf("feedback prompt missing %q\n---\n%s", s, p)
+	sys := a.SystemPromptFor(j)
+	for _, gone := range []string{"STRICT OVERRIDES", "plan approval", "reply to reviewers", "post any GitHub comments", "autonomously"} {
+		if strings.Contains(sys, gone) {
+			t.Errorf("system prompt still carries the headless override %q:\n%s", gone, sys)
 		}
 	}
-	// auto mode must NOT carry the no-push clause.
-	a.AutoFix = "auto"
-	if strings.Contains(a.promptFor(j), "Do NOT push") {
-		t.Errorf("auto-mode feedback prompt should not forbid pushing")
+	if !strings.Contains(sys, "PR #314") || !strings.Contains(sys, "feedback job") {
+		t.Errorf("system prompt must name the job and PR:\n%s", sys)
 	}
 }
 

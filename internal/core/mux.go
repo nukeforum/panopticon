@@ -19,11 +19,6 @@ func NewSessionID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// SeedFor returns the initial seed prompt for a NEW interactive watched session — the
-// repurposed delegated-task prompt (promptFor), whose pushClause is remapped for an
-// interactive watched session (confirm/off → prepare-and-stop; auto → authorized push).
-func (a *App) SeedFor(j Job) string { return a.promptFor(j) }
-
 // PRURL is the GitHub URL of the job's PR in the watched repo.
 func (a *App) PRURL(number int) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", a.Repo, number)
@@ -85,7 +80,7 @@ func (a *App) MuxCommandNew(j Job, seed string) *exec.Cmd {
 		c = exec.Command("bash", "-c", stub)
 		c.Dir = a.workDir(j)
 	} else {
-		c = a.claudeCommand(j, "--session-id", j.SessionID, seed)
+		c = a.claudeCommand(j, "--session-id", j.SessionID, "--append-system-prompt", a.SystemPromptFor(j), seed)
 	}
 	c.Env = append(append(os.Environ(), a.worktreeEnv()...),
 		"PANOPTICON_STATUS_FILE="+a.StatusFilePath(j.Number),
@@ -132,6 +127,8 @@ func (a *App) MuxCommandResume(j Job) *exec.Cmd {
 // (plain claude there); otherwise the same `worktree -r <PR URL>` route the job was
 // started with resolves back to that worktree.
 func (a *App) resumeCommand(j Job) *exec.Cmd {
+	// No --append-system-prompt: the one the session started with is stored with it, and
+	// a resume keeps it (a new one passed here would be ignored).
 	if isDir(j.Workspace) {
 		c := exec.Command("claude", "--resume", j.SessionID)
 		c.Dir = j.Workspace
