@@ -1,0 +1,210 @@
+package tui
+
+import (
+	"fmt"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"panopticon/internal/core"
+)
+
+// dispatchJobs auto-creates a BACKGROUND muxed session per eligible intent on each
+// collect tick. The decision logic (EligibleJobs) is unchanged — it still honors holds,
+// drafts, MaxJobs and per-PR priority — but instead of a headless `claude -p` run each
+// intent becomes an interactive muxed session (Phase 2): the session is added to the
+// registry WITHOUT switching activeTab (queue + badge; attentionCount surfaces it on both
+// tab labels). AUTOFIX=off dispatches nothing.
+func (m *Model) dispatchJobs() []tea.Cmd {
+	if m.app.AutoFix == "off" {
+		return nil
+	}
+	todo := m.app.EligibleJobs(m.cached, m.jobs, m.holds.HeldSet(), time.Now())
+	if len(todo) == 0 {
+		return nil
+	}
+	var cmds []tea.Cmd
+	for _, intent := range todo {
+		cmds = append(cmds, m.createJobSession(intent)...)
+	}
+	_ = m.app.SaveJobs(m.jobs)
+	return cmds
+}
+
+// createJobSession creates a background interactive muxed session for one job intent: a
+// running Job with a generated SessionID and a seeded interactive `claude` (via
+// MuxCommandNew / the PANOPTICON_MUX_CMD stub) added to the registry. It never switches
+// tabs and never steals focus. Head/base come from the PR's row in the last gather
+// (already fetched — no extra gh call), so the seed names the real branches. Returns the
+// session's waiters, or nil on a start failure (recorded as a failed job).
+func (m *Model) createJobSession(intent core.JobIntent) []tea.Cmd {
+	j := core.Job{
+		Number: intent.Number, Kind: intent.Kind, State: core.JobRunning,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		FailSig:   intent.FailSig, BuildURLs: intent.BuildURLs,
+		SessionID: core.NewSessionID(),
+	}
+	for _, r := range m.cached.Table1 {
+		if r.Number == j.Number {
+			j.Branch, j.Base = r.Branch, r.Base
+			break
+		}
+	}
+	// The status file is keyed by PR number: drop a prior session's report so this one
+	// is not instantly folded to that session's final state.
+	m.app.RemoveStatusFile(j.Number)
+	seed := m.app.SeedFor(j)
+	cols, rows := m.muxPrimaryInterior()
+	s, err := startMuxSessionNew(m.app, j, seed, m.muxNextID, cols, rows)
+	if err != nil {
+		j.State = core.JobFailed
+		j.Error = "could not start session: " + core.Asciiize(err.Error())
+		m.jobs.Put(j)
+		return nil
+	}
+	m.muxNextID++
+	m.muxSessions = append(m.muxSessions, s)
+	m.jobs.Put(j)
+	return []tea.Cmd{waitMux(s), waitMuxExit(s)}
+}
+
+// manualIntentFor derives a manual-start intent for a PR from the current render model,
+// using the same priority as EligibleJobs (rebase DIRTY > ci failing > feedback), else a
+// plain rebase (the operator explicitly asked to start it).
+func (m Model) manualIntentFor(prNum int) core.JobIntent {
+	for _, n := range m.cached.DirtySelf {
+		if n == prNum {
+			return core.JobIntent{Number: prNum, Kind: "rebase"}
+		}
+	}
+	for _, cf := range m.cached.CIFailures {
+		if cf.Number == prNum {
+			return core.JobIntent{Number: prNum, Kind: "ci", FailSig: core.SignatureOf(cf.Checks), BuildURLs: cf.URLs}
+		}
+	}
+	for _, n := range m.cached.FeedbackSelf {
+		if n == prNum {
+			return core.JobIntent{Number: prNum, Kind: "feedback"}
+		}
+	}
+	return core.JobIntent{Number: prNum, Kind: "rebase"}
+}
+
+// manualStartJob is the `g` (start) / `G` (force) manual override on a Tracker SELF row:
+// it creates a job session for the focused PR REGARDLESS of eligibility, honoring an
+// active hold unless force is set, then stays on the Tracker tab with the badge lit. A PR
+// that already has an active job is not duplicated.
+func (m Model) manualStartJob(prNum int, force bool) (tea.Model, tea.Cmd) {
+	if !force && m.holds.HeldSet()[prNum] {
+		(&m).setTransient(fmt.Sprintf("#%d is held — h to unhold, or G to force", prNum))
+		return m, nil
+	}
+	if j, ok := m.jobs.Get(prNum); ok && j.IsActive() {
+		(&m).setTransient(fmt.Sprintf("#%d already has an active job — see the Jobs tab", prNum))
+		return m, nil
+	}
+	cmds := (&m).createJobSession(m.manualIntentFor(prNum))
+	_ = m.app.SaveJobs(m.jobs)
+	(&m).setTransient(fmt.Sprintf("started #%d — running on the Jobs tab (badge)", prNum))
+	return m, tea.Batch(cmds...)
+}
+
+// sweepArtifacts is the per-tick notification-artifact sweep: for each known job it reads
+// the job's status file (if the watched session wrote one) and folds {glyph, summary,
+// state} onto the job via ApplyReportedStatus. This is the sole status home — the mux
+// side-list and the SELF-row inline glyph both read the folded JobStore.
+func (m *Model) sweepArtifacts() {
+	changed := m.clearCheckedOff()
+	for _, j := range m.jobs.List() {
+		wasNeedsInput := j.State == core.JobNeedsInput
+		if nj, ok := m.app.ApplyReportedStatus(j); ok {
+			if nj.State == core.JobNeedsInput && !wasNeedsInput {
+				m.app.NotifyJobNeedsInput(nj)
+			}
+			m.jobs.Put(nj)
+			changed = true
+		}
+	}
+	if changed {
+		_ = m.app.SaveJobs(m.jobs)
+	}
+}
+
+// applyCancelRequests applies `panopticon cancel <n>` requests from the CLI: it stops the
+// job's live session (if any), marks the job cancelled, persists, and acknowledges the
+// request (the CLI waits on that). A request for a PR with no job is just acknowledged.
+func (m *Model) applyCancelRequests() {
+	reqs := m.app.PendingCancelRequests()
+	if len(reqs) == 0 {
+		return
+	}
+	for _, n := range reqs {
+		if j, ok := m.jobs.Get(n); ok {
+			for i, s := range m.muxSessions {
+				if s.num == n && s.kind != "shell" {
+					m.dropSession(i)
+					break
+				}
+			}
+			m.jobs.Put(m.app.CancelJob(j))
+			m.setTransient(fmt.Sprintf("cancelled #%d (panopticon cancel)", n))
+		}
+	}
+	if err := m.app.SaveJobs(m.jobs); err != nil {
+		// Leave the requests pending (the CLI must not report an unpersisted cancel);
+		// the next tick retries the save.
+		m.setTransient("cancel: could not save jobs.json — " + core.Asciiize(err.Error()))
+		return
+	}
+	for _, n := range reqs {
+		m.app.ClearCancelRequest(n)
+	}
+}
+
+// clearCheckedOff auto-clears jobs that were ALREADY checked off (pushed / nothing to do)
+// before this sweep — so a ✅ stays visible for one full cycle — dropping each one's live
+// session and status file, and leaving a memo so a later dispatch waits for new activity
+// (core.ClearCheckedOff / EligibleJobs). The session the user is typing into (TERMINAL
+// focus) is kept until they leave it. Reports whether the store changed.
+func (m *Model) clearCheckedOff() bool {
+	typing := -1
+	if m.activeTab == tabJobs && m.muxTermFocus {
+		if s := m.focusedSession(); s != nil {
+			typing = s.num
+		}
+	}
+	cleared := m.jobs.ClearCheckedOff(func(n int) bool { return n == typing })
+	if len(cleared) == 0 {
+		return false
+	}
+	nums := make([]int, 0, len(cleared))
+	for _, j := range cleared {
+		nums = append(nums, j.Number)
+		m.app.RemoveStatusFile(j.Number)
+		for i := len(m.muxSessions) - 1; i >= 0; i-- {
+			if m.muxSessions[i].num == j.Number {
+				m.dropSession(i)
+			}
+		}
+	}
+	m.clampMuxSel()
+	m.setTransient("auto-cleared checked-off " + joinHashNums(nums))
+	return true
+}
+
+// syncDropped mirrors the pinned merged/closed rows into the render model the frame reads.
+func (m *Model) syncDropped() {
+	m.cached.MergedClosed = m.dropped.List()
+}
+
+// liveMuxCount is the number of live registry sessions (feeds the header "sessions: N
+// live" indicator now that jobs run as muxed sessions rather than headless runs).
+func (m Model) liveMuxCount() int {
+	n := 0
+	for _, s := range m.muxSessions {
+		if s.live() {
+			n++
+		}
+	}
+	return n
+}

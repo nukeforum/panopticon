@@ -136,6 +136,14 @@ holder (`another panopticon is running (watch, pid N)`), so two writers can't
 clobber `state.json` / `jobs.json`, double-fire notifications, or (two
 watches) double-dispatch job sessions. `jobs` is read-only and takes no lock.
 
+**Corrupt files stop the run.** A missing `state.json` / `config.json` /
+`jobs.json` / `beg.json` / `holds.json` / `dropped.json` is a first run and
+reads as empty. One that is *present but unparseable* makes `start`, `poll`,
+`watch`, `jobs` and `cancel` refuse to run, naming the file. Read as empty, a
+corrupt `state.json` would make every PR look new (a notification flood) and
+lose merged/closed tracking, and the next save would destroy the evidence.
+Repair the file, or `mv` it aside to start that file fresh.
+
 If `watch`/`poll` cannot resolve a repo they fail fast and gather nothing:
 `panopticon: no repo configured — run 'panopticon start [--repo owner/name]' first`.
 `gh` is a hard dependency for `start`/`watch`/`poll`: if it isn't on PATH (and
@@ -168,7 +176,7 @@ EligibleJobs() → dispatch                              — watch only
 - **SELF (list, then batched GraphQL):** one heavy `gh pr list` over ~100
   PRs exceeds GitHub's GraphQL resource limits, so list numbers only:
   ```
-  gh pr list --repo <repo> --author "@me" --state open --limit 100 --json number
+  gh pr list --repo <repo> --author "@me" --state open --limit 1000 --json number
   ```
   then fetch every PR's detail **and** its `waitingFeedback` inputs in batched
   `gh api graphql` queries — **10 PRs per query, 3 queries in flight** — one
@@ -211,7 +219,9 @@ EligibleJobs() → dispatch                              — watch only
   your court. Bot authors are excluded via the bot detection below.
 - **OTHERS:** `gh search prs --repo <repo> --state open --reviewed-by @me` ∪
   `--commenter @me` (`--json number,title,url,author`), unioned by number,
-  minus self-authored. Then a **single batched** `gh api graphql` query — one
+  minus self-authored. Every list call uses `--limit 1000` (GitHub search's
+  hard cap; gh pages); a list that comes back full may be truncated, so the
+  gather fails rather than let PRs past the cap read as merged/closed. Then a **single batched** `gh api graphql` query — one
   aliased `pr<N>: repository(owner,name){pullRequest(number:N){reviews
   comments commits(last:1)}}` block per PR — yields, per PR,
   `myLastActivityAt` (author==me over reviews+comments) and `lastCommitAt`
@@ -819,7 +829,9 @@ status bar and keeps the last good frame (press `e` for the full
 diagnostics) — **state is left untouched**. Every failure stashes the
 failing command + stderr to `panopticon-last-error.txt` (even with debug
 off). `--debug` / `PANOPTICON_DEBUG=1` additionally logs each `gh` command
-run, raw JSON, and the computed fact count to `panopticon-debug.log`.
+run, raw JSON, and the computed fact count to `panopticon-debug.log`. That is
+~1MB per gather at ~100 PRs, so past 20MB the log rotates to
+`panopticon-debug.log.1` (replacing the previous one).
 
 ### Notifications
 
@@ -885,6 +897,7 @@ internal/core/               framework-independent logic (unit-tested)
   notify.go                 notification command construction + firing
   state.go                  atomic state/config IO, merged/closed disposition
   lock.go                   single-writer flock on PANOPTICON_DIR + cancel-request handoff to a running watch
+  stores.go                 CheckStores: refuse to run over a present-but-corrupt persisted file
   render.go                 poll stdout render + key block + link/green
   text.go                   asciiize / trunc / wrap / display-width helpers
   commands.go               start / poll / stop / cron hint / poll beg-eligibility report
@@ -898,7 +911,12 @@ internal/core/               framework-independent logic (unit-tested)
   jobs_cmd.go               jobs / cancel CLI subcommands + JobGlyph
   worktree.go               `git worktree list --porcelain` parse + ~/home path abbreviation/expansion
 internal/tui/               Bubble Tea watch dashboard
-  model.go                  Model/Update/View + RunWatch + beg toggle/prompt + clock-driven beg compose/draft staging + d beg-review panel + B trigger + mouse + bubblezone + hold toggle (context-sensitive h) + Jobs-tab auto-create/artifact-sweep
+  model.go                  Model + messages + NewModel/Init/Update (tick + collect dispatch) + tab switching + RunWatch
+  keys.go                   key/mouse routing, section/row navigation, hold toggle (context-sensitive h), unseen tracking, help/error overlay keys
+  dispatch.go               Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, checked-off clear, dropped sync
+  begflow.go                beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
+  settings.go               settings overlay (keys, apply, persist, panel) + clone prompt
+  view.go                   View/render/frame assembly, padding, scrolling, help + error panels
   frame.go                  frame renderer (+ SELF beg checkbox column, beg-drafts header indicator, inline job glyph on SELF rows, ✋ held marker, shared prStatusLine)
   mux.go                    the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
 panopticon.sh               original bash implementation (fallback, not on PATH)

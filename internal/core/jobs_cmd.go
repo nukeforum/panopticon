@@ -74,6 +74,9 @@ func JobGlyph(j Job) string {
 
 // RunJobsList implements `panopticon jobs`.
 func (a *App) RunJobsList(args []string) int {
+	if err := a.CheckStores(); err != nil {
+		return a.die("jobs: " + err.Error())
+	}
 	s := a.LoadJobs()
 	jobs := s.List()
 	if len(jobs) == 0 {
@@ -117,6 +120,9 @@ func (a *App) RunCancel(args []string) int {
 	n, ok := parseJobNumber(a, args, "cancel")
 	if !ok {
 		return 1
+	}
+	if err := a.CheckStores(); err != nil {
+		return a.die("cancel: " + err.Error())
 	}
 	a.loadJobContext()
 	if _, ok := a.LoadJobs().Get(n); !ok {
