@@ -200,6 +200,20 @@ func (m Model) handleSelfRowKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		(&m).setTransient(fmt.Sprintf("opening #%d…", r.Number))
 		return m, openURLCmd(r.URL)
+	case "p", "x":
+		// Without a Jobs tab (rex), the row's job is pushed / cleared from here.
+		if !m.host.hasJobsTab() {
+			j, ok := m.jobs.Get(r.Number)
+			if !ok {
+				(&m).setTransient(fmt.Sprintf("#%d has no job — g starts one", r.Number))
+				return m, nil
+			}
+			if msg.String() == "p" {
+				(&m).pushRow(muxRow{job: j})
+			} else {
+				(&m).clearDetached(j)
+			}
+		}
 	}
 	return m, nil
 }

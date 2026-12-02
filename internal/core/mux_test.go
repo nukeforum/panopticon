@@ -66,6 +66,9 @@ func TestMuxCommandNewRealShape(t *testing.T) {
 	if c.Args[len(c.Args)-1] != "the seed prompt" {
 		t.Errorf("seed should be the positional prompt (last arg), got %v", c.Args)
 	}
+	if !strings.Contains(joined, "--append-system-prompt "+a.SystemPromptFor(j)+" the seed prompt") {
+		t.Errorf("the panopticon contract must ride on --append-system-prompt, before the seed: %v", c.Args)
+	}
 }
 
 // TestMuxCommandResumeStubSeam: with PANOPTICON_MUX_CMD set, MuxCommandResume runs the
@@ -127,25 +130,57 @@ func TestMuxCommandResumeRealShape(t *testing.T) {
 			t.Errorf("mux-resume must be INTERACTIVE (no -p/--print): %v", c.Args)
 		}
 	}
+	if strings.Contains(joined, "--append-system-prompt") {
+		t.Errorf("a resume keeps the system prompt the session started with; passing one is ignored: %v", c.Args)
+	}
 	if c.Args[len(c.Args)-1] != sid {
 		t.Errorf("last arg should be the resumed session id, got %v", c.Args)
 	}
 }
 
-// TestSeedForPushClause: the seed (repurposed promptFor) reflects the interactive
-// watched-session push clause — confirm = prepare-and-stop, auto = authorized push.
-func TestSeedForPushClause(t *testing.T) {
+// TestSystemPromptPushPolicy: confirm/off sessions wait for the user before pushing; auto
+// sessions may push.
+func TestSystemPromptPushPolicy(t *testing.T) {
 	a := newTestApp(t.TempDir())
 	a.Repo = "acme/widgets"
 	j := Job{Number: 7, Kind: "rebase", Branch: "feature", Base: "main"}
-
-	a.AutoFix = "confirm"
-	if s := a.SeedFor(j); !strings.Contains(s, "Do NOT push") || !strings.Contains(s, "STOP before pushing") {
-		t.Errorf("confirm seed should prepare-and-stop: %q", s)
+	for _, mode := range []string{"confirm", "off"} {
+		a.AutoFix = mode
+		if s := a.SystemPromptFor(j); !strings.Contains(s, "Do not push until the user tells you to") || strings.Contains(s, "You may push") {
+			t.Errorf("%s: the session must wait for the user to push: %q", mode, s)
+		}
 	}
 	a.AutoFix = "auto"
-	if s := a.SeedFor(j); !strings.Contains(s, "--force-with-lease") || strings.Contains(s, "Do NOT push") {
-		t.Errorf("auto seed should authorize the push, not forbid it: %q", s)
+	if s := a.SystemPromptFor(j); !strings.Contains(s, "You may push") || strings.Contains(s, "Do not push") {
+		t.Errorf("auto: the session may push: %q", s)
+	}
+}
+
+// TestSystemPromptStatusContract: every kind is told where and how to report, CI also
+// gets retried/related, and the seed stays free of the contract.
+func TestSystemPromptStatusContract(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	a.Repo = "acme/widgets"
+	for _, kind := range []string{"rebase", "ci", "feedback"} {
+		j := Job{Number: 9, Kind: kind, Branch: "b", Base: "main", BuildURLs: []string{"https://bk/1"}}
+		sys := a.SystemPromptFor(j)
+		for _, want := range []string{"$PANOPTICON_STATUS_FILE", `"prepared"`, `"pushed"`, `"needs_input"`, `"question"`} {
+			if !strings.Contains(sys, want) {
+				t.Errorf("%s system prompt missing %s:\n%s", kind, want, sys)
+			}
+		}
+		if gotCI := strings.Contains(sys, `"retried"`) && strings.Contains(sys, `"related"`); gotCI != (kind == "ci") {
+			t.Errorf("%s: retried/related belong to CI jobs only:\n%s", kind, sys)
+		}
+		if seed := a.SeedFor(j); strings.Contains(seed, "PANOPTICON_STATUS_FILE") || strings.Contains(seed, "{") {
+			t.Errorf("%s seed must not carry the status contract: %q", kind, seed)
+		}
+	}
+	if s := a.SeedFor(Job{Number: 9, Kind: "ci", BuildURLs: []string{"https://bk/1", "https://bk/2"}}); !strings.Contains(s, "https://bk/1, https://bk/2") {
+		t.Errorf("the CI seed names the failing builds: %q", s)
+	}
+	if s := a.SeedFor(Job{Number: 9, Kind: "ci"}); !strings.Contains(s, "none recorded") {
+		t.Errorf("a CI seed with no build URLs says so: %q", s)
 	}
 }
 

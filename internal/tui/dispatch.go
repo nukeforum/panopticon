@@ -54,18 +54,15 @@ func (m *Model) createJobSession(intent core.JobIntent) []tea.Cmd {
 	// is not instantly folded to that session's final state.
 	m.app.RemoveStatusFile(j.Number)
 	seed := m.app.SeedFor(j)
-	cols, rows := m.muxPrimaryInterior()
-	s, err := startMuxSessionNew(m.app, j, seed, m.muxNextID, cols, rows)
+	j, cmds, err := m.host.start(m, j, seed)
 	if err != nil {
 		j.State = core.JobFailed
 		j.Error = "could not start session: " + core.Asciiize(err.Error())
 		m.jobs.Put(j)
 		return nil
 	}
-	m.muxNextID++
-	m.muxSessions = append(m.muxSessions, s)
 	m.jobs.Put(j)
-	return []tea.Cmd{waitMux(s), waitMuxExit(s)}
+	return cmds
 }
 
 // manualIntentFor derives a manual-start intent for a PR from the current render model,
@@ -100,11 +97,23 @@ func (m Model) manualStartJob(prNum int, force bool) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if j, ok := m.jobs.Get(prNum); ok && j.IsActive() {
+		if !m.host.hasJobsTab() {
+			// rex: bring up the job's tab, resuming its session if it ended.
+			return m.host.reattach(m, j)
+		}
 		(&m).setTransient(fmt.Sprintf("#%d already has an active job — see the Jobs tab", prNum))
 		return m, nil
 	}
 	cmds := (&m).createJobSession(m.manualIntentFor(prNum))
 	_ = m.app.SaveJobs(m.jobs)
+	if !m.host.hasJobsTab() {
+		if j, _ := m.jobs.Get(prNum); j.State == core.JobFailed {
+			(&m).setTransient(fmt.Sprintf("#%d: %s", prNum, j.Error))
+		} else {
+			(&m).setTransient(fmt.Sprintf("started #%d in Rex — g again focuses it", prNum))
+		}
+		return m, tea.Batch(cmds...)
+	}
 	(&m).setTransient(fmt.Sprintf("started #%d — running on the Jobs tab (badge)", prNum))
 	return m, tea.Batch(cmds...)
 }
@@ -140,12 +149,8 @@ func (m *Model) applyCancelRequests() {
 	}
 	for _, n := range reqs {
 		if j, ok := m.jobs.Get(n); ok {
-			for i, s := range m.muxSessions {
-				if s.num == n && s.kind != "shell" {
-					m.dropSession(i)
-					break
-				}
-			}
+			m.host.stop(m, j)
+			j, _ = m.jobs.Get(n) // stop may have updated the record (rex: block ID cleared)
 			m.jobs.Put(m.app.CancelJob(j))
 			m.setTransient(fmt.Sprintf("cancelled #%d (panopticon cancel)", n))
 		}
@@ -181,11 +186,7 @@ func (m *Model) clearCheckedOff() bool {
 	for _, j := range cleared {
 		nums = append(nums, j.Number)
 		m.app.RemoveStatusFile(j.Number)
-		for i := len(m.muxSessions) - 1; i >= 0; i-- {
-			if m.muxSessions[i].num == j.Number {
-				m.dropSession(i)
-			}
-		}
+		m.host.stop(m, j)
 	}
 	m.clampMuxSel()
 	m.setTransient("auto-cleared checked-off " + joinHashNums(nums))

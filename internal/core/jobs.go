@@ -52,6 +52,13 @@ type Job struct {
 	FailSig   string   `json:"failSig,omitempty"`
 	Related   bool     `json:"related,omitempty"`
 	BuildURLs []string `json:"buildUrls,omitempty"`
+	// RexBlockID is the Rex block hosting this job's session (set only by a Rex-backed
+	// watch; a PTY-backed one leaves such a job alone). Non-empty means the session is believed live: it is cleared when
+	// Rex reports the program exited or panopticon closes the block, and checked against
+	// `rex block ls` at startup. RexSession is the Rex session the block lives in: Rex
+	// resolves block IDs only within a session, and a later watch may run in another one.
+	RexBlockID string `json:"rexBlockId,omitempty"`
+	RexSession string `json:"rexSession,omitempty"`
 
 	// Beg-job fields (Kind == "beg"). A beg job batches one Slack review request for
 	// a set of SELF PRs sharing one target channel: BegPRs are the PR numbers,
@@ -119,11 +126,13 @@ func (j Job) InProgressProcessState() bool {
 // masquerade as still working. Reconciled jobs become terminal (failed) — clearable
 // with `x`, and no longer IsActive(), so the PR is eligible for a fresh auto-dispatch
 // next cycle if it still qualifies. needs_input / ready_review (waiting on the user)
-// and already-terminal jobs are left untouched. The caller persists the store.
-func (s *JobStore) ReconcileOrphanedJobs() []int {
+// and already-terminal jobs are left untouched. live, when non-nil, exempts a job whose
+// session outlived the previous run (a Rex-hosted session keeps running when panopticon
+// quits). The caller persists the store.
+func (s *JobStore) ReconcileOrphanedJobs(live func(Job) bool) []int {
 	var reconciled []int
 	for k, j := range s.Jobs {
-		if !j.InProgressProcessState() {
+		if !j.InProgressProcessState() || (live != nil && live(j)) {
 			continue
 		}
 		j.State = JobFailed

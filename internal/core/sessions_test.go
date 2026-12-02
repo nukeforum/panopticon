@@ -98,7 +98,7 @@ func TestReconcileOrphanedJobs(t *testing.T) {
 		"30": {Number: 30, Kind: "rebase", State: JobPushed},
 		"31": {Number: 31, Kind: "rebase", State: JobFailed, Error: "boom"},
 	}}
-	got := s.ReconcileOrphanedJobs()
+	got := s.ReconcileOrphanedJobs(nil)
 	if want := []int{11, 12, 13}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("reconciled = %v, want %v", got, want)
 	}
@@ -126,7 +126,24 @@ func TestReconcileOrphanedJobs(t *testing.T) {
 	if j, _ := s.Get(31); j.State != JobFailed || j.Error != "boom" {
 		t.Errorf("pre-existing failed must be untouched, got %s/%q", j.State, j.Error)
 	}
-	if again := s.ReconcileOrphanedJobs(); len(again) != 0 {
+	if again := s.ReconcileOrphanedJobs(nil); len(again) != 0 {
 		t.Errorf("a second pass should reconcile nothing, got %v", again)
+	}
+}
+
+// TestReconcileOrphanedJobsSparesLiveSessions: a job whose session outlived the previous
+// run (live reports true — a Rex block still listed) keeps its running state; one whose
+// session is gone is still failed.
+func TestReconcileOrphanedJobsSparesLiveSessions(t *testing.T) {
+	s := &JobStore{Jobs: map[string]Job{
+		"11": {Number: 11, Kind: "rebase", State: JobRunning, RexBlockID: "block:live"},
+		"12": {Number: 12, Kind: "rebase", State: JobRunning},
+	}}
+	got := s.ReconcileOrphanedJobs(func(j Job) bool { return j.RexBlockID != "" })
+	if want := []int{12}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("reconciled = %v, want %v", got, want)
+	}
+	if j, _ := s.Get(11); j.State != JobRunning {
+		t.Errorf("a live session's job must stay running, got %s", j.State)
 	}
 }

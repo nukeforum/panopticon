@@ -364,8 +364,9 @@ const (
 // frameInput bundles everything the frame renderer needs for one paint.
 type frameInput struct {
 	rm        core.RenderModel
-	activeTab int // top-of-screen tab (tabTracker/tabJobs) — drives the pinned tab bar
-	attention int // amber Jobs-tab badge count (needs_input/ready_review/failed jobs)
+	activeTab int  // top-of-screen tab (tabTracker/tabJobs) — drives the pinned tab bar
+	noJobsTab bool // the host has no Jobs tab (rex): no tab bar at all
+	attention int  // amber Jobs-tab badge count (needs_input/ready_review/failed jobs)
 	status    string
 	countdown int
 	interval  int
@@ -485,7 +486,9 @@ func RenderFrame(a *core.App, in frameInput) (header, body []string, cursorRows 
 	// Pinned header / status bar (never scrolls). The tab bar is the first pinned line,
 	// above the title/status — visible on the Tracker tab (the Jobs tab renders it too,
 	// in render()).
-	header = append(header, tabBar(color, in.activeTab, in.attention, cols))
+	if !in.noJobsTab {
+		header = append(header, tabBar(color, in.activeTab, in.attention, cols))
+	}
 	header = append(header, styled(color, headerTitleStyle, fmt.Sprintf(" PANOPTICON    repo %s    @%s", a.RepoDisp, a.MeDisp)))
 	header = append(header, fmt.Sprintf(" updated %s    collector: %s    next tick in %ds    interval %ds    autofix %s    sessions: %d live",
 		orDash(rm.GeneratedAt), colorStatus(color, in.status), in.countdown, in.interval, a.AutoFix, in.liveSessions))

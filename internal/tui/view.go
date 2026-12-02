@@ -188,6 +188,7 @@ func (m Model) buildFrame() (header, body []string, cursorRows []int) {
 	return RenderFrame(m.app, frameInput{
 		rm:           m.cached,
 		activeTab:    m.activeTab,
+		noJobsTab:    !m.host.hasJobsTab(),
 		attention:    m.attentionCount(),
 		held:         m.holds.HeldSet(),
 		status:       m.status,
@@ -203,7 +204,7 @@ func (m Model) buildFrame() (header, body []string, cursorRows []int) {
 		viewing:      m.viewing,
 		actionMsg:    m.actionMsg,
 		transientMsg: m.transientMsg,
-		liveSessions: m.liveMuxCount(),
+		liveSessions: m.host.liveCount(m),
 		begFlags:     m.begFlagsByNum(),
 		begToday:     begToday,
 		begDrafts:    len(m.begDrafts),
@@ -447,9 +448,27 @@ func (m Model) helpPanel(budget int) []string {
 	const keyW = 11
 	var inner []string
 	inner = append(inner, sgr(color, "1", "Key bindings"))
-	inner = append(inner, helpPara("Two tabs across the top: Tracker (the PR dashboard described below) and Jobs (the mux terminal-multiplexer). 1 → Tracker · 2 → Jobs · tab/shift+tab cycle · t → Jobs. The tab bar carries an amber ●N badge (jobs needing attention: running / needs_input / ready_review / failed) on both labels.", innerW)...)
+	if m.host.hasJobsTab() {
+		inner = append(inner, helpPara("Two tabs across the top: Tracker (the PR dashboard described below) and Jobs (the mux terminal-multiplexer). 1 → Tracker · 2 → Jobs · tab/shift+tab cycle · t → Jobs. The tab bar carries an amber ●N badge (jobs needing attention: running / needs_input / ready_review / failed) on both labels.", innerW)...)
+	} else {
+		inner = append(inner, helpPara("Job sessions run as Rex tabs (PANOPTICON_MUX_BACKEND=rex), so there is no Jobs tab: each SELF row's inline glyph shows its job, and g / p / x on the row act on it.", innerW)...)
+	}
 	inner = append(inner, helpPara("The dashboard: SELF PRs is PINNED OPEN — always a full panel with its rows, and it carries no unseen badge. The other two (💬 responses, 🔁 commits) are an ACCORDION: each collapses to a one-line title bar with an unseen \"(N new)\" badge, and at most one of them is expanded (a full panel) at a time. So SELF's rows and one expanded collapsible's rows can show together. A two-level cursor moves between sections (SECTION focus) and within the row-focused section's rows (ROW focus). The row-focused panel shows its context-sensitive row-action keys on their own row at its bottom-right.", innerW)...)
 	inner = append(inner, "")
+	if !m.host.hasJobsTab() {
+		// rex: no Jobs tab, and the SELF row's job keys act on the jobs' Rex tabs.
+		kept := rows[:0:0]
+		for _, r := range rows {
+			switch r.keys {
+			case "1/2/tab", "t":
+				continue
+			case "SELF row":
+				r.desc = "space toggles the review-beg flag on the focused PR (opens a channel prompt on flag-on) · g starts a job session for the PR in a new Rex tab (G forces past a hold); on a PR whose job is running, g focuses its tab, and resumes the session in a new tab if it ended · p types the push instruction into the job's tab and presses Enter · x closes the job's tab and clears the job · h holds/unholds the PR — a held PR takes NO automated remediation (drafts are always held; ✋ marks a held or draft row) · enter (or n) opens the PR's URL in your browser."
+			}
+			kept = append(kept, r)
+		}
+		rows = kept
+	}
 	for _, r := range rows {
 		inner = append(inner, helpRow(r.keys, r.desc, keyW, innerW)...)
 	}
@@ -458,7 +477,9 @@ func (m Model) helpPanel(budget int) []string {
 	inner = append(inner, helpPara("click a SELF PR's [ ] / [x] checkbox (SELF is always shown) to flag / unflag it for a review-beg (flagging opens a channel prompt); the wheel page-scrolls the body", innerW)...)
 	inner = append(inner, "")
 	inner = append(inner, sgr(color, "1", "Overlay keys (context-specific)"))
-	inner = append(inner, helpPara("Jobs/mux tab (2 or t) — the side-list merges live sessions with detached jobs (a stored job with no live session, shown as a dim ◌ detached row). LIST focus: ↑/↓ select · enter/→ focus terminal (live) or re-attach via claude --resume (detached) · p push · x clear/kill a live row or remove a detached job (any state) · X clear all terminal jobs (incl. detached) · + shell · 1/2/tab switch tabs · h/s/e overlays. TERMINAL focus: keys & mouse → session (including 1/2/tab, esc, and paste) · ctrl+b returns to the list. ctrl+q returns to the Tracker tab (sessions keep running)", innerW)...)
+	if m.host.hasJobsTab() {
+		inner = append(inner, helpPara("Jobs/mux tab (2 or t) — the side-list merges live sessions with detached jobs (a stored job with no live session, shown as a dim ◌ detached row). LIST focus: ↑/↓ select · enter/→ focus terminal (live) or re-attach via claude --resume (detached) · p push · x clear/kill a live row or remove a detached job (any state) · X clear all terminal jobs (incl. detached) · + shell · 1/2/tab switch tabs · h/s/e overlays. TERMINAL focus: keys & mouse → session (including 1/2/tab, esc, and paste) · ctrl+b returns to the list. ctrl+q returns to the Tracker tab (sessions keep running)", innerW)...)
+	}
 	inner = append(inner, helpPara("channel prompt — Enter confirm channel · Esc cancel (leaves it unflagged)", innerW)...)
 	inner = append(inner, helpPara("beg review (d) — ↑/↓ select draft · a/enter post to channel · x discard · PgUp/PgDn scroll · Esc close", innerW)...)
 	inner = append(inner, "")
