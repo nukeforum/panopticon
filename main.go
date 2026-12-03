@@ -113,8 +113,8 @@ session receives like any other key); the leader ctrl+b returns to LIST focus. c
 returns to the Tracker tab (sessions keep running); quitting panopticon kills them all.
 
 Settings (s): a full-screen overlay of editable runtime preferences — interval,
-autofix, beg-send, max jobs, model (claude --model for job sessions), color,
-notifications, padding, and clone (the local
+autofix, beg-send, max jobs, model (claude --model for job sessions), jira (auto |
+approve), color, notifications, padding, and clone (the local
 clone read for SELF worktree dirs; repo is shown read-only). ↑/↓ (k/j) move the
 selection; ←/→ (or enter) change the selected value (enums cycle, toggles flip,
 numerics step; clone opens a text editor — →/enter, type a path, Enter to save, empty
@@ -147,12 +147,16 @@ A PR whose review turns APPROVED has its flag auto-cleared each tick. Flags pers
 $PANOPTICON_DIR/beg.json (drafts do not). PANOPTICON_TODAY (YYYY-MM-DD) overrides "today"
 for testing.
 
-Jira: when a SELF PR whose title starts with [KEY] merges, a headless haiku
-session queues, through Barndoor, a transition to Done and (only if Jira left it empty and
-the PR merged into develop) the predicted Fix Version. Nothing is written until you accept
-in the Jira panel (J): a/enter apply the listed writes, r re-check, x dismiss. The header
-shows 'jira: N to approve (J)'. Updates persist in $PANOPTICON_DIR/jira.json. poll starts
-no Jira session; it records merges it sees, and the next watch prepares them.
+Jira: when a SELF PR whose title starts with [KEY] merges, a headless haiku session reads
+the ticket through Barndoor for a transition to Done and (only if Jira left it empty and
+the PR merged into develop) the predicted Fix Version. The jira setting picks how it lands:
+auto (default) applies it at once, and any write that does not go through (Barndoor holds
+or refuses it) waits for your approval; approve plans it read-only and writes nothing until
+you accept. Approve in the Jira panel (J): a/enter apply exactly the planned writes, r
+re-check, x dismiss. Every session runs behind a hook (panopticon __jira-guard) that
+refuses every tool call its phase does not allow. The header shows 'jira: N to approve (J)'.
+Updates persist in $PANOPTICON_DIR/jira.json. poll starts no Jira session; it records
+merges it sees, and the next watch prepares them.
   poll    One-shot for cron/logging: gather -> render -> notify -> persist. Silent on
           steady state. Remediation jobs are interactive muxed sessions (watch only), so
           poll dispatches none. Records merged SELF PRs for the next watch's Jira
@@ -224,6 +228,12 @@ func main() {
 	var rest []string
 	if len(args) > 1 {
 		rest = args[1:]
+	}
+
+	// __jira-guard is the Jira sessions' PreToolUse hook (see core.RunJiraGuard): hidden,
+	// and it needs none of the setup below.
+	if mode == "__jira-guard" {
+		os.Exit(core.RunJiraGuard(os.Stdin, os.Stdout))
 	}
 
 	// worktrees needs none of the PR-watcher setup (gh check, App, notifier).

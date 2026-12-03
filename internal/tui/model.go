@@ -347,7 +347,7 @@ func (m Model) collectCmd() tea.Cmd {
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.collectCmd(), tick1s(), m.host.init()}
 	for _, u := range m.jiraStartup {
-		cmds = append(cmds, m.prepareJiraCmd(u))
+		cmds = append(cmds, m.runJiraCmd(u))
 	}
 	return tea.Batch(cmds...)
 }

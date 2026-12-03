@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,18 +13,26 @@ import (
 	"panopticon/internal/core"
 )
 
-// jiraStubTUI mirrors the core PANOPTICON_JIRA_CMD seam: prepare queues two pending
-// writes; confirm records the ids it was handed to markerDir/confirmed and reports done.
+// jiraStubTUI mirrors the core PANOPTICON_JIRA_CMD seam: prepare plans two writes; auto
+// replies with markerDir/auto-reply; apply records the plan the guard was handed to
+// markerDir/applied and reports done.
 // Each run of a phase is also counted in markerDir/<phase>.
 func jiraStubTUI(markerDir string) string {
 	return `echo x >> "` + markerDir + `/$PANOPTICON_JIRA_PHASE"; ` +
-		`if [ "$PANOPTICON_JIRA_PHASE" = "confirm" ]; then ` +
-		`printf '%s' "$PANOPTICON_JIRA_WRITES" > "` + markerDir + `/confirmed"; ` +
+		`if [ "$PANOPTICON_JIRA_PHASE" = "apply" ]; then ` +
+		`printf '%s' "$PANOPTICON_JIRA_GUARD_PLAN" > "` + markerDir + `/applied"; ` +
 		`printf '%s' '{"status":"done","summary":"MOB-7 moved to Done"}' > "$PANOPTICON_STATUS_FILE"; ` +
+		`elif [ "$PANOPTICON_JIRA_PHASE" = "auto" ]; then ` +
+		`cat "` + markerDir + `/auto-reply" > "$PANOPTICON_STATUS_FILE"; ` +
 		`else ` +
-		`printf '%s' '{"status":"ready","summary":"In Review; fix version empty","writes":[{"id":"pw-1","summary":"Transition MOB-7 to Done"},{"id":"pw-2","summary":"Set fixVersions on MOB-7"}]}' > "$PANOPTICON_STATUS_FILE"; ` +
+		`printf '%s' '` + jiraPlanJSON + `' > "$PANOPTICON_STATUS_FILE"; ` +
 		`fi`
 }
+
+// jiraPlanJSON is the stub's prepare reply: a valid two-write plan for MOB-7.
+const jiraPlanJSON = `{"status":"ready","summary":"In Development; fix version empty","writes":[` +
+	`{"tool":"transitionJiraIssue","args":{"cloudId":"life360.atlassian.net","issueIdOrKey":"MOB-7","transitionId":"791"},"summary":"Transition MOB-7 to Done"},` +
+	`{"tool":"editJiraIssue","args":{"cloudId":"life360.atlassian.net","issueIdOrKey":"MOB-7","fields":{"fixVersions":[{"id":"1001"}]}},"summary":"Set fixVersions on MOB-7"}]}`
 
 func runs(t *testing.T, markerDir, phase string) int {
 	t.Helper()
@@ -43,12 +52,16 @@ func mergedTick() collectDoneMsg {
 	}}
 }
 
-func jiraModel(t *testing.T) (Model, string) {
+// jiraModel is a watch model whose Jira sessions are the stub, under the given
+// jira-approval setting ("auto" | "approve").
+func jiraModel(t *testing.T, approval string) (Model, string) {
 	t.Helper()
 	claude := installClaudeShimTUI(t)
 	mdir := t.TempDir()
 	t.Setenv("PANOPTICON_JIRA_CMD", jiraStubTUI(mdir))
-	m := NewModel(begApp(t), 0, 600)
+	app := begApp(t)
+	app.JiraApproval = approval
+	m := NewModel(app, 0, 600)
 	m.width, m.height = 120, 40
 	t.Cleanup(func() {
 		if _, err := os.Stat(claude); err == nil {
@@ -64,10 +77,10 @@ func pressJira(t *testing.T, m Model, k tea.KeyPressMsg) (Model, tea.Cmd) {
 	return nm.(Model), cmd
 }
 
-// TestJiraMergeToApply: a merge prepares in the background, nothing is confirmed until
-// the user accepts in the J panel, and an accept confirms exactly the listed ids.
+// TestJiraMergeToApply: under approve, a merge prepares a plan in the background, nothing is applied
+// until the user accepts in the J panel, and an accept applies exactly the listed plan.
 func TestJiraMergeToApply(t *testing.T) {
-	m, mdir := jiraModel(t)
+	m, mdir := jiraModel(t, "approve")
 	nm, cmd := m.Update(mergedTick())
 	m = nm.(Model)
 	if u, _ := m.jira.Get(7); u.State != core.JiraPreparing {
@@ -78,9 +91,9 @@ func TestJiraMergeToApply(t *testing.T) {
 	}
 	drainBatch(t, &m, cmd)
 
-	if runs(t, mdir, "prepare") != 1 || runs(t, mdir, "confirm") != 0 {
-		t.Fatalf("want one prepare and no confirm before approval (prepare %d, confirm %d)",
-			runs(t, mdir, "prepare"), runs(t, mdir, "confirm"))
+	if runs(t, mdir, "prepare") != 1 || runs(t, mdir, "apply") != 0 {
+		t.Fatalf("want one prepare and no apply before approval (prepare %d, apply %d)",
+			runs(t, mdir, "prepare"), runs(t, mdir, "apply"))
 	}
 	u, _ := m.jira.Get(7)
 	if u.State != core.JiraReady || len(u.Writes) != 2 {
@@ -110,17 +123,25 @@ func TestJiraMergeToApply(t *testing.T) {
 		t.Fatalf("k should move to #8, got #%d", sel.PR)
 	}
 	m, cmd = pressJira(t, m, key('a'))
-	if cmd != nil || runs(t, mdir, "confirm") != 0 {
-		t.Errorf("accepting a skipped entry must not confirm anything")
+	if cmd != nil || runs(t, mdir, "apply") != 0 {
+		t.Errorf("accepting a skipped entry must not apply anything")
+	}
+	if !containsStripped(m.render(), "#8 has nothing to apply") {
+		t.Errorf("the panel itself must say why the key did nothing:\n%s", m.render())
 	}
 	m, _ = pressJira(t, m, special(tea.KeyDown))
 	m, cmd = pressJira(t, m, key('a'))
-	if u, _ := m.jira.Get(7); u.State != core.JiraConfirming {
-		t.Fatalf("accept should move #7 to confirming, got %+v", u)
+	if u, _ := m.jira.Get(7); u.State != core.JiraApplying {
+		t.Fatalf("accept should move #7 to applying, got %+v", u)
+	}
+	if out := m.render(); !containsStripped(out, "applying to MOB-7") || !containsStripped(out, "applying…") {
+		t.Errorf("the panel must show the apply is under way:\n%s", out)
 	}
 	drainBatch(t, &m, cmd)
-	if b, _ := os.ReadFile(filepath.Join(mdir, "confirmed")); string(b) != "pw-1 pw-2" {
-		t.Errorf("confirm must receive exactly the listed ids, got %q", b)
+	var applied []core.PlannedWrite
+	b, _ := os.ReadFile(filepath.Join(mdir, "applied"))
+	if json.Unmarshal(b, &applied) != nil || len(applied) != 2 || applied[0].Args["transitionId"] != "791" {
+		t.Errorf("apply must receive exactly the listed plan, got %q", b)
 	}
 	if u, _ := m.jira.Get(7); u.State != core.JiraDone || u.Writes != nil || u.Summary != "MOB-7 moved to Done" {
 		t.Errorf("#7 should be done with its single-use ids dropped: %+v", u)
@@ -130,10 +151,10 @@ func TestJiraMergeToApply(t *testing.T) {
 	}
 }
 
-// TestJiraExpiredPreviewReprepares: accepting a preview older than Barndoor's window
-// prepares a fresh one instead of confirming ids that may have expired.
-func TestJiraExpiredPreviewReprepares(t *testing.T) {
-	m, mdir := jiraModel(t)
+// TestJiraStalePlanReprepares: accepting a plan over a day old re-reads the ticket
+// instead of applying a plan that may no longer fit it.
+func TestJiraStalePlanReprepares(t *testing.T) {
+	m, mdir := jiraModel(t, "approve")
 	nm, cmd := m.Update(mergedTick())
 	m = nm.(Model)
 	drainBatch(t, &m, cmd)
@@ -143,17 +164,17 @@ func TestJiraExpiredPreviewReprepares(t *testing.T) {
 	jiraNow = func() time.Time { return real().Add(24 * time.Hour) }
 
 	m.jiraOpen, m.jiraSel = true, 1 // #7 (the list is #8, #7)
-	if !containsStripped(m.render(), "expired") {
-		t.Errorf("the panel should say the preview expired")
+	if !containsStripped(m.render(), "over a day old") {
+		t.Errorf("the panel should say the plan is stale")
 	}
 	m, cmd = pressJira(t, m, key('a'))
 	if u, _ := m.jira.Get(7); u.State != core.JiraPreparing {
-		t.Fatalf("an expired accept should re-prepare, got %+v", u)
+		t.Fatalf("a stale accept should re-prepare, got %+v", u)
 	}
 	drainBatch(t, &m, cmd)
-	if runs(t, mdir, "prepare") != 2 || runs(t, mdir, "confirm") != 0 {
-		t.Errorf("want a second prepare and still no confirm (prepare %d, confirm %d)",
-			runs(t, mdir, "prepare"), runs(t, mdir, "confirm"))
+	if runs(t, mdir, "prepare") != 2 || runs(t, mdir, "apply") != 0 {
+		t.Errorf("want a second prepare and still no apply (prepare %d, apply %d)",
+			runs(t, mdir, "prepare"), runs(t, mdir, "apply"))
 	}
 	if u, _ := m.jira.Get(7); u.State != core.JiraReady {
 		t.Errorf("the fresh preview should be ready, got %+v", u)
@@ -163,7 +184,7 @@ func TestJiraExpiredPreviewReprepares(t *testing.T) {
 // TestJiraDismissAndStaleResult: a busy entry cannot be dismissed; a dismissed entry's
 // late session result is dropped rather than resurrecting it.
 func TestJiraDismissAndStaleResult(t *testing.T) {
-	m, _ := jiraModel(t)
+	m, _ := jiraModel(t, "approve")
 	nm, cmd := m.Update(mergedTick())
 	m = nm.(Model)
 	m.jiraOpen, m.jiraSel = true, 1 // #7, still preparing
@@ -205,8 +226,8 @@ func TestJiraDismissAndStaleResult(t *testing.T) {
 
 // TestJiraRetryFailed: r re-checks a failed update, which goes back through prepare.
 func TestJiraRetryFailed(t *testing.T) {
-	m, mdir := jiraModel(t)
-	m.jira.Put(core.JiraUpdate{PR: 7, Key: "MOB-7", Base: "develop", State: core.JiraFailed, Summary: "confirm: pw-2 expired"})
+	m, mdir := jiraModel(t, "approve")
+	m.jira.Put(core.JiraUpdate{PR: 7, Key: "MOB-7", Base: "develop", State: core.JiraFailed, Summary: "apply: transition 791 not available"})
 	m.jira.Put(core.JiraUpdate{PR: 8, State: core.JiraSkipped, Summary: "no key"})
 	m.jiraOpen, m.jiraSel = true, 1 // #7
 
@@ -223,12 +244,12 @@ func TestJiraRetryFailed(t *testing.T) {
 }
 
 // TestJiraStartupReconcile: a restart re-runs unfinished prepares and fails an
-// interrupted confirm (it may or may not have applied).
+// interrupted apply (it may or may not have landed).
 func TestJiraStartupReconcile(t *testing.T) {
 	a := begApp(t)
 	s := a.LoadJira()
 	s.Put(core.JiraUpdate{PR: 1, Key: "MOB-1", State: core.JiraPreparing})
-	s.Put(core.JiraUpdate{PR: 2, Key: "MOB-2", State: core.JiraConfirming, Writes: []core.PendingWrite{{ID: "pw"}}})
+	s.Put(core.JiraUpdate{PR: 2, Key: "MOB-2", State: core.JiraApplying})
 	if err := a.SaveJira(s); err != nil {
 		t.Fatal(err)
 	}
@@ -237,13 +258,81 @@ func TestJiraStartupReconcile(t *testing.T) {
 		t.Errorf("startup should re-prepare #1, got %+v", m.jiraStartup)
 	}
 	if u, _ := a.LoadJira().Get(2); u.State != core.JiraFailed {
-		t.Errorf("an interrupted confirm must be persisted as failed, got %+v", u)
+		t.Errorf("an interrupted apply must be persisted as failed, got %+v", u)
+	}
+}
+
+// TestJiraAutoApplies: under auto (the default), a merge updates the ticket in the
+// background with no prepare, no plan and no approval.
+func TestJiraAutoApplies(t *testing.T) {
+	m, mdir := jiraModel(t, "auto")
+	if err := os.WriteFile(filepath.Join(mdir, "auto-reply"), []byte(`{"status":"done","summary":"In Development → Done, fix 26.49.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nm, cmd := m.Update(mergedTick())
+	m = nm.(Model)
+	m, _ = pressJira(t, m, key('J'))
+	if !containsStripped(m.render(), "updating…") {
+		t.Errorf("an auto session in flight should read updating:\n%s", m.render())
+	}
+	m, _ = pressJira(t, m, key('J'))
+	drainBatch(t, &m, cmd)
+	if runs(t, mdir, "auto") != 1 || runs(t, mdir, "prepare") != 0 || runs(t, mdir, "apply") != 0 {
+		t.Fatalf("want exactly one auto session (auto %d, prepare %d, apply %d)",
+			runs(t, mdir, "auto"), runs(t, mdir, "prepare"), runs(t, mdir, "apply"))
+	}
+	if u, _ := m.jira.Get(7); u.State != core.JiraDone || u.Writes != nil || !strings.Contains(u.Summary, "Done") {
+		t.Errorf("#7 should be done with no plan: %+v", u)
+	}
+	if got, _ := m.app.LoadJira().Get(7); got.State != core.JiraDone {
+		t.Errorf("the outcome must be persisted, got %+v", got)
+	}
+	if out := m.render(); containsStripped(out, "to approve") || !containsStripped(out, "MOB-7 — In Development") {
+		t.Errorf("nothing should await approval, and the outcome should be announced:\n%s", out)
+	}
+}
+
+// TestJiraAutoFallsBackToApproval: under auto, a write that did not go through comes back
+// as a plan awaiting approval, and an accept applies exactly that write.
+func TestJiraAutoFallsBackToApproval(t *testing.T) {
+	m, mdir := jiraModel(t, "auto")
+	held := `{"status":"held","summary":"moved to Done; Barndoor held the fix version","writes":[` +
+		`{"tool":"editJiraIssue","args":{"cloudId":"life360.atlassian.net","issueIdOrKey":"MOB-7","fields":{"fixVersions":[{"id":"1001"}]}},"summary":"Set fixVersions on MOB-7"}]}`
+	if err := os.WriteFile(filepath.Join(mdir, "auto-reply"), []byte(held), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nm, cmd := m.Update(mergedTick())
+	m = nm.(Model)
+	drainBatch(t, &m, cmd)
+	u, _ := m.jira.Get(7)
+	if u.State != core.JiraReady || len(u.Writes) != 1 || !strings.Contains(u.Summary, "needs your approval") {
+		t.Fatalf("a held write should fall back to approval: %+v", u)
+	}
+	if runs(t, mdir, "apply") != 0 {
+		t.Fatalf("nothing may be applied before the accept")
+	}
+	if out := m.render(); !containsStripped(out, "jira: 1 to approve (J)") || !containsStripped(out, "MOB-7 update needs your approval") {
+		t.Errorf("the fallback should be flagged:\n%s", out)
+	}
+	m, _ = pressJira(t, m, key('J'))
+	if !containsStripped(m.render(), "Set fixVersions on MOB-7") {
+		t.Errorf("the panel should list the held write:\n%s", m.render())
+	}
+	m, cmd = pressJira(t, m, key('a'))
+	drainBatch(t, &m, cmd)
+	var applied []core.PlannedWrite
+	b, _ := os.ReadFile(filepath.Join(mdir, "applied"))
+	if json.Unmarshal(b, &applied) != nil || len(applied) != 1 || applied[0].Tool != "editJiraIssue" {
+		t.Errorf("apply must receive exactly the held write, got %q", b)
+	}
+	if u, _ := m.jira.Get(7); u.State != core.JiraDone || runs(t, mdir, "auto") != 1 {
+		t.Errorf("#7 should be done after one auto session and the apply: %+v (auto %d)", u, runs(t, mdir, "auto"))
 	}
 }
 
 // TestJiraPanelEmpty: J opens an empty panel with a hint instead of nothing.
 func TestJiraPanelEmpty(t *testing.T) {
-	m, _ := jiraModel(t)
+	m, _ := jiraModel(t, "approve")
 	m, _ = pressJira(t, m, key('J'))
 	if !m.jiraOpen || !containsStripped(m.render(), "merged SELF PRs show up here") {
 		t.Errorf("J should open the panel with an empty-state hint")

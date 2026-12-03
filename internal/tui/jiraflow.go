@@ -9,7 +9,7 @@ import (
 	"panopticon/internal/core"
 )
 
-// jiraDoneMsg carries a finished Jira session (prepare or confirm) back to Update, the
+// jiraDoneMsg carries a finished Jira session (prepare or apply) back to Update, the
 // sole writer of the Jira store. from is the in-flight state the entry was in, so a
 // result for an entry the user dismissed or restarted meanwhile is dropped.
 type jiraDoneMsg struct {
@@ -17,26 +17,27 @@ type jiraDoneMsg struct {
 	from core.JiraState
 }
 
-// jiraNow is the clock the Jira flow stamps and expires previews by (a test seam).
+// jiraNow is the clock the Jira flow stamps and expires plans by (a test seam).
 var jiraNow = time.Now
 
-// prepareJiraCmd runs a prepare session off the UI thread.
-func (m Model) prepareJiraCmd(u core.JiraUpdate) tea.Cmd {
+// runJiraCmd runs an update's first session off the UI thread: auto or prepare, by the
+// jira-approval setting (core.RunJira).
+func (m Model) runJiraCmd(u core.JiraUpdate) tea.Cmd {
 	app := m.app
 	return func() tea.Msg {
-		return jiraDoneMsg{u: app.PrepareJira(u, jiraNow()), from: core.JiraPreparing}
+		return jiraDoneMsg{u: app.RunJira(u, jiraNow()), from: core.JiraPreparing}
 	}
 }
 
-// confirmJiraCmd runs a confirm session off the UI thread.
-func (m Model) confirmJiraCmd(u core.JiraUpdate) tea.Cmd {
+// applyJiraCmd runs an apply session off the UI thread.
+func (m Model) applyJiraCmd(u core.JiraUpdate) tea.Cmd {
 	app := m.app
 	return func() tea.Msg {
-		return jiraDoneMsg{u: app.ConfirmJira(u), from: core.JiraConfirming}
+		return jiraDoneMsg{u: app.ApplyJira(u), from: core.JiraApplying}
 	}
 }
 
-// recordMerged stores a Jira update for each newly merged SELF PR and starts a prepare
+// recordMerged stores a Jira update for each newly merged SELF PR and starts the first
 // session for each one whose title names a ticket.
 func (m *Model) recordMerged(merged []core.DispRec) []tea.Cmd {
 	added := m.jira.AddMerged(merged)
@@ -47,7 +48,7 @@ func (m *Model) recordMerged(merged []core.DispRec) []tea.Cmd {
 	var cmds []tea.Cmd
 	for _, u := range added {
 		if u.State == core.JiraPreparing {
-			cmds = append(cmds, m.prepareJiraCmd(u))
+			cmds = append(cmds, m.runJiraCmd(u))
 		}
 	}
 	m.setTransient(fmt.Sprintf("%d merged PR(s) — checking Jira (J to review)", len(added)))
@@ -65,7 +66,7 @@ func (m *Model) applyJiraDone(msg jiraDoneMsg) {
 	_ = m.app.SaveJira(m.jira)
 	switch msg.u.State {
 	case core.JiraReady:
-		m.setTransient(fmt.Sprintf("%s update ready — press J to review", msg.u.Key))
+		m.setTransient(fmt.Sprintf("%s update needs your approval — press J to review", msg.u.Key))
 	case core.JiraDone:
 		m.setTransient(fmt.Sprintf("%s — %s", msg.u.Key, msg.u.Summary))
 	case core.JiraFailed:
@@ -73,12 +74,13 @@ func (m *Model) applyJiraDone(msg jiraDoneMsg) {
 	}
 }
 
-// startJiraPrepare (re-)prepares an entry: a fresh preview of what the ticket needs now.
-func (m *Model) startJiraPrepare(u core.JiraUpdate) tea.Cmd {
+// startJiraRun re-runs an entry's first session against the ticket as it is now: a fresh
+// plan (approve), or applying what is still needed (auto).
+func (m *Model) startJiraRun(u core.JiraUpdate) tea.Cmd {
 	u.State, u.Summary, u.Writes, u.PreparedAt = core.JiraPreparing, "", nil, ""
 	m.jira.Put(u)
 	_ = m.app.SaveJira(m.jira)
-	return m.prepareJiraCmd(u)
+	return m.runJiraCmd(u)
 }
 
 // clampJiraSel keeps the panel selection in range.
@@ -113,8 +115,9 @@ func (m Model) selectedJira() (core.JiraUpdate, bool) {
 }
 
 // handleJiraKey routes keys while the full-screen Jira panel is open: ↑/↓ (k/j) select;
-// a/enter accept the selected ready update (confirming its writes, or re-preparing a
-// preview too old to confirm); r re-prepare; x dismiss; J/esc/q close; ctrl+c quits.
+// a/enter accept the selected ready update (applying its planned writes, or re-checking
+// a plan too old to apply); r re-check; x dismiss; J/esc/q close; ctrl+c quits. The
+// outcome of each key shows on the panel's status line (setTransient).
 func (m Model) handleJiraKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
@@ -137,35 +140,35 @@ func (m Model) handleJiraKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
-	busy := u.State == core.JiraPreparing || u.State == core.JiraConfirming
+	busy := u.State == core.JiraPreparing || u.State == core.JiraApplying
 	switch msg.String() {
 	case "a", "enter":
 		if u.State != core.JiraReady {
-			(&m).setTransient(fmt.Sprintf("#%d has nothing to accept (%s)", u.PR, u.State))
+			(&m).setTransient(fmt.Sprintf("#%d has nothing to apply — it is %s", u.PR, u.State))
 			return m, nil
 		}
 		if u.Expired(jiraNow()) {
-			(&m).setTransient(fmt.Sprintf("%s preview expired — preparing a fresh one", u.Key))
-			return m, (&m).startJiraPrepare(u)
+			(&m).setTransient(fmt.Sprintf("%s plan is over a day old — re-checking the ticket first", u.Key))
+			return m, (&m).startJiraRun(u)
 		}
-		u.State = core.JiraConfirming
+		u.State = core.JiraApplying
 		m.jira.Put(u)
 		_ = m.app.SaveJira(m.jira)
-		(&m).setTransient(fmt.Sprintf("updating %s…", u.Key))
-		return m, m.confirmJiraCmd(u)
+		(&m).setTransient(fmt.Sprintf("applying to %s… (this takes a minute)", u.Key))
+		return m, m.applyJiraCmd(u)
 	case "r":
 		if busy || u.Key == "" {
 			(&m).setTransient(fmt.Sprintf("#%d cannot be re-checked now (%s)", u.PR, u.State))
 			return m, nil
 		}
 		(&m).setTransient(fmt.Sprintf("re-checking %s…", u.Key))
-		return m, (&m).startJiraPrepare(u)
+		return m, (&m).startJiraRun(u)
 	case "x":
 		if busy {
 			(&m).setTransient(fmt.Sprintf("#%d is %s — wait for it to finish", u.PR, u.State))
 			return m, nil
 		}
-		// Dismissing a ready entry just lets its pending writes expire unconfirmed.
+		// Dismissing a ready entry just drops its plan: nothing was written.
 		m.jira.Remove(u.PR)
 		_ = m.app.SaveJira(m.jira)
 		(&m).clampJiraSel()
@@ -178,8 +181,9 @@ func (m Model) handleJiraKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// jiraStateLabel is the panel's per-entry state tag.
-func jiraStateLabel(color bool, u core.JiraUpdate) string {
+// jiraStateLabel is the panel's per-entry state tag. A first session in flight reads
+// "updating" when it applies writes itself (auto), "preparing" when it only plans them.
+func jiraStateLabel(color bool, approval string, u core.JiraUpdate) string {
 	switch u.State {
 	case core.JiraReady:
 		return sgr(color, "1;178", "ready — a to apply")
@@ -190,12 +194,15 @@ func jiraStateLabel(color bool, u core.JiraUpdate) string {
 	case core.JiraSkipped:
 		return sgr(color, "2", "skipped")
 	}
+	if u.State == core.JiraPreparing && approval != "approve" {
+		return sgr(color, "2", "updating…")
+	}
 	return sgr(color, "2", string(u.State)+"…")
 }
 
 // jiraPanel renders the full-screen Jira modal: every merged SELF PR's update (the
-// selected one cursored) and, below, the selected one's summary and the exact pending
-// writes an accept would confirm.
+// selected one cursored) and, below, the selected one's summary and the exact planned
+// writes an accept would apply, with a status line for the last key's outcome.
 func (m Model) jiraPanel(budget int) []string {
 	color := m.app.Color
 	innerW := budget - 4
@@ -205,8 +212,13 @@ func (m Model) jiraPanel(budget int) []string {
 	inner := []string{
 		sgr(color, "1", fmt.Sprintf("Jira updates for merged PRs — %d awaiting approval", m.jira.Pending())),
 		sgr(color, "2", "↑/↓ select · a/enter apply the listed writes · r re-check · x dismiss · J/esc/q close"),
-		"",
 	}
+	// The dashboard's transient line is hidden under this full-screen panel, so the
+	// outcome of a key press (or a finished session) is shown here instead.
+	if m.transientMsg != "" {
+		inner = append(inner, sgr(color, "1;36", "» "+core.Asciiize(m.transientMsg)))
+	}
+	inner = append(inner, "")
 	list := m.jira.List()
 	if len(list) == 0 {
 		inner = append(inner, "  (none — merged SELF PRs show up here)")
@@ -220,7 +232,7 @@ func (m Model) jiraPanel(budget int) []string {
 		if i == m.jiraSel {
 			cursor, label = sgr(color, "1;36", "> "), sgr(color, "1", label)
 		}
-		inner = append(inner, cursor+label+jiraStateLabel(color, u))
+		inner = append(inner, cursor+label+jiraStateLabel(color, m.app.JiraApproval, u))
 	}
 	if u, ok := m.selectedJira(); ok {
 		inner = append(inner, "", sgr(color, "1", core.Asciiize(u.Title)))
@@ -228,9 +240,9 @@ func (m Model) jiraPanel(budget int) []string {
 			inner = append(inner, "  "+ln)
 		}
 		if u.State == core.JiraReady {
-			note := "Applying confirms exactly these Barndoor writes:"
+			note := "Applying runs exactly these writes (nothing has been written yet):"
 			if u.Expired(jiraNow()) {
-				note = "This preview has expired; applying prepares a fresh one first."
+				note = "This plan is over a day old; applying re-checks the ticket first."
 			}
 			inner = append(inner, "", sgr(color, "1", note))
 			for _, w := range u.Writes {

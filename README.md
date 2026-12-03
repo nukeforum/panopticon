@@ -602,21 +602,28 @@ accept.
 
 When one of your (SELF) PRs merges, `watch` brings the Jira ticket named in its
 title up to date: it moves the ticket to **Done** and fills in the **Fix
-Version** if Jira left it empty. Nothing is written to Jira until you approve
-it in the Jira panel.
+Version** if Jira left it empty. The settings-screen `jira` row
+(`config.json` `jiraApproval`, `PANOPTICON_JIRA_APPROVAL`) picks how:
+
+- **`auto` (default):** the update is applied right away. A write that does
+  not go through, because Barndoor holds it for approval or refuses it, falls
+  back to approval in the Jira panel.
+- **`approve`:** nothing is written to Jira until you approve it in the Jira
+  panel.
+
+The parts of the flow:
 
 - **Which ticket.** Only the leading bracketed key of the PR title, per the
   title convention: `[MOB-12345] …` → `MOB-12345` (`JiraKeyFromTitle`). A
   merged PR with no leading `[KEY]` is listed as *skipped* with that reason.
   Closed (unmerged) PRs and OTHERS PRs are ignored. SELF comes from the PR's
   last stored record, since a dropped PR is no longer in the live facts.
-- **Prepare (headless haiku).** On the tick that detects the merge, a
-  headless `claude -p --model haiku` session reads the ticket through the
-  **Barndoor** gateway (`atlassian-official`, `life360.atlassian.net`) and
-  queues:
+- **What the ticket needs.** On the tick that detects the merge, a headless
+  `claude -p --model haiku` session reads the ticket through the **Barndoor**
+  gateway (`atlassian-official`, `life360.atlassian.net`) and works out:
   - a `transitionJiraIssue` to Done, if the ticket is not already Done and a
     transition goes *directly* to Done. Otherwise the summary names the
-    current status and nothing is queued;
+    current status and the status is left alone;
   - an `editJiraIssue` setting `fixVersions`, only if it is **empty**, the PR
     merged into `develop`, and exactly one unreleased project version matches
     the predicted next cut. The prediction is read from the clone's
@@ -624,35 +631,66 @@ it in the Jira panel.
     `BuildNumber.xcconfig` `MY_BUNDLE_SHORT_VERSION`, else Android
     `gradle.properties` `life360.versionName`, as `major.minor.0`. It needs a
     configured `clone`, and it reflects that clone's last fetch.
+- **Auto session (`auto`).** That session runs the writes itself. It may not
+  confirm a write Barndoor holds: it reports any write that did not go through
+  as *held*, with its exact tool and `tool_args`, and the update becomes a
+  plan awaiting your approval (*needs your approval: …*). An update where
+  every write ran, or nothing needed changing, is *done*. Its summary is
+  announced on the status line.
+- **Prepare session (`approve`).** That session is read-only. It writes
+  nothing and replies with a *plan*, the exact tool and `tool_args` of each
+  write it proposes.
 
-  Barndoor audits every Jira write: the call returns a `pending_write_id`
-  instead of running. The prepare session is allow-listed to `Read` +
-  Barndoor `search_tools` / `describe_tools` / `execute_tool`, and
-  `confirm_write_operation` is explicitly denied (`--disallowedTools`, which
-  beats any allow rule in your own settings), so it cannot apply anything.
+  Either way, panopticon checks a plan (`validatePlan`): only those two
+  writes, only on this ticket and site, a transition with nothing but its id
+  or name, and an edit of exactly one `fixVersions` entry and no other field.
+  Anything else fails the update.
 - **Review (`J`).** The pinned header shows `jira: N to approve (J)`. `J`
   opens the full-screen Jira panel on the first update awaiting approval. It
-  shows each merged PR's state, the prepare summary, and the exact Barndoor
-  writes an accept would confirm. **`a`/`enter`** apply them, **`r`**
-  re-checks the ticket (a fresh prepare), **`x`** dismisses an entry (its
-  pending writes simply expire unconfirmed), and `J`/`esc`/`q` close.
-- **Confirm (headless haiku).** Accepting runs a second haiku session whose
-  only allowed tool is Barndoor `confirm_write_operation` (`execute_tool` is
-  denied), given exactly the listed ids. Pending ids are single-use and
-  expire after 24h, so the ids are dropped after every confirm attempt. A failed confirm is retried with `r`,
-  which previews whatever is *still* needed. A preview older than 23h is
-  re-prepared on accept instead of being confirmed.
+  shows each merged PR's state, its summary, and the writes an accept would
+  run. **`a`/`enter`** apply them, **`r`** re-checks the ticket (a fresh
+  session under the current setting), **`x`** dismisses an entry (nothing
+  more is written), and `J`/`esc`/`q` close. The outcome of each key, such as
+  "nothing to apply" or "applying…", shows on the panel's own status line.
+- **Apply (headless haiku).** Accepting runs a haiku session that runs
+  exactly the planned writes. If Barndoor holds one for approval, the session
+  confirms it: your accept is that approval. The plan is dropped after every
+  attempt; a failed apply is retried with `r`, which re-reads the ticket and
+  handles only what is *still* needed. A plan over 23h old is re-checked on
+  accept instead of applied.
+- **The guard.** Neither the prompts nor `--allowedTools` keep a session in its
+  lane: Barndoor did not hold a `transitionJiraIssue` it lists as audited, and
+  your own permission settings can admit tools `--allowedTools` leaves out.
+  Each session runs with a PreToolUse hook on **every** tool, panopticon's own
+  hidden `panopticon __jira-guard` (`JiraGuard`), which fails closed. It allows
+  `ToolSearch` and Barndoor `search_tools` / `describe_tools`, plus
+  `execute_tool` on `atlassian-official` only:
+  - prepare: `execute_tool` may only run `getJiraIssue`,
+    `listJiraIssueTransitions` or `getJiraProjectVersions`;
+  - auto: those reads, plus a write `validatePlan` accepts on this ticket.
+    It can still pick *which* transition and *which* version, so `auto` trusts
+    haiku with those two choices;
+  - apply: `execute_tool` may only run a planned write with byte-for-byte the
+    planned arguments.
+
+  `confirm_write_operation` is allowed in apply only. Everything else is
+  refused. A hook that fails to run does not block a tool in Claude Code, so
+  before each session panopticon checks that the guard refuses a test call,
+  and starts no session if it doesn't.
 - **Persistence.** `$PANOPTICON_DIR/jira.json` (atomic, refused if corrupt).
-  On restart an unfinished prepare is re-run; an interrupted confirm is
-  marked failed with a note to check the ticket, since it may or may not
-  have applied. A session whose status can't be parsed is stashed in
+  On restart an unfinished first session (auto or prepare) is re-run, under
+  the current setting; an auto session re-reads the ticket, so it does only
+  what is still needed. An interrupted apply is marked failed with a note to
+  check the ticket, since it may or may not have landed. A ready entry left
+  by an older panopticon (pending-write ids, no plan) is run again. A session
+  whose reply can't be parsed is stashed in
   `$PANOPTICON_DIR/jira-<n>-last-error.txt`, separate from a fix job's
   `job-<n>-last-error.txt`.
-- **Merges seen by `poll`.** `poll` (cron) starts no sessions, since approval
-  needs the TUI. It does record each merged SELF PR in `jira.json` as
-  *preparing* before `state.json` prunes the PR, and the next `watch`
-  prepares it at startup. If that record can't be saved, `poll` exits 1
-  without saving `state.json`, so the next poll detects the merge again.
+- **Merges seen by `poll`.** `poll` (cron) starts no sessions: Jira updates
+  run in `watch` only. It does record each merged SELF PR in `jira.json` as
+  *preparing* before `state.json` prunes the PR, and the next `watch` runs it
+  at startup. If that record can't be saved, `poll` exits 1 without saving
+  `state.json`, so the next poll detects the merge again.
 
 ## The `watch` TUI
 
@@ -778,6 +816,7 @@ one-to-two sentence explanation of the currently-selected setting.
 | `beg-send` | enum | `direct` → `draft` |
 | `max jobs` | numeric | step ±1, clamp `≥1` |
 | `model` | enum | `default` → `fable` → `opus` → `sonnet` → `haiku` — the `claude --model` new job sessions (and beg compose/send) start in; `default` passes no `--model`. A job keeps the model it started with, including on re-attach. A full model id from `PANOPTICON_FIX_MODEL` / `config.json` is honored but is not a step in the cycle |
+| `jira` | enum | `auto` ↔ `approve` — how a merged SELF PR's Jira update lands: `auto` (default) applies it right away and falls back to approval for any write that does not go through; `approve` waits for your accept in the `J` panel every time. See [Jira updates for merged PRs](#jira-updates-for-merged-prs) |
 | `color` | toggle | on / off (affects rendering at once) |
 | `notifications` | toggle | on / off |
 | `padding` | numeric | step ±1, clamp `≥0` (affects rendering at once) |
@@ -993,6 +1032,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `begSend` | string | `direct` \| `draft` |
 | `maxJobs` | int | concurrent-job cap (default 2) |
 | `fixModel` | string | `claude --model` for job/beg sessions (unset = claude's default) |
+| `jiraApproval` | string | `auto` \| `approve` (unset = `auto`) |
 | `color` | bool\* | explicit color choice (unset = TTY-gated) |
 | `notify` | bool\* | explicit notifications choice (unset = on) |
 | `padding` | int\* | outer TUI gutter (unset = 2) |
@@ -1023,7 +1063,8 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `PANOPTICON_BEG_SEND` | Review-beg send path: `direct` (default) \| `draft`. |
 | `PANOPTICON_TODAY` | `YYYY-MM-DD` override for the beg guards' notion of "today" (weekday + once/day). Deterministic-test seam. |
 | `PANOPTICON_BEG_CMD` | Stub for the beg compose/send session (test seam): runs `bash -c <stub>` instead of `claude`. |
-| `PANOPTICON_JIRA_CMD` | Stub for the Jira prepare/confirm sessions (test seam): runs `bash -c <stub>` instead of `claude`, with `PANOPTICON_JIRA_PHASE` / `_KEY` / `_PR` / `_PREDICTED` / `_WRITES` and `PANOPTICON_STATUS_FILE`. |
+| `PANOPTICON_JIRA_APPROVAL` | How a merged SELF PR's Jira update lands: `auto` (default: applied at once, falling back to approval for any write that does not go through) \| `approve` (always wait for an accept in the `J` panel). Overrides the settings-screen `jira` row / `config.json` `jiraApproval`. |
+| `PANOPTICON_JIRA_CMD` | Stub for the Jira prepare/auto/apply sessions (test seam): runs `bash -c <stub>` instead of `claude`, with `PANOPTICON_JIRA_PHASE` / `_KEY` / `_PR` / `_PREDICTED`, the guard's `PANOPTICON_JIRA_GUARD_PHASE` / `_KEY` / `_PLAN`, and `PANOPTICON_STATUS_FILE` for its reply. |
 | `PANOPTICON_NOTIFY` | `0` = dry-run notifications. Default `1` (fire). |
 | `PANOPTICON_COLOR` | Bright-green changed rows / colored glyphs. Unset = auto (TTY on, pipe off); `1` forces on; `0` disables. |
 | `PANOPTICON_HYPERLINKS` | Clickable OSC 8 PR links. Same gating as `PANOPTICON_COLOR`. |
@@ -1034,7 +1075,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 
 The runtime preferences editable in the [settings screen](#settings-screen-s)
 — `PANOPTICON_AUTOFIX`, `PANOPTICON_BEG_SEND`, `PANOPTICON_MAX_JOBS`,
-`PANOPTICON_FIX_MODEL`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`, `PANOPTICON_PADDING`, plus the
+`PANOPTICON_FIX_MODEL`, `PANOPTICON_JIRA_APPROVAL`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`, `PANOPTICON_PADDING`, plus the
 interval — are config-backed with startup precedence **env > `config.json` >
 built-in default**, as described under [Settings screen](#settings-screen-s).
 
@@ -1130,7 +1171,7 @@ internal/core/               framework-independent logic (unit-tested)
   rebase.go                 job session prompts (SeedFor: the task; SystemPromptFor: the panopticon contract), NormalizeStatus, readJobStatus/ApplyReportedStatus (artifact sweep), workDir; no git
   mux.go                    interactive muxed-session command builders (SeedFor, MuxCommandNew / MuxCommandResume via `worktree -r <PR URL>` when available, MuxShellCommand) + NewSessionID
   beg.go                    review-beg: beg.json store, NowDate seam, weekday/once-day guard, clock-trigger eligibility (ClockBatches), target batching, BegDraft, compose/send flow, auto-clear
-  jira.go                   Jira updates for merged SELF PRs: jira.json store, [KEY] extraction, fix-version prediction, haiku prepare/confirm sessions via Barndoor
+  jira.go                   Jira updates for merged SELF PRs: jira.json store, [KEY] extraction, fix-version prediction, plan validation, haiku prepare/auto/apply sessions via Barndoor (RunJira picks by the jira-approval setting), the __jira-guard PreToolUse hook
   chat.go                   per-job Q&A transcript store (AppendChat), used by the beg send path
   jobs_cmd.go               jobs / cancel CLI subcommands + JobGlyph
   worktree.go               branch -> worktree path map (via wtstatus.ParsePorcelain) + ~/home path abbreviation/expansion
@@ -1140,7 +1181,7 @@ internal/tui/               Bubble Tea watch dashboard
   keys.go                   key/mouse routing, section/row navigation, hold toggle (context-sensitive h), unseen tracking, help/error overlay keys
   dispatch.go               Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, checked-off clear, dropped sync
   begflow.go                beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
-  jiraflow.go               merged-PR Jira flow: prepare dispatch, J panel (apply/re-check/dismiss), stale-result guard
+  jiraflow.go               merged-PR Jira flow: first-session dispatch (auto or prepare), J panel (apply/re-check/dismiss), stale-result guard
   settings.go               settings overlay (keys, apply, persist, panel) + clone prompt
   view.go                   View/render/frame assembly, padding, scrolling, help + error panels
   wtstatus.go               SELF-row worktree states: worktreeStatusCmd/Msg, classifySelfWorktrees, line suffix
