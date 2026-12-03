@@ -12,6 +12,7 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"panopticon/internal/core"
+	"panopticon/internal/wtstatus"
 )
 
 // Section palette. Muted 256-colors chosen to stay legible on both dark and light
@@ -405,6 +406,10 @@ type frameInput struct {
 	// worktrees maps a SELF PR's branch to its local worktree path (from the configured
 	// clone). A branch with no entry renders "(no worktree)" on the row's second line.
 	worktrees map[string]string
+
+	// wtStatus maps a worktree path to its wtstatus verdict, shown after the path on
+	// the SELF row's second line. A path with no entry shows no state.
+	wtStatus map[string]wtstatus.Verdict
 }
 
 // sectionName is the human title of an accordion section (shared by the collapsed
@@ -670,7 +675,7 @@ func selfPanel(a *core.App, in frameInput, innerW int) ([]string, []int) {
 		self = append(self, line)
 		// Second line: the worktree directory for the PR's branch, dimmed. Always shown;
 		// "(no worktree)" when the branch has no checked-out worktree (or none is resolvable).
-		self = append(self, selfWorktreeLine(a, r, in.worktrees, subIndent, innerW))
+		self = append(self, selfWorktreeLine(a, r, in.worktrees, in.wtStatus, subIndent, innerW))
 	}
 	if len(rm.Table1) == 0 {
 		self = append(self, " (no open SELF PRs)")
@@ -695,12 +700,15 @@ func selfPanel(a *core.App, in frameInput, innerW int) ([]string, []int) {
 }
 
 // selfWorktreeLine builds a SELF row's dimmed second line: the local worktree path for
-// the PR's branch (home abbreviated to ~), or "(no worktree)" when the branch has no
-// resolvable worktree. Indented under the Title column and truncated to the panel width.
-func selfWorktreeLine(a *core.App, r core.Row, worktrees map[string]string, indent, innerW int) string {
+// the PR's branch (home abbreviated to ~) followed by its wtstatus state once known, or
+// "(no worktree)" when the branch has no resolvable worktree. Indented under the Title
+// column and truncated to the panel width.
+func selfWorktreeLine(a *core.App, r core.Row, worktrees map[string]string,
+	status map[string]wtstatus.Verdict, indent, innerW int) string {
 	text := "(no worktree)"
 	if p := worktrees[r.Branch]; p != "" {
-		text = core.AbbrevHome(p)
+		v, ok := status[p]
+		text = core.AbbrevHome(p) + worktreeStateSuffix(v, ok)
 	}
 	avail := innerW - indent
 	if avail < 4 {

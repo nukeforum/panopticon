@@ -41,6 +41,7 @@ changed from the bash version:
 - [Review-beg (Slack review requests)](#review-beg-slack-review-requests)
 - [Jira updates for merged PRs](#jira-updates-for-merged-prs)
 - [The `watch` TUI](#the-watch-tui)
+- [Worktree status (`panopticon worktrees`)](#worktree-status-panopticon-worktrees)
 - [Configuration](#configuration)
 - [Cron & hands-off running](#cron--hands-off-running)
 - [Architecture](#architecture)
@@ -57,6 +58,13 @@ cd ~/tools/panopticon-src
 go build -o panopticon .
 # put it on PATH (this repo ships a symlink):
 ln -sf ~/tools/panopticon-src/panopticon ~/tools/panopticon
+```
+
+The same module also builds the standalone `worktree-status` command (see
+[Worktree status](#worktree-status-panopticon-worktrees)):
+
+```bash
+go build -o ~/tools/bin/worktree-status ./cmd/worktree-status
 ```
 
 `~/tools/panopticon` is the PATH entry; the compiled binary lives beside this
@@ -90,6 +98,8 @@ panopticon poll  [--repo owner/name] [--debug]
 panopticon stop
 panopticon jobs
 panopticon cancel <n>
+panopticon worktrees [--repo PATH]... [--state STATE]... [--json] [--no-gh]
+panopticon worktrees --gc [--gc-states merged,dead,dangling] [--apply]
 panopticon --help
 ```
 
@@ -129,6 +139,10 @@ panopticon --help
   `cancel` waits up to 5s for that, exiting non-zero if it isn't applied
   (the request stays queued). Behind a short-lived `poll`/`start` it waits
   up to 30s for the lock.
+- **`worktrees`** — classify every git worktree and optionally clean up the
+  finished ones; see [Worktree status](#worktree-status-panopticon-worktrees).
+  It needs none of the PR-watcher setup: no pinned repo, no lock, and `gh`
+  only for PR lookups (`--no-gh` skips them).
 
 **One writer at a time.** `start`, `poll` and `watch` each take an exclusive
 `flock` on `$PANOPTICON_DIR/panopticon.lock` (released automatically when the
@@ -670,7 +684,14 @@ for the PR's branch — resolved each tick from `git worktree list` in the
 configured clone (`PANOPTICON_CLONE` / `--clone` / the settings-screen
 `clone` field), matched by `headRefName`, with `$HOME` abbreviated to `~`. A
 branch with no checked-out worktree (or no clone configured) shows `(no
-worktree)`.
+worktree)`. After each successful gather a separate background command
+classifies just those worktrees (the [worktree status](#worktree-status-panopticon-worktrees)
+scan, limited to the SELF rows' paths, with each row's open PR standing in for
+the `gh` lookup) and appends the state: `· in-use: process cwd: 812:claude`,
+`· wip: 3 uncommitted file(s)`, or a bare `· parked`. Until the first result
+arrives, the line shows the path alone. It runs separately because `git status`
+in a large repo's worktrees takes seconds, and the PR refresh shouldn't wait
+for it.
 
 **Two-level cursor.** In **SECTION focus** (no collapsible open) `↑`/`↓`
 (`k`/`j`) move the section highlight and `→`/`enter` enters **ROW focus** on
@@ -899,6 +920,62 @@ Any other value is an error.
   -run AgainstRealRex` drives a real Rex server in a throwaway session
   (launch, push, exit event, close).
 
+## Worktree status (`panopticon worktrees`)
+
+Puts every linked git worktree into exactly one state and plans the cleanup of
+the finished ones. The same code runs as `panopticon worktrees`, as the
+standalone `worktree-status` binary (`cmd/worktree-status`, for use from any
+shell and behind `worktree status` / `worktree gc` in `~/tools/bin`), and on
+each SELF row's worktree line.
+
+Repos scanned: cwd's repo plus every repo that owns a worktree directly under
+`$WORKTREE_ROOT` (default `~/projs/worktrees`, `create-worktree`'s root), or
+only the ones given with `--repo`. Claude Code's subagent worktrees
+(`~/.claude/worktrees/<repo>/agent-*`) are included because git registers them
+in the same repo. The primary worktree is never listed.
+
+| state | means | `--gc` does |
+|---|---|---|
+| `dangling` | registered but its directory is gone/broken, or a directory under the root that no repo registered (orphan) | `git worktree prune` for the first kind; orphans are only reported |
+| `in-use` | a process has its cwd inside, it is `git worktree lock`ed, or git / Claude Code activity within `--active-hours` (2) | nothing |
+| `wip` | uncommitted files, or commits on no remote | nothing |
+| `merged` | its PR merged and HEAD not past the merged head, or HEAD in the base branch (`origin/develop`, then `main`/`master`) | remove the worktree, `git branch -D` |
+| `dead` | clean, every commit on a remote, and its PR closed unmerged, or no PR and idle `--idle-days` (14) | remove the worktree, `git branch -D` (recoverable from the remote) |
+| `parked` | clean and pushed, with an open PR or recent activity | nothing |
+
+The first matching row wins, in that order, and the order is the safety
+argument: any sign of life or of unsaved work is caught before `merged` or
+`dead` is considered. A branch with no commits beyond base yet is `parked`, not
+`merged`, until it has been idle `--idle-days`.
+
+**Signals.** Nothing is stored; every run derives each state from signals that
+can't go stale:
+
+- *Process cwd*: one `lsof -d cwd` read. This catches shells, `claude`, Gradle
+  daemons, and emulators started from the worktree.
+- *Last activity*: the newest of the worktree's git admin files (`index`,
+  `HEAD`, `logs/HEAD` under `<repo>/.git/worktrees/<name>/`), the newest Claude
+  Code transcript for a session rooted there
+  (`~/.claude/projects/<path with / and . as ->/*.jsonl`), and for an
+  `agent-<id>` worktree its subagent transcript
+  (`~/.claude/projects/*/*/subagents/agent-<id>.jsonl`). A subagent never
+  changes its process's cwd, so that transcript is the only sign it is still
+  working. Every git call runs with `--no-optional-locks` so the scan's own
+  `git status` never rewrites the index and resets this clock.
+- *Merged*: `gh pr list` lookups by head branch (any author), and
+  `merge-base --is-ancestor`. The PR is what makes squash merges work: after a
+  squash merge and remote-branch deletion the local commits are on no remote,
+  but they are exactly what the PR merged. A commit past the merged head is
+  `wip`.
+
+**Cleanup.** `--gc` prints the plan; `--gc --apply` runs it. Just before each
+removal it re-checks the signals that change in minutes (process cwd, read at
+most every 30s, and activity), since the scan can be minutes old by then, and
+skips the worktree if either shows life. `git worktree remove` itself refuses a
+worktree with uncommitted changes, and a failed removal skips that worktree's
+branch deletion. A full scan of a repo the size of android with ~500 worktrees
+takes several minutes, most of it `git status` in each worktree.
+
 ## Configuration
 
 ### `config.json` fields
@@ -1029,7 +1106,10 @@ render (stdout or TUI frame) + `FireNotifications` + `WriteState` +
 ## Module layout
 
 ```
-main.go                     dispatch (start/watch/poll/stop/jobs/cancel)
+main.go                     dispatch (start/watch/poll/stop/jobs/cancel/worktrees)
+cmd/worktree-status/        standalone worktree-status binary (wtcli.Run)
+internal/wtstatus/          worktree classification: Facts + Classify (pure), Scanner (git/lsof/transcript/gh signals), Plan/Apply/LiveRecheck cleanup
+internal/wtcli/             the worktrees / worktree-status command line: flags, Scan, grouped report, --gc
 internal/core/               framework-independent logic (unit-tested)
   app.go                    App struct + NewApp (env>config>default resolution, notifier detection)
   interval.go               interval parsing + clamp
@@ -1053,7 +1133,7 @@ internal/core/               framework-independent logic (unit-tested)
   jira.go                   Jira updates for merged SELF PRs: jira.json store, [KEY] extraction, fix-version prediction, haiku prepare/confirm sessions via Barndoor
   chat.go                   per-job Q&A transcript store (AppendChat), used by the beg send path
   jobs_cmd.go               jobs / cancel CLI subcommands + JobGlyph
-  worktree.go               `git worktree list --porcelain` parse + ~/home path abbreviation/expansion
+  worktree.go               branch -> worktree path map (via wtstatus.ParsePorcelain) + ~/home path abbreviation/expansion
   rexmux.go                 Rex CLI driver for the rex mux backend: ResolveMuxBackend, RexMux (Launch/Push/Close/Focus/BlockAlive/EnsureSession/In), child_exited parsing + WatchExits
 internal/tui/               Bubble Tea watch dashboard
   model.go                  Model + messages + NewModel/Init/Update (tick + collect dispatch) + tab switching + RunWatch
@@ -1063,6 +1143,7 @@ internal/tui/               Bubble Tea watch dashboard
   jiraflow.go               merged-PR Jira flow: prepare dispatch, J panel (apply/re-check/dismiss), stale-result guard
   settings.go               settings overlay (keys, apply, persist, panel) + clone prompt
   view.go                   View/render/frame assembly, padding, scrolling, help + error panels
+  wtstatus.go               SELF-row worktree states: worktreeStatusCmd/Msg, classifySelfWorktrees, line suffix
   frame.go                  frame renderer (+ SELF beg checkbox column, beg-drafts and jira header indicators, inline job glyph on SELF rows, ✋ held marker, shared prStatusLine)
   mux.go                    the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
   host.go                   jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)

@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"panopticon/internal/wtstatus"
 )
 
 // WorktreeMap returns a branch -> worktree-path map for the given local clone by
@@ -35,24 +37,14 @@ func WorktreeMap(clone string) map[string]string {
 	return parseWorktreePorcelain(raw)
 }
 
-// parseWorktreePorcelain parses `git worktree list --porcelain` output into a
-// branch -> path map. Each record is a "worktree <path>" line followed by attribute
-// lines and a blank separator; a checked-out branch appears as "branch refs/heads/<b>".
-// Detached and bare entries (no branch line) are skipped.
+// parseWorktreePorcelain turns `git worktree list --porcelain` output into a
+// branch -> path map (wtstatus.ParsePorcelain does the parsing). Detached and bare
+// entries (no branch line) are skipped.
 func parseWorktreePorcelain(raw []byte) map[string]string {
 	out := map[string]string{}
-	var cur string
-	for _, line := range strings.Split(string(raw), "\n") {
-		switch {
-		case strings.HasPrefix(line, "worktree "):
-			cur = strings.TrimPrefix(line, "worktree ")
-		case strings.HasPrefix(line, "branch "):
-			b := strings.TrimPrefix(strings.TrimPrefix(line, "branch "), "refs/heads/")
-			if cur != "" && b != "" {
-				out[b] = cur
-			}
-		case line == "":
-			cur = ""
+	for _, e := range wtstatus.ParsePorcelain(raw) {
+		if e.Branch != "" {
+			out[e.Branch] = e.Path
 		}
 	}
 	if len(out) == 0 {

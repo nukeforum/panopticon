@@ -1,0 +1,438 @@
+package wtstatus
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fixture is a clone of a bare origin, with develop pushed and one tracked file.
+type fixture struct {
+	t        *testing.T
+	root     string // symlinks resolved: /var -> /private/var, as git and lsof report it
+	repo     string
+	projects string // stand-in for ~/.claude/projects
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+		"GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+	} {
+		t.Setenv(k, v)
+	}
+	fx := &fixture{t: t, root: root, repo: filepath.Join(root, "repo"), projects: filepath.Join(root, "projects")}
+	bare := filepath.Join(root, "origin.git")
+	fx.run(root, "git", "init", "-q", "--bare", "-b", "develop", bare)
+	fx.run(root, "git", "clone", "-q", bare, fx.repo)
+	fx.write(filepath.Join(fx.repo, "tracked.txt"), "t")
+	fx.run(fx.repo, "git", "add", "tracked.txt")
+	fx.run(fx.repo, "git", "commit", "-q", "-m", "base")
+	fx.run(fx.repo, "git", "push", "-q", "origin", "HEAD:develop")
+	fx.run(fx.repo, "git", "fetch", "-q")
+	return fx
+}
+
+func (fx *fixture) run(dir string, args ...string) string {
+	fx.t.Helper()
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		fx.t.Fatalf("%s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return string(out)
+}
+
+func (fx *fixture) write(p, s string) {
+	fx.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		fx.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+		fx.t.Fatal(err)
+	}
+}
+
+// add creates a worktree under root/wt: on a new branch, or detached at HEAD
+// when branch is "".
+func (fx *fixture) add(name, branch string) string {
+	p := filepath.Join(fx.root, "wt", name)
+	if branch == "" {
+		fx.run(fx.repo, "git", "worktree", "add", "-q", "--detach", p, "HEAD")
+	} else {
+		fx.run(fx.repo, "git", "worktree", "add", "-q", "-b", branch, p)
+	}
+	return p
+}
+
+func (fx *fixture) admin(name string) string {
+	return filepath.Join(fx.repo, ".git", "worktrees", name)
+}
+
+// age sets the mtime of a worktree's admin files, the git-activity signal.
+func (fx *fixture) age(name string, at time.Time) {
+	for _, n := range []string{"index", "HEAD", "logs/HEAD"} {
+		if err := os.Chtimes(filepath.Join(fx.admin(name), n), at, at); err != nil {
+			fx.t.Fatal(err)
+		}
+	}
+}
+
+func (fx *fixture) scanner(procs ...Proc) *Scanner {
+	return &Scanner{ClaudeProjects: fx.projects, Procs: procs,
+		ReadProcs: func() []Proc { return procs }, Parallel: 4}
+}
+
+func byName(fs []Facts) map[string]Facts {
+	m := map[string]Facts{}
+	for _, f := range fs {
+		m[filepath.Base(f.Path)] = f
+	}
+	return m
+}
+
+func TestRepoGathersFacts(t *testing.T) {
+	fx := newFixture(t)
+	fx.add("detached", "")
+	dirty := fx.add("dirty", "dirty")
+	fx.write(filepath.Join(dirty, "new.txt"), "x")
+	local := fx.add("local", "local")
+	fx.run(local, "git", "commit", "-q", "--allow-empty", "-m", "mine")
+	gone := fx.add("gone", "gone")
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+
+	fs, err := fx.scanner().Repo(fx.repo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := byName(fs)
+	if _, ok := got["repo"]; ok {
+		t.Error("the primary worktree must never be listed")
+	}
+	if len(got) != 4 {
+		t.Fatalf("got %d worktrees, want 4: %v", len(got), got)
+	}
+	if f := got["detached"]; !f.InBase || f.Branch != "" || f.Dirty != 0 || f.Unpushed != 0 {
+		t.Errorf("detached: %+v", f)
+	}
+	if f := got["dirty"]; f.Dirty != 1 || f.Branch != "dirty" {
+		t.Errorf("dirty: %+v", f)
+	}
+	if f := got["local"]; f.Unpushed != 1 || f.InBase {
+		t.Errorf("local: %+v", f)
+	}
+	if f := got["gone"]; !f.Missing && !f.Prunable {
+		t.Errorf("gone: %+v", f)
+	}
+	if got["local"].LastActivity.IsZero() {
+		t.Error("local: no activity time read from its admin dir")
+	}
+	for _, f := range fs {
+		if f.Repo != fx.repo {
+			t.Errorf("%s: Repo = %q, want the primary worktree %q", f.Path, f.Repo, fx.repo)
+		}
+	}
+}
+
+func TestRepoOnlyFilter(t *testing.T) {
+	fx := newFixture(t)
+	a := fx.add("a", "a")
+	fx.add("b", "b")
+	fs, err := fx.scanner().Repo(fx.repo, map[string]bool{a: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 1 || fs[0].Path != a {
+		t.Errorf("got %+v, want only %s", fs, a)
+	}
+}
+
+func TestRepoNotAGitRepo(t *testing.T) {
+	if _, err := (&Scanner{}).Repo(t.TempDir(), nil); err == nil {
+		t.Error("want an error outside a git repo")
+	}
+}
+
+// The scan's own `git status` must not refresh the index: that would reset
+// the activity clock it reads.
+func TestScanDoesNotBumpActivity(t *testing.T) {
+	fx := newFixture(t)
+	wt := fx.add("quiet", "quiet")
+	later := time.Now().Add(24 * time.Hour)
+	// A tracked file whose stat no longer matches the index: plain `git status`
+	// would rewrite the index to refresh it.
+	if err := os.Chtimes(filepath.Join(wt, "tracked.txt"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	fx.age("quiet", old)
+	if _, err := fx.scanner().Repo(fx.repo, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := adminActivity(fx.admin("quiet")); !got.Equal(old) {
+		t.Errorf("activity moved from %v to %v", old, got)
+	}
+}
+
+func TestHoldersMatchPathNotPrefix(t *testing.T) {
+	fx := newFixture(t)
+	held := fx.add("held", "held")
+	fx.add("held-not", "held-not")
+	sc := fx.scanner(Proc{"42", "java", filepath.Join(held, "sub")}, Proc{"43", "zsh", held + "-not-x"},
+		Proc{"44", "zsh", held})
+	fs, err := sc.Repo(fx.repo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := byName(fs)
+	if h := got["held"].Holders; len(h) != 2 || h[0] != "42:java" || h[1] != "44:zsh" {
+		t.Errorf("held holders = %v", h)
+	}
+	if h := got["held-not"].Holders; len(h) != 0 {
+		t.Errorf("held-not holders = %v, want none (a shared prefix is not containment)", h)
+	}
+}
+
+func TestTranscriptsCountAsActivity(t *testing.T) {
+	fx := newFixture(t)
+	agent := fx.add("agent-abc123", "")
+	session := fx.add("session", "session")
+	old := time.Now().Add(-10 * day).Truncate(time.Second)
+	fx.age("agent-abc123", old)
+	fx.age("session", old)
+
+	sub := filepath.Join(fx.projects, "-x", "sess-1", "subagents", "agent-abc123.jsonl")
+	fx.write(sub, "{}")
+	main := filepath.Join(fx.projects, strings.NewReplacer("/", "-", ".", "-").Replace(session), "s.jsonl")
+	fx.write(main, "{}")
+	subAt, mainAt := old.Add(5*day), old.Add(6*day)
+	if err := os.Chtimes(sub, subAt, subAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(main, mainAt, mainAt); err != nil {
+		t.Fatal(err)
+	}
+
+	fs, err := fx.scanner().Repo(fx.repo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := byName(fs)
+	if a := got[filepath.Base(agent)].LastActivity; !a.Equal(subAt) {
+		t.Errorf("agent activity = %v, want the subagent transcript's %v", a, subAt)
+	}
+	if a := got["session"].LastActivity; !a.Equal(mainAt) {
+		t.Errorf("session activity = %v, want the session transcript's %v", a, mainAt)
+	}
+}
+
+func TestPRFacts(t *testing.T) {
+	fx := newFixture(t)
+	merged := fx.add("merged", "feature")
+	fx.run(merged, "git", "commit", "-q", "--allow-empty", "-m", "work")
+	head := strings.TrimSpace(fx.run(merged, "git", "rev-parse", "HEAD"))
+	after := fx.add("after", "after")
+	fx.run(after, "git", "commit", "-q", "--allow-empty", "-m", "work")
+	afterPRHead := strings.TrimSpace(fx.run(after, "git", "rev-parse", "HEAD"))
+	fx.run(after, "git", "commit", "-q", "--allow-empty", "-m", "more after the merge")
+
+	sc := fx.scanner()
+	var asked []string
+	sc.PRs = func(repo string, branches []string) map[string]PR {
+		asked = branches
+		return map[string]PR{
+			"feature": {HeadRefName: "feature", HeadRefOid: head, State: PRMerged, Number: 5},
+			"after":   {HeadRefName: "after", HeadRefOid: afterPRHead, State: PRMerged, Number: 6},
+		}
+	}
+	fs, err := sc.Repo(fx.repo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := byName(fs)
+	if f := got["merged"]; f.PRState != PRMerged || f.PRNumber != 5 || !f.PRHeadContainsHead {
+		t.Errorf("merged: %+v", f)
+	}
+	if f := got["after"]; f.PRNumber != 6 || f.PRHeadContainsHead {
+		t.Errorf("after: %+v, want HEAD past the PR head", f)
+	}
+	if len(asked) != 2 {
+		t.Errorf("PRs asked for %v, want both branches", asked)
+	}
+}
+
+func TestOrphans(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"known", "stray", ".hidden"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := Orphans(root, map[string]bool{filepath.Join(root, "known"): true})
+	var names []string
+	for _, f := range got {
+		if !f.Orphan || f.LastActivity.IsZero() {
+			t.Errorf("%+v", f)
+		}
+		names = append(names, filepath.Base(f.Path))
+	}
+	if strings.Join(names, ",") != ".hidden,stray" {
+		t.Errorf("orphans = %v, want .hidden,stray", names)
+	}
+	if len(Orphans(filepath.Join(root, "nope"), nil)) != 0 {
+		t.Error("a missing root has no orphans")
+	}
+}
+
+func TestDiscoverRepos(t *testing.T) {
+	fx := newFixture(t)
+	fx.add("w", "w")
+	broken := filepath.Join(fx.root, "wt", "broken")
+	fx.write(filepath.Join(broken, ".git"), "gitdir: /nowhere/.git/worktrees/broken\n")
+	got := DiscoverRepos(t.TempDir(), filepath.Join(fx.root, "wt"))
+	if len(got) != 1 || got[0] != fx.repo {
+		t.Errorf("from outside any repo: %v, want [%s]", got, fx.repo)
+	}
+	if got := DiscoverRepos(fx.repo, t.TempDir()); len(got) != 1 || got[0] != fx.repo {
+		t.Errorf("from inside the repo: %v, want [%s]", got, fx.repo)
+	}
+}
+
+// --- gc --------------------------------------------------------------------
+
+func TestPlan(t *testing.T) {
+	row := func(st State, path, branch string, mod func(*Row)) Row {
+		r := Row{Facts: Facts{Repo: "/r", Path: path, Branch: branch}, Verdict: Verdict{State: st}}
+		if mod != nil {
+			mod(&r)
+		}
+		return r
+	}
+	rows := []Row{
+		row(Merged, "/wt/m", "m", nil),
+		row(Dead, "/wt/d", "", nil),
+		row(InUse, "/wt/u", "u", nil),
+		row(WIP, "/wt/w", "w", nil),
+		row(Parked, "/wt/p", "p", nil),
+		row(Dangling, "/wt/gone", "g", nil),
+		row(Dangling, "/wt/gone2", "", nil),
+		row(Dangling, "/wt/orphan", "", func(r *Row) { r.Orphan, r.Repo = true, "" }),
+	}
+	var got []string
+	for _, st := range Plan(rows, append(Removable, InUse, WIP, Parked)) {
+		for _, c := range st.Cmds() {
+			got = append(got, strings.Join(c, " "))
+		}
+	}
+	want := []string{
+		"git -C /r worktree remove /wt/m",
+		"git -C /r branch -D m",
+		"git -C /r worktree remove /wt/d",
+		"git -C /r worktree prune",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("plan:\n%s\nwant (in-use/wip/parked never planned, orphans never deleted, one prune):\n%s",
+			strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if st := Plan(rows, []State{Dead}); len(st) != 1 || st[0].Path != "/wt/d" {
+		t.Errorf("dead only: %+v", st)
+	}
+	if st := Plan(nil, Removable); len(st) != 0 {
+		t.Errorf("no rows: %+v", st)
+	}
+}
+
+func TestApply(t *testing.T) {
+	fx := newFixture(t)
+	done := fx.add("done", "done")
+	skip := fx.add("skip", "skip")
+	dirty := fx.add("dirty", "dirty")
+	fx.write(filepath.Join(dirty, "unsaved.txt"), "x") // appeared after the scan
+	steps := []Step{
+		{Repo: fx.repo, Path: done, Branch: "done", State: Merged},
+		{Repo: fx.repo, Path: skip, Branch: "skip", State: Merged},
+		{Repo: fx.repo, Path: dirty, Branch: "dirty", State: Dead},
+	}
+	var log bytes.Buffer
+	skipped, failed := Apply(steps, func(s Step) string {
+		if s.Path == skip {
+			return "became active"
+		}
+		return ""
+	}, &log)
+	if skipped != 1 || failed != 1 {
+		t.Errorf("skipped=%d failed=%d, want 1 and 1\n%s", skipped, failed, log.String())
+	}
+	branches := fx.run(fx.repo, "git", "branch", "--format=%(refname:short)")
+	if _, err := os.Stat(done); !os.IsNotExist(err) {
+		t.Error("done: worktree still on disk")
+	}
+	if strings.Contains(branches, "done") {
+		t.Error("done: branch not deleted")
+	}
+	if _, err := os.Stat(filepath.Join(skip, "tracked.txt")); err != nil || !strings.Contains(branches, "skip") {
+		t.Error("skip: a rechecked step must be left alone")
+	}
+	if _, err := os.Stat(filepath.Join(dirty, "unsaved.txt")); err != nil {
+		t.Error("dirty: unsaved file lost")
+	}
+	if !strings.Contains(branches, "dirty") {
+		t.Error("dirty: branch deleted although its worktree removal failed")
+	}
+	if strings.Contains(log.String(), "branch -D dirty") {
+		t.Errorf("dirty: branch deletion attempted after a failed remove:\n%s", log.String())
+	}
+}
+
+func TestLiveRecheck(t *testing.T) {
+	fx := newFixture(t)
+	busy := fx.add("busy", "busy")
+	fresh := fx.add("fresh", "fresh")
+	idle := fx.add("idle", "idle")
+	clock := time.Now()
+	fx.age("busy", clock.Add(-10*day))
+	fx.age("fresh", clock.Add(-10*time.Minute))
+	fx.age("idle", clock.Add(-10*day))
+
+	procs := []Proc{}
+	reads := 0
+	sc := fx.scanner()
+	sc.ReadProcs = func() []Proc { reads++; return procs }
+	re := sc.LiveRecheck(DefaultThresholds, time.Minute, func() time.Time { return clock })
+
+	if why := re(Step{Repo: fx.repo, Path: idle}); why != "" {
+		t.Errorf("idle: %q, want removable", why)
+	}
+	if why := re(Step{Repo: fx.repo, Path: fresh}); !strings.Contains(why, "active") {
+		t.Errorf("fresh: %q, want became active", why)
+	}
+	if why := re(Step{Repo: fx.repo}); why != "" {
+		t.Errorf("prune step: %q, want no objection", why)
+	}
+	procs = []Proc{{"7", "claude", busy}}
+	if why := re(Step{Repo: fx.repo, Path: busy}); why != "" {
+		t.Errorf("busy within the refresh window: %q, want the cached (empty) process table", why)
+	}
+	clock = clock.Add(2 * time.Minute)
+	if why := re(Step{Repo: fx.repo, Path: busy}); !strings.Contains(why, "7:claude") {
+		t.Errorf("busy after refresh: %q, want the new process", why)
+	}
+	if reads != 2 {
+		t.Errorf("process table read %d times, want 2 (once per refresh window)", reads)
+	}
+}
