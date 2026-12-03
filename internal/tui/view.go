@@ -118,6 +118,9 @@ func (m Model) render() string {
 	if m.begReviewOpen {
 		return m.paintLines(m.begReviewPanel(budget), left, vpad, budget)
 	}
+	if m.jiraOpen {
+		return m.paintLines(m.jiraPanel(budget), left, vpad, budget)
+	}
 	// Jobs tab: the tab bar as the top line, then the mux terminal-multiplexer panel
 	// INSTEAD of the accordion dashboard.
 	if m.activeTab == tabJobs {
@@ -208,6 +211,7 @@ func (m Model) buildFrame() (header, body []string, cursorRows []int) {
 		begFlags:     m.begFlagsByNum(),
 		begToday:     begToday,
 		begDrafts:    len(m.begDrafts),
+		jiraPending:  m.jira.Pending(),
 		worktrees:    m.worktrees,
 	})
 }
@@ -435,6 +439,7 @@ func (m Model) helpPanel(budget int) []string {
 		{"💬 / 🔁 row", "enter (or n) opens the focused PR's URL in your browser (read-only otherwise)."},
 		{"B", "beg now (manual override) — run the clock trigger immediately: compose the eligible flagged SELF PRs (open, not approved, not begged today; Mon–Fri only) into one review draft per channel. Begging is also clock-driven: every collect tick composes eligible drafts automatically. Compose-only — nothing is sent until you accept a draft."},
 		{"d", "open the beg-review panel — review the pending composed drafts (one per channel). ↑/↓ move between drafts, a/enter POST the selected draft to its channel, x discard it, PgUp/PgDn scroll the message, d/esc/q close. The pinned header shows 'beg drafts: N ready (d)' whenever drafts await review."},
+		{"J", "open the Jira panel — merged SELF PRs whose title starts with [KEY]. On each merge a headless haiku session reads the ticket and queues, through Barndoor, a transition to Done (if not already Done) and the predicted Fix Version (only if Jira left it empty and the PR merged into develop). Nothing is written until you accept: ↑/↓ select, a/enter apply exactly the listed writes, r re-check the ticket, x dismiss, J/esc/q close. The pinned header shows 'jira: N to approve (J)' whenever updates await approval."},
 		{"1/2/tab", "switch top-of-screen tabs: 1 → Tracker (the PR dashboard), 2 → Jobs (the mux). tab/shift+tab cycle between them. The tab bar (top line) shows both labels with the active one highlighted and an amber ●N attention badge = jobs that are running / needs_input / ready_review / failed."},
 		{"t", "go to the Jobs (mux) tab — a terminal multiplexer where each remediation job IS an interactive muxed session. A left side-list shows the merged live-sessions ∪ detached-jobs list, each joined with its JobStore artifact (live ●/exited ○ glyph, unread dot, and the folded status: ⏸ needs input / 📄 ready / ✅ pushed or nothing to do / ⚠ failed). A checked-off (✅) job auto-clears on the next collect tick, so later PR feedback can start a fresh session. A DETACHED job — a stored job with NO live session (a pre-restructure job, or one whose session died / a prior panopticon exited) — shows as a dim ◌ … detached row below the live ones, so a stranded job is never invisible; the right primary panel renders the focused session with its PR status line above the emulator. Sessions are auto-created as PRs become eligible (autofix confirm/auto — queued in the background, never stealing focus) or started manually with g on a Tracker SELF row. LIST focus: ↑/↓ select · enter/→ on a live row focus the terminal on the selection, on a detached row RE-ATTACHES it (claude --resume — the row becomes live; a detached job with no session id is a no-op, clear it with x) · p push (inject a push instruction into the session) · x clear a terminal job / kill+drop a live one / remove a detached job from the store (any state) · X clear all terminal jobs (including detached ones) · + add a scratch shell pane · 1/2/tab switch tabs · h/s/e overlays. TERMINAL focus: every key & mouse event forwards to the session (including 1/2/tab and esc, and bracketed paste); the leader key ctrl+b returns to LIST focus. ctrl+q returns to the Tracker tab (sessions keep running); quitting panopticon kills them all."},
 		{"c", "clear the pinned merged/closed rows (🔀 / 🚪 above the sections) — they stay pinned across ticks and restarts until cleared"},

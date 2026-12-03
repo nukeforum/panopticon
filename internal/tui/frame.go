@@ -394,6 +394,10 @@ type frameInput struct {
 	// indicator pointing at the review panel.
 	begDrafts int
 
+	// jiraPending is the count of merged SELF PRs whose Jira writes await approval; when
+	// > 0 the pinned header shows "jira: N to approve (J)".
+	jiraPending int
+
 	// held is the set of EXPLICITLY-held SELF PRs (auto-remediation excluded). A draft
 	// PR is also shown held (Row.Draft), so the SELF row marker is held[n] || r.Draft.
 	held map[int]bool
@@ -497,6 +501,9 @@ func RenderFrame(a *core.App, in frameInput) (header, body []string, cursorRows 
 	// beg/Jobs accent; width-safe because paintLines clamps every line to the budget.
 	if in.begDrafts > 0 {
 		header = append(header, sgr(color, "1;178", fmt.Sprintf(" beg drafts: %d ready (d)", in.begDrafts)))
+	}
+	if in.jiraPending > 0 {
+		header = append(header, sgr(color, "1;178", fmt.Sprintf(" jira: %d to approve (J)", in.jiraPending)))
 	}
 	header = append(header, styled(color, ruleStyle, core.Hr(cols)))
 

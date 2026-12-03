@@ -157,6 +157,7 @@ func (a *App) RunPoll(args []string) int {
 	mc := a.ComputeMergedClosed(facts.PRs, stored)
 	rm := Derive(facts, stored, mc)
 	a.RenderStdout(rm)
+	jiraAdded, jiraErr := a.RecordMergedJira(MergedSelf(mc, stored))
 	n := len(rm.Notifications)
 	if n == 0 {
 		fmt.Fprintln(a.Out, "Steady-state: no changes this cycle — no notifications fired.")
@@ -166,6 +167,15 @@ func (a *App) RunPoll(args []string) int {
 			fmt.Fprintf(a.Out, "  - %s #%d %s — %s (%s)\n", no.Emoji, no.Number, no.Message, no.Title, no.URL)
 		}
 		a.FireNotifications(rm)
+	}
+	// Record merged SELF PRs for the Jira flow BEFORE state.json prunes them; a failed
+	// record keeps state.json as it was, so the next poll detects the merge again.
+	if jiraErr != nil {
+		fmt.Fprintf(a.Err, "panopticon: could not record merged PRs for Jira (%v) — state not saved, will retry\n", jiraErr)
+		return 1
+	}
+	if len(jiraAdded) > 0 {
+		fmt.Fprintf(a.Out, "\nJira: %d merged PR(s) recorded — the next 'panopticon watch' prepares them for review (J).\n", len(jiraAdded))
 	}
 	_ = a.WriteState(rm)
 

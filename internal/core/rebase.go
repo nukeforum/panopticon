@@ -175,16 +175,22 @@ func unwrapResult(raw string) string {
 	return raw
 }
 
-// parseStatusLenient extracts and parses a status object from arbitrary text
-// (status file, or a chatty session reply): slice to the outermost braces, drop
-// fences, bounded brace-balance, then Unmarshal. Requires a non-empty status.
-func parseStatusLenient(s string) (fixStatus, error) {
+// cleanStatusJSON is the lenient extraction step shared by every status parser: slice
+// to the outermost braces, drop fences, then a bounded brace-balance if still invalid.
+func cleanStatusJSON(s string) string {
 	p := sliceObj(stripFences(strings.TrimSpace(s)))
 	if !json.Valid([]byte(p)) {
 		p = balanceClose(p)
 	}
+	return p
+}
+
+// parseStatusLenient extracts and parses a status object from arbitrary text
+// (status file, or a chatty session reply): slice to the outermost braces, drop
+// fences, bounded brace-balance, then Unmarshal. Requires a non-empty status.
+func parseStatusLenient(s string) (fixStatus, error) {
 	var st fixStatus
-	if err := json.Unmarshal([]byte(p), &st); err != nil {
+	if err := json.Unmarshal([]byte(cleanStatusJSON(s)), &st); err != nil {
 		return fixStatus{}, fmt.Errorf("unparseable status: %v", err)
 	}
 	if st.Status == "" {
@@ -266,18 +272,25 @@ func joinOr(xs []string, def string) string {
 // writeJobError stashes the raw session stdout + status-file contents to a
 // per-job diagnostic so a parse failure is inspectable after the fact.
 func (a *App) writeJobError(number int, raw, statusFile string) {
+	a.writeSessionError(fmt.Sprintf("job-%d-last-error.txt", number), fmt.Sprintf("job #%d", number), raw, statusFile)
+}
+
+// writeSessionError stashes a session whose status could not be parsed to file (in
+// PANOPTICON_DIR): the status file as written and the session's full stdout. label names
+// the session in the record ("job #12", "jira #12").
+func (a *App) writeSessionError(file, label, raw, statusFile string) {
 	_ = os.MkdirAll(a.Dir, 0o755)
 	sf := "<none>"
 	if b, e := os.ReadFile(statusFile); e == nil {
 		sf = string(b)
 	}
 	var buf strings.Builder
-	fmt.Fprintf(&buf, "panopticon job #%d session-status parse failure @ %s\n\n", number, nowUTC())
+	fmt.Fprintf(&buf, "panopticon %s session-status parse failure @ %s\n\n", label, nowUTC())
 	fmt.Fprintf(&buf, "--- status file (%s) ---\n%s\n\n", statusFile, sf)
 	fmt.Fprintf(&buf, "--- raw session stdout (untruncated) ---\n%s\n", raw)
-	_ = os.WriteFile(filepath.Join(a.Dir, fmt.Sprintf("job-%d-last-error.txt", number)), []byte(buf.String()), 0o644)
+	_ = os.WriteFile(filepath.Join(a.Dir, file), []byte(buf.String()), 0o644)
 	if a.Debug {
-		a.appendDebug(fmt.Sprintf("--- JOB #%d STATUS PARSE FAILED ---\n%s\n", number, raw))
+		a.appendDebug(fmt.Sprintf("--- %s STATUS PARSE FAILED ---\n%s\n", strings.ToUpper(label), raw))
 	}
 }
 

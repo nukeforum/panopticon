@@ -175,7 +175,7 @@ func (a *App) dispositionOf(n int) (DispRec, bool) {
 		return d, true
 	}
 	out, _, err := a.runGh("pr", "view", strconv.Itoa(n), "--repo", a.Repo,
-		"--json", "state,mergedAt,title,url")
+		"--json", "state,mergedAt,title,url,baseRefName")
 	if err != nil {
 		return DispRec{}, false
 	}
@@ -184,6 +184,7 @@ func (a *App) dispositionOf(n int) (DispRec, bool) {
 		MergedAt *string `json:"mergedAt"`
 		Title    string  `json:"title"`
 		URL      string  `json:"url"`
+		Base     string  `json:"baseRefName"`
 	}
 	if json.Unmarshal(out, &v) != nil {
 		return DispRec{}, false
@@ -197,5 +198,5 @@ func (a *App) dispositionOf(n int) (DispRec, bool) {
 	if v.MergedAt != nil || v.State == "MERGED" {
 		disp = "merged"
 	}
-	return DispRec{Number: n, Title: v.Title, URL: v.URL, Disposition: disp}, true
+	return DispRec{Number: n, Title: v.Title, URL: v.URL, Disposition: disp, Base: v.Base}, true
 }

@@ -71,7 +71,7 @@ Modes:
           opener on every panel. A held or draft SELF row is marked ✋; a job's live status
           shows inline on its SELF row (and in full on the Jobs tab).
           Global keys work regardless of focus:
-          B beg now (manual override) · d beg-review panel ·
+          B beg now (manual override) · d beg-review panel · J Jira panel ·
           r refresh · s settings · 1/2/tab switch tabs · t Jobs tab ·
           e collector-error panel · h/? help · q quit — the last row of the body
           right-justifies r/B/s/h/q alongside the scroll position. (h is help EXCEPT when
@@ -139,12 +139,20 @@ hand); on a successful post each covered PR is marked begged-for-today (once/day
 A PR whose review turns APPROVED has its flag auto-cleared each tick. Flags persist in
 $PANOPTICON_DIR/beg.json (drafts do not). PANOPTICON_TODAY (YYYY-MM-DD) overrides "today"
 for testing.
+
+Jira: when a SELF PR whose title starts with [KEY] merges, a headless haiku
+session queues, through Barndoor, a transition to Done and (only if Jira left it empty and
+the PR merged into develop) the predicted Fix Version. Nothing is written until you accept
+in the Jira panel (J): a/enter apply the listed writes, r re-check, x dismiss. The header
+shows 'jira: N to approve (J)'. Updates persist in $PANOPTICON_DIR/jira.json. poll starts
+no Jira session; it records merges it sees, and the next watch prepares them.
   poll    One-shot for cron/logging: gather -> render -> notify -> persist. Silent on
           steady state. Remediation jobs are interactive muxed sessions (watch only), so
-          poll dispatches none. Honors the beg clock trigger by REPORTING how many PRs
-          are beg-eligible (review & send them in 'watch' with d) — poll never composes
-          or sends (no interactive reviewer in cron; drafts are ephemeral and auto-send
-          is disabled).
+          poll dispatches none. Records merged SELF PRs for the next watch's Jira
+          panel (J) without starting a session. Honors the beg clock trigger by
+          REPORTING how many PRs are beg-eligible (review & send them in 'watch' with
+          d) — poll never composes or sends (no interactive reviewer in cron; drafts are
+          ephemeral and auto-send is disabled).
   stop    Remove the '# panopticon-watch'-marked cron entry (or say how).
 
 Auto-remediation (SELF PRs only; kinds: rebase, ci, feedback): a DIRTY merge state

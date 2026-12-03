@@ -68,6 +68,7 @@ type PriorState = map[string]priorRec
 // priorRec is a permissive read of a stored per-PR state record. Zero values
 // stand in for jq's `// 0` / `// ""` / `// false` / `// []` defaults.
 type priorRec struct {
+	AuthoredByMe           bool     `json:"authoredByMe"` // SELF record (see selfState)
 	MS                     string   `json:"ms"`
 	C                      int      `json:"c"`
 	R                      int      `json:"r"`
@@ -110,6 +111,7 @@ type DispRec struct {
 	Title       string `json:"title"`
 	URL         string `json:"url"`
 	Disposition string `json:"disposition"` // "merged" | "closed"
+	Base        string `json:"base"`        // baseRefName (the branch it merged into)
 }
 
 // Row is a Table 1 (SELF) render row.

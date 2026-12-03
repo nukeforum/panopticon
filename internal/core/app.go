@@ -41,6 +41,7 @@ type App struct {
 	BegPath     string // $PANOPTICON_DIR/beg.json (review-beg flags)
 	HoldsPath   string // $PANOPTICON_DIR/holds.json (auto-remediation holds)
 	DroppedPath string // $PANOPTICON_DIR/dropped.json (pinned merged/closed rows)
+	JiraPath    string // $PANOPTICON_DIR/jira.json (Jira updates for merged SELF PRs)
 	Padding     int    // outer TUI gutter (>=0; 0 disables). Default 2; PANOPTICON_PADDING / config.
 
 	// SessionTimeout is the PANOPTICON_SESSION_TIMEOUT preference (default 15m). Retained
@@ -75,6 +76,7 @@ func NewApp(isTTY, debugFlag bool) *App {
 		BegPath:       filepath.Join(dir, "beg.json"),
 		HoldsPath:     filepath.Join(dir, "holds.json"),
 		DroppedPath:   filepath.Join(dir, "dropped.json"),
+		JiraPath:      filepath.Join(dir, "jira.json"),
 		Out:           os.Stdout,
 		Err:           os.Stderr,
 	}
