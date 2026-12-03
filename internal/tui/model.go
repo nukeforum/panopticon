@@ -38,6 +38,7 @@ type collectDoneMsg struct {
 	rm           core.RenderModel
 	newStored    core.PriorState
 	approvedSelf []int             // SELF PRs now APPROVED — the beg-clear trigger set
+	mergedSelf   []core.DispRec    // SELF PRs that merged this tick — the Jira-update trigger set
 	worktrees    map[string]string // branch -> worktree path (from the configured clone)
 	err          error
 	reason       string
@@ -182,6 +183,15 @@ type Model struct {
 	begReviewSel    int
 	begReviewScroll int
 
+	// Jira updates for merged SELF PRs (jira.json; see core/jira.go). Each merge starts a
+	// headless prepare session that queues the Barndoor writes; the full-screen Jira panel
+	// (jiraOpen, hotkey `J`) lists them and an accept confirms them. jiraStartup holds the
+	// prepares a previous watch left unfinished, re-run by Init.
+	jira        *core.JiraStore
+	jiraOpen    bool
+	jiraSel     int
+	jiraStartup []core.JiraUpdate
+
 	// mux tab — a "terminal multiplexer" tab hosting a REGISTRY of concurrent live
 	// PTY-backed sessions (a seeded claude session per job, plus optional scratch shells)
 	// rendered through vt virtual-terminal emulators. A left side-list shows every
@@ -280,6 +290,11 @@ func newModelWithHost(a *core.App, ticksLimit, interval int, host jobHost) Model
 	}
 
 	dropped := a.LoadDropped()
+	jira := a.LoadJira()
+	jiraStartup := jira.Reconcile()
+	if len(jira.Updates) > 0 {
+		_ = a.SaveJira(jira) // persists any confirming → failed
+	}
 	return Model{
 		app:          a,
 		dropped:      dropped,
@@ -294,6 +309,8 @@ func newModelWithHost(a *core.App, ticksLimit, interval int, host jobHost) Model
 		jobs:         jobs,
 		begs:         a.LoadBegs(),
 		begComposing: map[string]bool{},
+		jira:         jira,
+		jiraStartup:  jiraStartup,
 		holds:        a.LoadHolds(),
 		begInput:     bi,
 		cloneInput:   ci,
@@ -318,12 +335,17 @@ func (m Model) collectCmd() tea.Cmd {
 		}
 		mc := app.ComputeMergedClosed(facts.PRs, st)
 		rm := core.Derive(facts, st, mc)
-		return collectDoneMsg{rm: rm, newStored: core.StateToPrior(rm.State), approvedSelf: core.ApprovedSelfPRs(facts), worktrees: core.WorktreeMap(app.ClonePath)}
+		return collectDoneMsg{rm: rm, newStored: core.StateToPrior(rm.State), approvedSelf: core.ApprovedSelfPRs(facts),
+			mergedSelf: core.MergedSelf(mc, st), worktrees: core.WorktreeMap(app.ClonePath)}
 	}
 }
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.collectCmd(), tick1s(), m.host.init())
+	cmds := []tea.Cmd{m.collectCmd(), tick1s(), m.host.init()}
+	for _, u := range m.jiraStartup {
+		cmds = append(cmds, m.prepareJiraCmd(u))
+	}
+	return tea.Batch(cmds...)
 }
 
 // activeJobs returns the current job list (sorted).
@@ -484,6 +506,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.begReviewOpen {
 			return m.handleBegReviewKey(msg)
 		}
+		if m.jiraOpen {
+			return m.handleJiraKey(msg)
+		}
 		// Tracker-scoped overlays (only openable while on the Tracker tab). They capture
 		// keys before the tab dispatch too, so a tab switch never fires under them.
 		if m.begPromptOpen {
@@ -570,6 +595,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				_ = m.app.SaveDropped(m.dropped)
 			}
 			(&m).syncDropped()
+			cmds = append(cmds, (&m).recordMerged(msg.mergedSelf)...)
 			m.worktrees = msg.worktrees
 			m.app.FireNotifications(msg.rm)
 			_ = m.app.WriteState(msg.rm)
@@ -619,6 +645,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		(&m).clampBegReviewSel()
 		(&m).setTransient(fmt.Sprintf("beg draft ready for %s — press d to review", msg.channel))
+		return m, nil
+	case jiraDoneMsg:
+		(&m).applyJiraDone(msg)
+		(&m).clampJiraSel()
 		return m, nil
 	case begSentMsg:
 		// A posted draft came back. On success stamp lastBegOn=today for each covered PR

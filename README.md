@@ -39,6 +39,7 @@ changed from the bash version:
 - [Core concepts](#core-concepts)
 - [Auto-remediation (Jobs)](#auto-remediation-jobs)
 - [Review-beg (Slack review requests)](#review-beg-slack-review-requests)
+- [Jira updates for merged PRs](#jira-updates-for-merged-prs)
 - [The `watch` TUI](#the-watch-tui)
 - [Configuration](#configuration)
 - [Cron & hands-off running](#cron--hands-off-running)
@@ -137,7 +138,7 @@ clobber `state.json` / `jobs.json`, double-fire notifications, or (two
 watches) double-dispatch job sessions. `jobs` is read-only and takes no lock.
 
 **Corrupt files stop the run.** A missing `state.json` / `config.json` /
-`jobs.json` / `beg.json` / `holds.json` / `dropped.json` is a first run and
+`jobs.json` / `beg.json` / `holds.json` / `dropped.json` / `jira.json` is a first run and
 reads as empty. One that is *present but unparseable* makes `start`, `poll`,
 `watch`, `jobs` and `cancel` refuse to run, naming the file. Read as empty, a
 corrupt `state.json` would make every PR look new (a notification flood) and
@@ -228,7 +229,7 @@ EligibleJobs() → dispatch                              — watch only
   (the last commit's `committedDate`). Bot filtering does not apply to
   OTHERS.
 - **Disposition** (merged/closed): `gh pr view <n> --repo <repo> --json
-  state,mergedAt,title,url`, run only for stored PR numbers absent from the
+  state,mergedAt,title,url,baseRefName`, run only for stored PR numbers absent from the
   live set (stubbable via `PANOPTICON_DISPOSITION_CMD`). 🔀 merged / 🚪
   closed, notified and pruned. A PR whose lookup fails, or that is still
   `OPEN` (it only fell out of this tick's live set, e.g. search-index lag),
@@ -583,6 +584,62 @@ accept.
   atomically — never in `state.json`. `PANOPTICON_TODAY` (`YYYY-MM-DD`)
   overrides "today" for the guards so tests are deterministic.
 
+## Jira updates for merged PRs
+
+When one of your (SELF) PRs merges, `watch` brings the Jira ticket named in its
+title up to date: it moves the ticket to **Done** and fills in the **Fix
+Version** if Jira left it empty. Nothing is written to Jira until you approve
+it in the Jira panel.
+
+- **Which ticket.** Only the leading bracketed key of the PR title, per the
+  title convention: `[ABC-12345] …` → `ABC-12345` (`JiraKeyFromTitle`). A
+  merged PR with no leading `[KEY]` is listed as *skipped* with that reason.
+  Closed (unmerged) PRs and OTHERS PRs are ignored. SELF comes from the PR's
+  last stored record, since a dropped PR is no longer in the live facts.
+- **Prepare (headless haiku).** On the tick that detects the merge, a
+  headless `claude -p --model haiku` session reads the ticket through the
+  **Barndoor** gateway (`atlassian-official`, `example.atlassian.net`) and
+  queues:
+  - a `transitionJiraIssue` to Done, if the ticket is not already Done and a
+    transition goes *directly* to Done. Otherwise the summary names the
+    current status and nothing is queued;
+  - an `editJiraIssue` setting `fixVersions`, only if it is **empty**, the PR
+    merged into `develop`, and exactly one unreleased project version matches
+    the predicted next cut. The prediction is read from the clone's
+    `origin/develop` version file, as the release-version lookup does: iOS
+    `BuildNumber.xcconfig` `MY_BUNDLE_SHORT_VERSION`, else Android
+    `gradle.properties` `app.versionName`, as `major.minor.0`. It needs a
+    configured `clone`, and it reflects that clone's last fetch.
+
+  Barndoor audits every Jira write: the call returns a `pending_write_id`
+  instead of running. The prepare session is allow-listed to `Read` +
+  Barndoor `search_tools` / `describe_tools` / `execute_tool`, and
+  `confirm_write_operation` is explicitly denied (`--disallowedTools`, which
+  beats any allow rule in your own settings), so it cannot apply anything.
+- **Review (`J`).** The pinned header shows `jira: N to approve (J)`. `J`
+  opens the full-screen Jira panel on the first update awaiting approval. It
+  shows each merged PR's state, the prepare summary, and the exact Barndoor
+  writes an accept would confirm. **`a`/`enter`** apply them, **`r`**
+  re-checks the ticket (a fresh prepare), **`x`** dismisses an entry (its
+  pending writes simply expire unconfirmed), and `J`/`esc`/`q` close.
+- **Confirm (headless haiku).** Accepting runs a second haiku session whose
+  only allowed tool is Barndoor `confirm_write_operation` (`execute_tool` is
+  denied), given exactly the listed ids. Pending ids are single-use and
+  expire after 24h, so the ids are dropped after every confirm attempt. A failed confirm is retried with `r`,
+  which previews whatever is *still* needed. A preview older than 23h is
+  re-prepared on accept instead of being confirmed.
+- **Persistence.** `$PANOPTICON_DIR/jira.json` (atomic, refused if corrupt).
+  On restart an unfinished prepare is re-run; an interrupted confirm is
+  marked failed with a note to check the ticket, since it may or may not
+  have applied. A session whose status can't be parsed is stashed in
+  `$PANOPTICON_DIR/jira-<n>-last-error.txt`, separate from a fix job's
+  `job-<n>-last-error.txt`.
+- **Merges seen by `poll`.** `poll` (cron) starts no sessions, since approval
+  needs the TUI. It does record each merged SELF PR in `jira.json` as
+  *preparing* before `state.json` prunes the PR, and the next `watch`
+  prepares it at startup. If that record can't be saved, `poll` exits 1
+  without saving `state.json`, so the next poll detects the merge again.
+
 ## The `watch` TUI
 
 ### Two tabs
@@ -647,7 +704,7 @@ Opening a URL uses `PANOPTICON_OPEN_CMD` when set (runs `bash -c "<cmd>
 <url>"`), else the OS opener (`open` on macOS, `xdg-open` elsewhere).
 
 **Global keys** work in either focus: `B` beg now (manual override) · `c`
-clear the pinned merged/closed rows · `d` beg-review panel · `r` refresh · `s` settings · `1`/`2`/`tab` switch tabs ·
+clear the pinned merged/closed rows · `d` beg-review panel · `J` Jira panel · `r` refresh · `s` settings · `1`/`2`/`tab` switch tabs ·
 `t` Jobs tab · `e` collector-error · `h`/`?` help · `q` quit. **`h` is
 context-sensitive:** it holds the focused PR only when the SELF panel is
 row-focused, and opens help everywhere else; **`?` always opens help**.
@@ -699,6 +756,7 @@ one-to-two sentence explanation of the currently-selected setting.
 | `autofix` | enum | `off` → `confirm` → `auto` |
 | `beg-send` | enum | `direct` → `draft` |
 | `max jobs` | numeric | step ±1, clamp `≥1` |
+| `model` | enum | `default` → `fable` → `opus` → `sonnet` → `haiku` — the `claude --model` new job sessions (and beg compose/send) start in; `default` passes no `--model`. A job keeps the model it started with, including on re-attach. A full model id from `PANOPTICON_FIX_MODEL` / `config.json` is honored but is not a step in the cycle |
 | `color` | toggle | on / off (affects rendering at once) |
 | `notifications` | toggle | on / off |
 | `padding` | numeric | step ±1, clamp `≥0` (affects rendering at once) |
@@ -756,7 +814,6 @@ Rex pane, job sessions are Rex tabs instead and there is no Jobs tab — see
   live row focuses the terminal, on a detached row re-attaches it · **`p`
   push** (inject a `--force-with-lease` push instruction into the selected
   session's PTY) · **`x`** clear a terminal job / kill+drop a live one /
-| `model` | enum | `default` → `fable` → `opus` → `sonnet` → `haiku` — the `claude --model` new job sessions (and beg compose/send) start in; `default` passes no `--model`. A job keeps the model it started with, including on re-attach. A full model id from `PANOPTICON_FIX_MODEL` / `config.json` is honored but is not a step in the cycle |
   remove a detached job (any state) · **`X`** clear ALL terminal jobs
   (including detached) · `+` add a scratch `$SHELL` pane · `1`/`2`/`tab`
   switch tabs · `h`/`s`/`e` open the global overlays. **TERMINAL** — every
@@ -858,6 +915,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `autofix` | string | `off` \| `confirm` \| `auto` |
 | `begSend` | string | `direct` \| `draft` |
 | `maxJobs` | int | concurrent-job cap (default 2) |
+| `fixModel` | string | `claude --model` for job/beg sessions (unset = claude's default) |
 | `color` | bool\* | explicit color choice (unset = TTY-gated) |
 | `notify` | bool\* | explicit notifications choice (unset = on) |
 | `padding` | int\* | outer TUI gutter (unset = 2) |
@@ -873,7 +931,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `PANOPTICON_GH` | Path to the `gh` binary (override / injection point for a fake gh in tests). |
 | `PANOPTICON_BOT_LOGINS` | Comma-separated logins to add to the bot denylist. |
 | `PANOPTICON_COLLECT_CMD` | Optional override whose stdout is the facts JSON (`{prs:[…]}`), bypassing native gh entirely. The hermetic test seam. |
-| `PANOPTICON_DISPOSITION_CMD` | Stub for the merged/closed disposition check (PR number in `$PANOPTICON_PR_NUMBER`; emits `{number,title,url,disposition}`). |
+| `PANOPTICON_DISPOSITION_CMD` | Stub for the merged/closed disposition check (PR number in `$PANOPTICON_PR_NUMBER`; emits `{number,title,url,disposition,base}`). |
 | `PANOPTICON_WORKTREE_CMD` | Stub for the SELF-row worktree lookup (test seam): its stdout replaces `git worktree list --porcelain`. |
 | `PANOPTICON_AUTOFIX` | Remediation mode: `off` \| `confirm` (default) \| `auto`. |
 | `PANOPTICON_CLONE` | Optional local-clone hint (also `--clone`) — remediation-prompt hint / session cwd, and the source for `git worktree list` (the only git panopticon itself runs). Not required. |
@@ -888,6 +946,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `PANOPTICON_BEG_SEND` | Review-beg send path: `direct` (default) \| `draft`. |
 | `PANOPTICON_TODAY` | `YYYY-MM-DD` override for the beg guards' notion of "today" (weekday + once/day). Deterministic-test seam. |
 | `PANOPTICON_BEG_CMD` | Stub for the beg compose/send session (test seam): runs `bash -c <stub>` instead of `claude`. |
+| `PANOPTICON_JIRA_CMD` | Stub for the Jira prepare/confirm sessions (test seam): runs `bash -c <stub>` instead of `claude`, with `PANOPTICON_JIRA_PHASE` / `_KEY` / `_PR` / `_PREDICTED` / `_WRITES` and `PANOPTICON_STATUS_FILE`. |
 | `PANOPTICON_NOTIFY` | `0` = dry-run notifications. Default `1` (fire). |
 | `PANOPTICON_COLOR` | Bright-green changed rows / colored glyphs. Unset = auto (TTY on, pipe off); `1` forces on; `0` disables. |
 | `PANOPTICON_HYPERLINKS` | Clickable OSC 8 PR links. Same gating as `PANOPTICON_COLOR`. |
@@ -915,7 +974,6 @@ off). `--debug` / `PANOPTICON_DEBUG=1` additionally logs each `gh` command
 run, raw JSON, and the computed fact count to `panopticon-debug.log`. That is
 ~1MB per gather at ~100 PRs, so past 20MB the log rotates to
 `panopticon-debug.log.1` (replacing the previous one).
-| `fixModel` | string | `claude --model` for job/beg sessions (unset = claude's default) |
 
 ### Notifications
 
@@ -950,7 +1008,7 @@ limits.
   it's the collector, the `Derive` transform, notification construction, and
   state/config/job/beg/hold persistence, all unit-tested against canned JSON
   fixtures and stub commands (`PANOPTICON_COLLECT_CMD`, `PANOPTICON_MUX_CMD`,
-  `PANOPTICON_BEG_CMD`, `PANOPTICON_WORKTREE_CMD`, `PANOPTICON_DISPOSITION_CMD`,
+  `PANOPTICON_BEG_CMD`, `PANOPTICON_JIRA_CMD`, `PANOPTICON_WORKTREE_CMD`, `PANOPTICON_DISPOSITION_CMD`,
   `PANOPTICON_REX_BIN`).
   This means the whole gather→derive→persist pipeline (and `poll`'s render
   path) can be tested and reasoned about with no terminal, no PTY, and no
@@ -992,6 +1050,7 @@ internal/core/               framework-independent logic (unit-tested)
   rebase.go                 job session prompts (SeedFor: the task; SystemPromptFor: the panopticon contract), NormalizeStatus, readJobStatus/ApplyReportedStatus (artifact sweep), workDir; no git
   mux.go                    interactive muxed-session command builders (SeedFor, MuxCommandNew / MuxCommandResume via `worktree -r <PR URL>` when available, MuxShellCommand) + NewSessionID
   beg.go                    review-beg: beg.json store, NowDate seam, weekday/once-day guard, clock-trigger eligibility (ClockBatches), target batching, BegDraft, compose/send flow, auto-clear
+  jira.go                   Jira updates for merged SELF PRs: jira.json store, [KEY] extraction, fix-version prediction, haiku prepare/confirm sessions via Barndoor
   chat.go                   per-job Q&A transcript store (AppendChat), used by the beg send path
   jobs_cmd.go               jobs / cancel CLI subcommands + JobGlyph
   worktree.go               `git worktree list --porcelain` parse + ~/home path abbreviation/expansion
@@ -1001,9 +1060,10 @@ internal/tui/               Bubble Tea watch dashboard
   keys.go                   key/mouse routing, section/row navigation, hold toggle (context-sensitive h), unseen tracking, help/error overlay keys
   dispatch.go               Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, checked-off clear, dropped sync
   begflow.go                beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
+  jiraflow.go               merged-PR Jira flow: prepare dispatch, J panel (apply/re-check/dismiss), stale-result guard
   settings.go               settings overlay (keys, apply, persist, panel) + clone prompt
   view.go                   View/render/frame assembly, padding, scrolling, help + error panels
-  frame.go                  frame renderer (+ SELF beg checkbox column, beg-drafts header indicator, inline job glyph on SELF rows, ✋ held marker, shared prStatusLine)
+  frame.go                  frame renderer (+ SELF beg checkbox column, beg-drafts and jira header indicators, inline job glyph on SELF rows, ✋ held marker, shared prStatusLine)
   mux.go                    the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
   host.go                   jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
   rexjobs.go                rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling
