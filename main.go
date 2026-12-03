@@ -16,6 +16,7 @@ import (
 
 	"panopticon/internal/core"
 	"panopticon/internal/tui"
+	"panopticon/internal/wtcli"
 )
 
 func isTerminal(f *os.File) bool {
@@ -35,6 +36,10 @@ Usage:
   panopticon stop
   panopticon jobs                 list auto-remediation jobs
   panopticon cancel  <n>          cancel a job (a running watch applies it + stops its session)
+  panopticon worktrees [--gc [--apply]] ...
+                                  classify every worktree (in-use, wip, merged, dead,
+                                  dangling, parked) and clean up finished ones; also
+                                  built standalone as worktree-status. -h for flags
   panopticon --help
 
 Data is gathered natively from 'gh' each tick (no model, no per-tick cost).
@@ -55,8 +60,10 @@ Modes:
           badge. Each SELF row is TWO LINES: title + status, then a dimmed second line with
           the local worktree directory for the PR's branch (from 'git worktree list' in
           --clone/PANOPTICON_CLONE, matched by headRefName; '(no worktree)' when none / no
-          clone). The other two are an ACCORDION — each collapses to a one-line title bar (a
-          ▸ disclosure + an unseen '(N new)' badge), and at most ONE of them is expanded (a
+          clone), followed once scanned by its worktree state ('· in-use: …', '· wip: …',
+          '· parked'; see 'panopticon worktrees -h'). The other two are an ACCORDION —
+          each collapses to a one-line title bar (a ▸ disclosure + an unseen '(N new)'
+          badge), and at most ONE of them is expanded (a
           full panel with a ▾ disclosure and a row cursor) at a time; so SELF's rows and one
           expanded collapsible's rows can show together. A two-level cursor drives it: in
           SECTION focus (no collapsible open) ↑/↓ (k/j) move the section highlight and
@@ -219,6 +226,11 @@ func main() {
 		rest = args[1:]
 	}
 
+	// worktrees needs none of the PR-watcher setup (gh check, App, notifier).
+	if mode == "worktrees" {
+		os.Exit(wtcli.Run("panopticon worktrees", rest, os.Stdout, os.Stderr))
+	}
+
 	// gh is a hard dependency for the gather modes unless the facts-JSON override
 	// (PANOPTICON_COLLECT_CMD) is supplying data. Fail clearly at startup.
 	if mode == "start" || mode == "watch" || mode == "poll" {
@@ -248,7 +260,7 @@ func main() {
 	case "cancel":
 		code = a.RunCancel(rest)
 	default:
-		fmt.Fprintf(os.Stderr, "panopticon: unknown mode '%s' (expected: start | watch | poll | stop | jobs | cancel <n>)\n", mode)
+		fmt.Fprintf(os.Stderr, "panopticon: unknown mode '%s' (expected: start | watch | poll | stop | jobs | cancel <n> | worktrees)\n", mode)
 		code = 1
 	}
 	os.Exit(code)

@@ -15,6 +15,7 @@ import (
 	zone "github.com/lrstanley/bubblezone/v2"
 
 	"panopticon/internal/core"
+	"panopticon/internal/wtstatus"
 )
 
 // transientTTLTicks is the number of secondMsg ticks a transient event confirmation
@@ -95,6 +96,9 @@ type Model struct {
 	// when no clone is configured / git is unavailable; a branch with no entry renders
 	// "(no worktree)" on its SELF row's second line.
 	worktrees map[string]string
+	// wtStatus maps each SELF worktree path to its wtstatus verdict, refreshed by the
+	// worktreeStatusCmd each successful gather starts.
+	wtStatus map[string]wtstatus.Verdict
 
 	jobs      *core.JobStore
 	viewing   bool
@@ -578,6 +582,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.collecting = true
 		m.status = "running…"
 		return m, tea.Batch(tick1s(), m.collectCmd())
+	case worktreeStatusMsg:
+		m.wtStatus = msg.status
+		return m, nil
 	case collectDoneMsg:
 		m.collecting = false
 		m.tickCount++
@@ -597,6 +604,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			(&m).syncDropped()
 			cmds = append(cmds, (&m).recordMerged(msg.mergedSelf)...)
 			m.worktrees = msg.worktrees
+			if c := worktreeStatusCmd(m.app.ClonePath, msg.worktrees, msg.rm.Table1); c != nil {
+				cmds = append(cmds, c)
+			}
 			m.app.FireNotifications(msg.rm)
 			_ = m.app.WriteState(msg.rm)
 			m.stored = msg.newStored
