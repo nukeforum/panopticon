@@ -357,3 +357,33 @@ func TestSettingsOverlayNoOverflow(t *testing.T) {
 		}
 	}
 }
+
+// TestSettingsModelCyclesAndPersists: the model row starts at "default" (claude picks),
+// steps through the aliases with wraparound in both directions, and persists each
+// choice to config.json so a restart keeps it.
+func TestSettingsModelCyclesAndPersists(t *testing.T) {
+	m := settingsModel(t, false)
+	mm, _ := m.Update(key('s'))
+	m = settingsDown(mm.(Model), setModel)
+	if m.app.FixModel != "" || !strings.Contains(m.render(), "default") {
+		t.Fatalf("precondition: model should start unset/\"default\", got %q", m.app.FixModel)
+	}
+	for _, want := range []string{"fable", "opus", "sonnet", "haiku", ""} {
+		mm, _ = m.Update(special(tea.KeyRight))
+		m = mm.(Model)
+		if m.app.FixModel != want {
+			t.Fatalf("right: want %q, got %q", want, m.app.FixModel)
+		}
+		if got := m.app.ReadFullConfig().FixModel; got != want {
+			t.Errorf("model %q not persisted, config has %q", want, got)
+		}
+	}
+	mm, _ = m.Update(special(tea.KeyLeft)) // default wraps back to haiku
+	m = mm.(Model)
+	if m.app.FixModel != "haiku" {
+		t.Errorf("left from default should wrap to haiku, got %q", m.app.FixModel)
+	}
+	if !strings.Contains(m.render(), "haiku") {
+		t.Errorf("settings panel should show the chosen model")
+	}
+}

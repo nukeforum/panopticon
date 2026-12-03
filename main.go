@@ -106,7 +106,8 @@ session receives like any other key); the leader ctrl+b returns to LIST focus. c
 returns to the Tracker tab (sessions keep running); quitting panopticon kills them all.
 
 Settings (s): a full-screen overlay of editable runtime preferences — interval,
-autofix, beg-send, max jobs, color, notifications, padding, and clone (the local
+autofix, beg-send, max jobs, model (claude --model for job sessions), color,
+notifications, padding, and clone (the local
 clone read for SELF worktree dirs; repo is shown read-only). ↑/↓ (k/j) move the
 selection; ←/→ (or enter) change the selected value (enums cycle, toggles flip,
 numerics step; clone opens a text editor — →/enter, type a path, Enter to save, empty

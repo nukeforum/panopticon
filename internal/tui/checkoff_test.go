@@ -103,6 +103,23 @@ func TestCreateJobSessionDropsStaleStatus(t *testing.T) {
 	}
 }
 
+// TestCreateJobSessionStampsModel: a new job records the model chosen at its start, so
+// a later settings change does not alter which model a re-attach resumes it in.
+func TestCreateJobSessionStampsModel(t *testing.T) {
+	a, _ := seedMuxApp(t, "sleep 30")
+	a.FixModel = "sonnet"
+	m := NewModel(a, 0, 600)
+	m.width, m.height = 100, 40
+	m.createJobSession(core.JobIntent{Number: 37, Kind: "feedback"})
+	for _, s := range m.muxSessions {
+		defer s.close()
+	}
+	a.FixModel = "haiku"
+	if j, _ := m.jobs.Get(37); j.Model != "sonnet" {
+		t.Errorf("job should keep the model it started with, got %q", j.Model)
+	}
+}
+
 // TestMergedClosedPinnedUntilC: dropped rows survive later ticks (and a restart) until `c`.
 func TestMergedClosedPinnedUntilC(t *testing.T) {
 	a, _ := seedMuxApp(t, "")

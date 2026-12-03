@@ -126,7 +126,11 @@ func NewApp(isTTY, debugFlag bool) *App {
 		}
 	}
 
-	a.FixModel = os.Getenv("PANOPTICON_FIX_MODEL")
+	// fix model: env > config > "" (claude's own default).
+	a.FixModel = cfg.FixModel
+	if v := os.Getenv("PANOPTICON_FIX_MODEL"); v != "" {
+		a.FixModel = v
+	}
 
 	// beg-send: env > config > "direct".
 	a.BegSend = "direct"

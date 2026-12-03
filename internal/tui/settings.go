@@ -16,6 +16,7 @@ const (
 	setAutofix
 	setBegSend
 	setMaxJobs
+	setModel
 	setColor
 	setNotify
 	setPadding
@@ -73,6 +74,8 @@ func (m *Model) applySetting(dir int) {
 			v = 1
 		}
 		m.app.MaxJobs = v
+	case setModel:
+		m.app.FixModel = cycle(m.app.FixModel, fixModels, dir)
 	case setColor:
 		m.app.Color = !m.app.Color
 	case setNotify:
@@ -97,6 +100,10 @@ func (m *Model) applySetting(dir int) {
 var (
 	autofixModes = []string{"off", "confirm", "auto"}
 	begSendModes = []string{"direct", "draft"}
+	// fixModels are the claude --model aliases the settings row cycles through; "" leaves
+	// the choice to claude (shown as "default"). A full model id set via
+	// PANOPTICON_FIX_MODEL or config.json is honored but is not one of these steps.
+	fixModels = []string{"", "fable", "opus", "sonnet", "haiku"}
 )
 
 // cycle returns the next value after cur in opts, moving dir steps with wraparound.
@@ -132,6 +139,7 @@ func (m Model) persistSettings() {
 	c.AutoFix = m.app.AutoFix
 	c.BegSend = m.app.BegSend
 	c.MaxJobs = m.app.MaxJobs
+	c.FixModel = m.app.FixModel
 	col := m.app.Color
 	c.Color = &col
 	nt := m.app.NotifyEnabled
@@ -161,6 +169,8 @@ func (m Model) settingsPanel(budget int) []string {
 			"How an approved review request reaches Slack: direct posts it immediately, draft leaves it for you to send from Slack."},
 		{"max jobs", strconv.Itoa(m.app.MaxJobs),
 			"The maximum number of auto-remediation jobs allowed to run at the same time."},
+		{"model", orDefault(m.app.FixModel),
+			"The Claude model new job sessions (and beg compose/send) start in: default lets claude pick, or choose fable, opus, sonnet or haiku. A running or re-attached session keeps the model it started with."},
 		{"color", onOff(m.app.Color),
 			"Toggles ANSI color output. When off, panopticon emits plain text with zero escape codes."},
 		{"notifications", onOff(m.app.NotifyEnabled),
@@ -201,6 +211,14 @@ func (m Model) settingsPanel(budget int) []string {
 		inner = append(inner, helpPara(sel.desc, innerW)...)
 	}
 	return renderPanel(color, "Settings", selfTitleStyle, selfBorderStyle, inner, innerW)
+}
+
+// orDefault shows an unset model as "default" (claude's own choice).
+func orDefault(model string) string {
+	if model == "" {
+		return "default"
+	}
+	return model
 }
 
 func onOff(b bool) string {

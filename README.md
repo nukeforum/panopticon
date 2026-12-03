@@ -401,9 +401,10 @@ after it went terminal (CI instead debounces by the *failing-check
 signature* — it re-triages only when the set of failing checks changes, with
 no time component).
 
-An **interactive session** is created — `claude --session-id <uuid>
---append-system-prompt "<contract>" "<seed>"` (model `PANOPTICON_FIX_MODEL`,
-default = claude's normal default — a strong model, not haiku). Because a
+An **interactive session** is created — `claude [--model <m>] --session-id <uuid>
+--append-system-prompt "<contract>" "<seed>"` (model from the settings-screen
+`model` row / `PANOPTICON_FIX_MODEL`, recorded on the job so a re-attach resumes
+in the same model; default = claude's normal default — a strong model, not haiku). Because a
 person watches and steers every session, the two parts are kept apart:
 
 - **`<seed>`** (`SeedFor`) is the task as you would type it: *rebase PR #N
@@ -755,6 +756,7 @@ Rex pane, job sessions are Rex tabs instead and there is no Jobs tab — see
   live row focuses the terminal, on a detached row re-attaches it · **`p`
   push** (inject a `--force-with-lease` push instruction into the selected
   session's PTY) · **`x`** clear a terminal job / kill+drop a live one /
+| `model` | enum | `default` → `fable` → `opus` → `sonnet` → `haiku` — the `claude --model` new job sessions (and beg compose/send) start in; `default` passes no `--model`. A job keeps the model it started with, including on re-attach. A full model id from `PANOPTICON_FIX_MODEL` / `config.json` is honored but is not a step in the cycle |
   remove a detached job (any state) · **`X`** clear ALL terminal jobs
   (including detached) · `+` add a scratch `$SHELL` pane · `1`/`2`/`tab`
   switch tabs · `h`/`s`/`e` open the global overlays. **TERMINAL** — every
@@ -878,7 +880,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `PANOPTICON_WORKTREE_DIR` | Legacy/advisory worktree-dir hint (default `~/.panopticon/worktrees`); the remediation session owns its own workspace regardless. |
 | `PANOPTICON_MAX_JOBS` | Global cap on concurrent remediation jobs (default 2). |
 | `PANOPTICON_SESSION_TIMEOUT` | Parsed and stored (default `15m`, accepts Go durations like `900s`) but **not currently enforced** — a session runs until its process exits or is killed with `x`. |
-| `PANOPTICON_FIX_MODEL` | Model for the job session (default = claude's normal default; do not force haiku). |
+| `PANOPTICON_FIX_MODEL` | Model for job and beg sessions, passed as `claude --model` (alias or full id). Overrides the settings-screen `model` / `config.json` `fixModel`; default = claude's normal default (do not force haiku). |
 | `PANOPTICON_MUX_BACKEND` | Where job sessions run: `auto` (default: Rex blocks when `watch` runs in a Rex pane, else the in-process Jobs-tab mux), `pty` or `rex`. See [Hosting job sessions in Rex](#hosting-job-sessions-in-rex). Any other value is an error. |
 | `PANOPTICON_REX_SESSION` | Rex session for job blocks when they run in Rex (default: panopticon's own session when it runs in a Rex pane, else, under `rex`, a `panopticon-jobs` session, created on first use). |
 | `PANOPTICON_REX_BIN` | `rex` binary (default: `rex` on `PATH`; also a test seam). |
@@ -896,7 +898,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 
 The runtime preferences editable in the [settings screen](#settings-screen-s)
 — `PANOPTICON_AUTOFIX`, `PANOPTICON_BEG_SEND`, `PANOPTICON_MAX_JOBS`,
-`PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`, `PANOPTICON_PADDING`, plus the
+`PANOPTICON_FIX_MODEL`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`, `PANOPTICON_PADDING`, plus the
 interval — are config-backed with startup precedence **env > `config.json` >
 built-in default**, as described under [Settings screen](#settings-screen-s).
 
@@ -913,6 +915,7 @@ off). `--debug` / `PANOPTICON_DEBUG=1` additionally logs each `gh` command
 run, raw JSON, and the computed fact count to `panopticon-debug.log`. That is
 ~1MB per gather at ~100 PRs, so past 20MB the log rotates to
 `panopticon-debug.log.1` (replacing the previous one).
+| `fixModel` | string | `claude --model` for job/beg sessions (unset = claude's default) |
 
 ### Notifications
 

@@ -121,6 +121,28 @@ func TestNewAppPrecedence(t *testing.T) {
 	})
 }
 
+// TestNewAppFixModelPrecedence: the job-session model follows env > config.json >
+// "" (claude's default), and the settings field round-trips through config.json.
+func TestNewAppFixModelPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PANOPTICON_DIR", dir)
+	t.Setenv("PANOPTICON_FIX_MODEL", "")
+	if a := NewApp(false, false); a.FixModel != "" {
+		t.Errorf("default should be empty (claude's default), got %q", a.FixModel)
+	}
+	_ = newTestApp(dir).WriteFullConfig(Config{IntervalSeconds: 600, FixModel: "sonnet"})
+	if got := newTestApp(dir).ReadFullConfig().FixModel; got != "sonnet" {
+		t.Errorf("fixModel did not round-trip config.json: %q", got)
+	}
+	if a := NewApp(false, false); a.FixModel != "sonnet" {
+		t.Errorf("config should win over default, got %q", a.FixModel)
+	}
+	t.Setenv("PANOPTICON_FIX_MODEL", "claude-opus-5-5")
+	if a := NewApp(false, false); a.FixModel != "claude-opus-5-5" {
+		t.Errorf("env should win over config, got %q", a.FixModel)
+	}
+}
+
 // sanity: normalizers reject garbage so it falls through to the built-in default.
 func TestNormalizers(t *testing.T) {
 	if normAutofix("wat") != "" || normAutofix("auto") != "auto" {
