@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,26 +16,35 @@ import (
 
 // jira.go brings a merged SELF PR's Jira ticket up to date: moved to Done, and its Fix
 // Version filled in when Jira left it empty. panopticon makes no Jira calls itself. The
-// work goes to two headless haiku sessions that reach Jira only through the Barndoor
-// gateway, where every Jira write is audited: it returns a pending_write_id instead
-// of running, and runs only once that id is confirmed.
+// work goes to headless haiku sessions that reach Jira only through the Barndoor
+// gateway. Which ones run depends on the jira-approval setting (App.JiraApproval; RunJira):
 //
-//  1. prepare: reads the ticket and queues the needed writes (each comes back as a
-//     pending write). The session has no confirm tool, so it cannot apply anything.
-//  2. the user reviews the queued writes in the `watch` Jira panel (key J) and accepts.
-//  3. confirm: confirms exactly the approved pending_write_ids. Its only tool is
-//     confirm_write_operation, so it can do nothing else.
+//   - auto (default): one auto session reads the ticket and runs the writes it needs. A
+//     write that does not go through (Barndoor holds it for approval, or it is refused)
+//     comes back as a plan, and the update falls back to approval: steps 2 and 3.
+//   - approve: 1. prepare: READ-ONLY. Reads the ticket and returns a plan: the exact tool
+//     and arguments of each write it needs (PlannedWrite).
 //
-// Barndoor pending writes are single-use and expire after 24h, so the store is persisted
-// (jira.json) and a stale preview is re-prepared instead of confirmed.
+// A plan from either is checked here by validatePlan. Then:
+//
+//  2. the user reviews the plan in the `watch` Jira panel (key J) and accepts.
+//  3. apply: runs exactly the planned writes, confirming any that Barndoor holds for
+//     approval (the user's accept is that approval).
+//
+// Neither the prompts nor --allowedTools are what keep a session in its lane: Barndoor
+// does not hold every write it lists as audited, and a user's own permission settings
+// can admit tools --allowedTools leaves out. Each session runs with a PreToolUse hook,
+// panopticon's own `__jira-guard`, that refuses every tool call the phase does not
+// allow (JiraGuard). The store is persisted (jira.json), and a plan older than
+// jiraPlanTTL is re-checked rather than applied.
 
-// jiraModel is the model both Jira sessions run on: the work is a few scripted tool
+// jiraModel is the model every Jira session runs on: the work is a few scripted tool
 // calls, so it does not need the job-session model (FixModel).
 const jiraModel = "haiku"
 
-// jiraPendingTTL is how long a prepared preview is offered for confirmation. Barndoor
-// expires a pending write after 24h; an hour of margin keeps a confirm from racing it.
-const jiraPendingTTL = 23 * time.Hour
+// jiraPlanTTL is how long a plan is offered for approval: it was worked out against the
+// ticket as it was, so after a day it is re-checked instead of applied.
+const jiraPlanTTL = 23 * time.Hour
 
 // Barndoor tool names and the Atlassian site the sessions use.
 const (
@@ -50,19 +60,22 @@ const (
 type JiraState string
 
 const (
-	JiraPreparing  JiraState = "preparing"  // prepare session queued or running
-	JiraReady      JiraState = "ready"      // writes queued, awaiting the user's accept
-	JiraConfirming JiraState = "confirming" // confirm session running
-	JiraDone       JiraState = "done"       // applied, or nothing needed changing
-	JiraSkipped    JiraState = "skipped"    // no [KEY] in the PR title
-	JiraFailed     JiraState = "failed"     // a session failed (r re-prepares)
+	JiraPreparing JiraState = "preparing" // first session (auto or prepare) queued or running
+	JiraReady     JiraState = "ready"     // writes planned, awaiting the user's accept
+	JiraApplying  JiraState = "applying"  // apply session running
+	JiraDone      JiraState = "done"      // applied, or nothing needed changing
+	JiraSkipped   JiraState = "skipped"   // no [KEY] in the PR title
+	JiraFailed    JiraState = "failed"    // a session failed (r re-checks)
 )
 
-// PendingWrite is one audited Barndoor write awaiting confirmation: the id
-// confirm_write_operation takes, and Barndoor's own description of the write.
-type PendingWrite struct {
-	ID      string `json:"id"`
-	Summary string `json:"summary"`
+// PlannedWrite is one Jira write awaiting approval, as the prepare session proposes it
+// or the auto session reports it held: the atlassian-official tool and its exact
+// tool_args, and a one-line description for the review panel. The apply session may run
+// exactly these, and the guard refuses anything else.
+type PlannedWrite struct {
+	Tool    string         `json:"tool"`
+	Args    map[string]any `json:"args"`
+	Summary string         `json:"summary"`
 }
 
 // JiraUpdate is one merged SELF PR's Jira update.
@@ -76,14 +89,14 @@ type JiraUpdate struct {
 	// Summary is the prepare plan (ready), the outcome (done), or why it stopped
 	// (skipped / failed).
 	Summary    string         `json:"summary"`
-	Writes     []PendingWrite `json:"writes,omitempty"`
-	PreparedAt string         `json:"preparedAt,omitempty"` // RFC3339, when Writes were queued
+	Writes     []PlannedWrite `json:"writes,omitempty"`
+	PreparedAt string         `json:"preparedAt,omitempty"` // RFC3339, when Writes were planned
 }
 
-// Expired reports whether the queued writes are too old to confirm safely.
+// Expired reports whether the plan is too old to apply without re-checking the ticket.
 func (u JiraUpdate) Expired(now time.Time) bool {
 	t, err := time.Parse(time.RFC3339, u.PreparedAt)
-	return err != nil || now.Sub(t) > jiraPendingTTL
+	return err != nil || now.Sub(t) > jiraPlanTTL
 }
 
 // JiraStore is the persisted set of Jira updates (jira.json), keyed by PR-number string.
@@ -192,9 +205,9 @@ func (s *JiraStore) AddMerged(merged []DispRec) []JiraUpdate {
 }
 
 // RecordMergedJira is the `poll` half of the Jira flow: poll (cron) starts no sessions,
-// since approval needs the TUI, but a merge it detects is gone from state.json once it
+// since Jira updates run in watch only, but a merge it detects is gone from state.json once it
 // prunes it, so the next watch could never see it. Recording the entry as preparing
-// lets that watch's startup reconcile prepare it. Returns the entries added.
+// lets that watch's startup reconcile run it. Returns the entries added.
 func (a *App) RecordMergedJira(merged []DispRec) ([]JiraUpdate, error) {
 	s := a.LoadJira()
 	added := s.AddMerged(merged)
@@ -204,19 +217,25 @@ func (a *App) RecordMergedJira(merged []DispRec) ([]JiraUpdate, error) {
 	return added, a.SaveJira(s)
 }
 
-// Reconcile fixes up updates a previous watch left in flight: a prepare has no side
-// effects, so preparing entries are returned to be run again; a confirm may or may not
-// have applied, so confirming entries fail with a note to check the ticket.
+// Reconcile fixes up updates a previous watch left in flight: preparing entries are
+// returned to be run again (a prepare has no side effects, and an auto session re-reads
+// the ticket, so it does only what is still needed); an apply may or may not
+// have landed, so applying entries fail with a note to check the ticket. A ready entry
+// stored by an older panopticon (pending-write ids, no planned tool) is prepared again.
 func (s *JiraStore) Reconcile() (reprepare []JiraUpdate) {
 	for _, u := range s.List() {
-		switch u.State {
-		case JiraPreparing:
+		switch {
+		case u.State == JiraPreparing:
 			reprepare = append(reprepare, u)
-		case JiraConfirming:
+		case u.State == JiraApplying || u.State == "confirming": // "confirming": older panopticon
 			u.State = JiraFailed
-			u.Summary = "panopticon stopped while confirming — check " + u.Key + " in Jira, then r to re-check"
+			u.Summary = "panopticon stopped while applying — check " + u.Key + " in Jira, then r to re-check"
 			u.Writes = nil
 			s.Put(u)
+		case u.State == JiraReady && validatePlan(u.Key, u.Writes) != nil:
+			u.State, u.Writes, u.PreparedAt = JiraPreparing, nil, ""
+			s.Put(u)
+			reprepare = append(reprepare, u)
 		}
 	}
 	return reprepare
@@ -271,11 +290,11 @@ func parseVersionFiles(ios, android string) string {
 
 // ---- the two sessions ----------------------------------------------------------------
 
-// jiraStatus is the status-file contract of both Jira sessions.
+// jiraStatus is the reply contract of both Jira sessions.
 type jiraStatus struct {
-	Status  string         `json:"status"` // prepare: ready | nothing | failed; confirm: done | failed
+	Status  string         `json:"status"` // prepare: ready | nothing | failed; auto: done | nothing | held | failed; apply: done | failed
 	Summary string         `json:"summary"`
-	Writes  []PendingWrite `json:"writes"`
+	Writes  []PlannedWrite `json:"writes"`
 }
 
 func parseJiraStatus(s string) (jiraStatus, error) {
@@ -289,77 +308,278 @@ func parseJiraStatus(s string) (jiraStatus, error) {
 	return st, nil
 }
 
-// jiraPrepareTools lets the prepare session find, read and call Jira tools through
-// Barndoor, but not confirm, so every write it makes stays a pending preview.
-var jiraPrepareTools = strings.Join([]string{"Read", barndoorSearch, barndoorDescribe, barndoorExecute}, ",")
+// jiraReadTools are the atlassian-official tools the prepare session may call.
+var jiraReadTools = map[string]bool{"getJiraIssue": true, "listJiraIssueTransitions": true, "getJiraProjectVersions": true}
 
-// jiraPreparePrompt asks for the transition to Done and, when Jira left it empty, the
-// predicted Fix Version, each queued as a pending write and none confirmed.
-func jiraPreparePrompt(u JiraUpdate, predicted string) string {
+// validatePlan accepts only the two writes this feature makes, on this ticket: a
+// transition (by id or name, nothing else), and an edit that sets exactly one Fix
+// Version and no other field.
+func validatePlan(key string, writes []PlannedWrite) error {
+	for _, w := range writes {
+		allowed := map[string]bool{"cloudId": true, "issueIdOrKey": true}
+		switch w.Tool {
+		case "transitionJiraIssue":
+			allowed["transitionId"], allowed["transitionName"] = true, true
+			if w.Args["transitionId"] == nil && w.Args["transitionName"] == nil {
+				return errors.New("transition names no transition")
+			}
+		case "editJiraIssue":
+			allowed["fields"] = true
+			fields, _ := w.Args["fields"].(map[string]any)
+			versions, _ := fields["fixVersions"].([]any)
+			if len(fields) != 1 || len(versions) != 1 {
+				return errors.New("edit must set exactly one fixVersions entry and nothing else")
+			}
+		default:
+			return fmt.Errorf("unexpected write tool %q", w.Tool)
+		}
+		for k := range w.Args {
+			if !allowed[k] {
+				return fmt.Errorf("%s: unexpected argument %q", w.Tool, k)
+			}
+		}
+		if w.Args["issueIdOrKey"] != key || w.Args["cloudId"] != jiraCloudID {
+			return fmt.Errorf("%s must target %s on %s", w.Tool, key, jiraCloudID)
+		}
+	}
+	return nil
+}
+
+// jiraSteps is the walk through the ticket that the prepare and auto sessions share: the
+// transition to Done and, when Jira left it empty, the predicted Fix Version, each with
+// its exact tool arguments. act is what to do with a needed write: "plan" (prepare) or
+// "call" (auto).
+func jiraSteps(u JiraUpdate, predicted, act string) string {
 	project := u.Key[:strings.IndexByte(u.Key, '-')]
-	fix := "There is no predicted release for this PR (it did not merge into develop, or the version file could not be read), so do NOT set a Fix Version; say so in the summary."
+	fix := "There is no predicted release for this PR (it did not merge into develop, or the version file could not be read), so leave the Fix Version alone; say so in the summary."
 	if predicted != "" {
 		fix = fmt.Sprintf("If fixVersions is EMPTY: call getJiraProjectVersions with projectIdOrKey %q, status [\"unreleased\"] and query %q. "+
-			"If exactly one version's name contains %q, call editJiraIssue to set fixVersions to that one version (by id). "+
-			"If none or several match, do not set it; say so in the summary. If fixVersions is already set, leave it.", project, predicted, predicted)
+			"If exactly one version's name contains %q, %s editJiraIssue with args "+
+			"{\"cloudId\":%q,\"issueIdOrKey\":%q,\"fields\":{\"fixVersions\":[{\"id\":\"<that version's id>\"}]}}. "+
+			"If none or several match, leave it; say so in the summary. If fixVersions is already set, leave it.",
+			project, predicted, predicted, act, jiraCloudID, u.Key)
 	}
 	return fmt.Sprintf(
-		"Automated Jira update for a merged pull request. Reach Jira ONLY through the Barndoor gateway: "+
-			"server_id %q, cloudId %q. Read each tool's inputSchema from search_tools (or describe_tools) before its first call and use those exact parameter names.\n\n"+
-			"Pull request: %s\nTitle: %q\nMerged into: %s\nTicket: %s\n\n"+
+		"Pull request: %s\nTitle: %q\nMerged into: %s\nTicket: %s\n\n"+
 			"1. getJiraIssue %s: note its current status and fixVersions.\n"+
 			"2. Status: if it is already Done, leave it. Otherwise listJiraIssueTransitions; if a transition goes directly to the status Done, "+
-			"call transitionJiraIssue with that transitionId. If none goes directly to Done, do not transition; name the current status in the summary.\n"+
-			"3. Fix Version: %s\n\n"+
-			"STRICT RULES FOR THIS AUTOMATED RUN:\n"+
-			"- Only these writes, only on %s: transitionJiraIssue and editJiraIssue (fixVersions only). No comments, no other fields, no other tickets, no other servers.\n"+
-			"- Every write returns an audit response with a pending_write_id instead of running. Do NOT confirm it: a human reviews and confirms in another tool. You have no confirm tool.\n"+
-			"- Write ONLY this JSON object to the file at the PANOPTICON_STATUS_FILE environment variable:\n"+
-			"  {\"status\":\"ready\",\"summary\":\"<one line: current status and fix version, and what the queued writes change>\",\"writes\":[{\"id\":\"<pending_write_id>\",\"summary\":\"<the audit summary>\"}]}\n"+
-			"  When nothing needs changing, use {\"status\":\"nothing\",\"summary\":\"<why>\"}; on any error, {\"status\":\"failed\",\"summary\":\"<what went wrong>\"}.",
-		jiraServerID, jiraCloudID, u.URL, u.Title, u.Base, u.Key, u.Key, fix, u.Key)
+			"%s transitionJiraIssue with args {\"cloudId\":%q,\"issueIdOrKey\":%q,\"transitionId\":\"<its id>\"}. If none goes directly to Done, leave it; name the current status in the summary.\n"+
+			"3. Fix Version: %s\n\n",
+		u.URL, u.Title, u.Base, u.Key, u.Key, act, jiraCloudID, u.Key, fix)
 }
 
-// jiraConfirmPrompt confirms exactly the writes the user accepted in the Jira panel.
-func jiraConfirmPrompt(u JiraUpdate) string {
-	var ids strings.Builder
-	for _, w := range u.Writes {
-		fmt.Fprintf(&ids, "- %s — %s\n", w.ID, w.Summary)
+// jiraPreparePrompt asks for a plan of the writes the ticket needs. It runs no write.
+func jiraPreparePrompt(u JiraUpdate, predicted string) string {
+	return fmt.Sprintf(
+		"Plan an automated Jira update for a merged pull request. This run is READ-ONLY: you may only READ Jira, and every write tool call will be refused. "+
+			"Reach Jira only through the Barndoor gateway: server_id %q, cloudId %q, and only its read tools getJiraIssue, listJiraIssueTransitions and getJiraProjectVersions. "+
+			"Read each tool's inputSchema from search_tools (or describe_tools) before its first call and use those exact parameter names.\n\n%s"+
+			"Do NOT run any write: a human reviews the plan and a separate run applies it. "+
+			"Your FINAL reply must be ONLY this JSON object, nothing else:\n"+
+			"{\"status\":\"ready\",\"summary\":\"<one line: current status and fix version, and what the planned writes change>\",\"writes\":[{\"tool\":\"<transitionJiraIssue|editJiraIssue>\",\"args\":{<exact tool_args>},\"summary\":\"<one line, e.g. In Development -> Done>\"}]}\n"+
+			"When nothing needs changing, reply {\"status\":\"nothing\",\"summary\":\"<why>\"}; on any error, {\"status\":\"failed\",\"summary\":\"<what went wrong>\"}.",
+		jiraServerID, jiraCloudID, jiraSteps(u, predicted, "plan"))
+}
+
+// jiraAutoPrompt asks for the writes the ticket needs to be run now. A write that does
+// not go through is not pursued: it is reported as held, for the user to approve.
+func jiraAutoPrompt(u JiraUpdate, predicted string) string {
+	return fmt.Sprintf(
+		"Automated Jira update for a merged pull request. Reach Jira only through the Barndoor gateway: server_id %q, cloudId %q, "+
+			"with its read tools getJiraIssue, listJiraIssueTransitions and getJiraProjectVersions and its write tools transitionJiraIssue and editJiraIssue, "+
+			"used exactly as below on this ticket only; any other call will be refused. "+
+			"Read each tool's inputSchema from search_tools (or describe_tools) before its first call and use those exact parameter names.\n\n%s"+
+			"If a write returns an audit response with a pending_write_id instead of running, or is refused, it did NOT happen: do NOT confirm it, retry it, or try another way. "+
+			"A human approves it in another tool. "+
+			"Your FINAL reply must be ONLY one of these JSON objects, nothing else:\n"+
+			"- every needed write ran, or nothing needed changing: {\"status\":\"done\",\"summary\":\"<one line: what changed, or why nothing did>\"}\n"+
+			"- a needed write did not run: {\"status\":\"held\",\"summary\":\"<one line: what ran, and what did not and why>\",\"writes\":[{\"tool\":\"<transitionJiraIssue|editJiraIssue>\",\"args\":{<exact tool_args>},\"summary\":\"<one line, e.g. In Development -> Done>\"}]}, listing ONLY the writes that did not run\n"+
+			"- any other error: {\"status\":\"failed\",\"summary\":\"<what went wrong>\"}.",
+		jiraServerID, jiraCloudID, jiraSteps(u, predicted, "call"))
+}
+
+// jiraApplyPrompt runs exactly the writes the user accepted in the Jira panel.
+func jiraApplyPrompt(u JiraUpdate) string {
+	var list strings.Builder
+	for i, w := range u.Writes {
+		args, _ := json.Marshal(w.Args)
+		fmt.Fprintf(&list, "%d. tool_name %q, tool_args %s (%s)\n", i+1, w.Tool, args, w.Summary)
 	}
 	return fmt.Sprintf(
-		"A human has reviewed each pending Jira write below for %s in a separate tool (panopticon) and approved every one of them by name. "+
-			"Call %s once per pending_write_id below, with exactly that id and nothing else. Do not call any other tool, and do not re-run or change any write.\n\n%s\n"+
-			"When done, write ONLY this JSON to the file at the PANOPTICON_STATUS_FILE environment variable: "+
-			"{\"status\":\"done\",\"summary\":\"<one line: what changed>\"} if every confirm succeeded, otherwise "+
-			"{\"status\":\"failed\",\"summary\":\"<which writes failed and why>\"}.",
-		u.Key, barndoorConfirm, ids.String())
+		"A human reviewed the Jira writes below for %s in a separate tool (panopticon) and approved each of them, exactly as written. "+
+			"Run each one, in order, with %s: server_id %q and exactly the tool_name and tool_args given; any other call will be refused. "+
+			"If a call returns an audit response with a pending_write_id instead of running, the human's approval covers it: call %s with that pending_write_id. "+
+			"Do not retry a write that fails; report it.\n\n%s\n"+
+			"Your FINAL reply must be ONLY this JSON object: {\"status\":\"done\",\"summary\":\"<one line: what changed>\"} if every write landed, "+
+			"otherwise {\"status\":\"failed\",\"summary\":\"<which writes failed and why>\"}.",
+		u.Key, barndoorExecute, jiraServerID, barndoorConfirm, list.String())
 }
 
-// JiraStatusFilePath is the per-PR status file of the Jira sessions (apart from the
-// job-<n>-status.json a remediation session on the same PR may still be using).
+// ---- the guard ------------------------------------------------------------------------
+
+// Env the guard reads: the phase, the ticket (auto), and the approved plan as JSON
+// (apply).
+const (
+	jiraGuardPhaseEnv = "PANOPTICON_JIRA_GUARD_PHASE"
+	jiraGuardKeyEnv   = "PANOPTICON_JIRA_GUARD_KEY"
+	jiraGuardPlanEnv  = "PANOPTICON_JIRA_GUARD_PLAN"
+)
+
+// JiraGuard decides one PreToolUse call of a Jira session. It is an allowlist and fails
+// closed: ToolSearch (to load Barndoor's schemas) and Barndoor search/describe are always
+// allowed; execute_tool only on atlassian-official, and then only a read tool (prepare),
+// a read tool or a write validatePlan accepts on key (auto), or exactly a planned write
+// (apply); confirm_write_operation only in apply, so a write Barndoor holds in an auto
+// run waits for the user. Everything else, including an unreadable payload, is denied.
+// reason explains a denial.
+func JiraGuard(phase, key string, plan []PlannedWrite, payload []byte) (allow bool, reason string) {
+	var call struct {
+		Tool  string `json:"tool_name"`
+		Input struct {
+			Server string          `json:"server_id"`
+			Tool   string          `json:"tool_name"`
+			Args   json.RawMessage `json:"tool_args"`
+		} `json:"tool_input"`
+	}
+	if err := json.Unmarshal(payload, &call); err != nil || call.Tool == "" {
+		return false, "panopticon jira guard: unreadable tool call"
+	}
+	switch call.Tool {
+	case "ToolSearch", barndoorSearch, barndoorDescribe:
+		return true, ""
+	case barndoorConfirm:
+		if phase == "apply" {
+			return true, ""
+		}
+		if phase == "auto" {
+			return false, "panopticon jira guard: this run may not confirm a held write; report it as held so a human can approve it"
+		}
+		return false, "panopticon jira guard: this run is read-only; nothing may be confirmed"
+	case barndoorExecute:
+	default:
+		return false, fmt.Sprintf("panopticon jira guard: %s is not available in this run", call.Tool)
+	}
+	if call.Input.Server != jiraServerID {
+		return false, fmt.Sprintf("panopticon jira guard: only server_id %q is allowed", jiraServerID)
+	}
+	if phase == "prepare" {
+		if jiraReadTools[call.Input.Tool] {
+			return true, ""
+		}
+		return false, fmt.Sprintf("panopticon jira guard: this run is read-only; %s is refused — put the write in your plan instead", call.Input.Tool)
+	}
+	if phase == "auto" {
+		args := argsMap(call.Input.Args)
+		if jiraReadTools[call.Input.Tool] ||
+			(key != "" && args != nil && validatePlan(key, []PlannedWrite{{Tool: call.Input.Tool, Args: args}}) == nil) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("panopticon jira guard: %s with these arguments is not an allowed write on %s", call.Input.Tool, orElse(key, "this ticket"))
+	}
+	if phase == "apply" {
+		got := ""
+		if args := argsMap(call.Input.Args); args != nil {
+			b, _ := json.Marshal(args)
+			got = string(b)
+		}
+		for _, w := range plan {
+			if b, err := json.Marshal(w.Args); err == nil && w.Tool == call.Input.Tool && got != "" && got == string(b) {
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("panopticon jira guard: %s with these arguments was not approved; run only the approved writes, exactly", call.Input.Tool)
+	}
+	return false, "panopticon jira guard: unknown phase"
+}
+
+// argsMap decodes tool_args, an object or a JSON string of one, into the shape a plan's
+// Args has (so a re-encoding compares equal to the plan's, keys sorted). nil when
+// unreadable.
+func argsMap(raw json.RawMessage) map[string]any {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		raw = json.RawMessage(s)
+	}
+	var v map[string]any
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	return v
+}
+
+// RunJiraGuard is the hidden `panopticon __jira-guard` hook command: it reads a
+// PreToolUse payload on stdin and, for a call JiraGuard refuses, prints the deny
+// decision. It always exits 0, so a denial is never mistaken for a hook failure (which
+// Claude Code would let through).
+func RunJiraGuard(stdin io.Reader, stdout io.Writer) int {
+	payload, _ := io.ReadAll(stdin)
+	var plan []PlannedWrite
+	planErr := json.Unmarshal([]byte(os.Getenv(jiraGuardPlanEnv)), &plan)
+	phase := os.Getenv(jiraGuardPhaseEnv)
+	allow, reason := JiraGuard(phase, os.Getenv(jiraGuardKeyEnv), plan, payload)
+	if phase == "apply" && planErr != nil {
+		allow, reason = false, "panopticon jira guard: no readable approved plan"
+	}
+	if !allow {
+		out, _ := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
+			"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
+		fmt.Fprintln(stdout, string(out))
+	}
+	return 0
+}
+
+// jiraGuardCommand is the shell command the sessions' hook runs (a test seam).
+var jiraGuardCommand = func() string { return shellQuote(SelfPath) + " __jira-guard" }
+
+// shellQuote single-quotes s for sh.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// jiraGuardSettings is the --settings JSON that puts the guard in front of every tool.
+func jiraGuardSettings() string {
+	b, _ := json.Marshal(map[string]any{"hooks": map[string]any{"PreToolUse": []any{
+		map[string]any{"matcher": ".*", "hooks": []any{map[string]any{"type": "command", "command": jiraGuardCommand()}}}}}})
+	return string(b)
+}
+
+// checkJiraGuard runs the guard once on a call it must refuse. A hook that fails to run
+// does not block the tool in Claude Code, so a session never starts behind a guard
+// that is not working.
+func checkJiraGuard(env []string) error {
+	c := exec.Command("sh", "-c", jiraGuardCommand())
+	c.Env = append(env, jiraGuardPhaseEnv+"=prepare")
+	c.Stdin = strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"true"}}`)
+	out, err := c.Output()
+	if err != nil || !strings.Contains(string(out), `"permissionDecision":"deny"`) {
+		return fmt.Errorf("the Jira tool guard (%s) is not working: %v %s", jiraGuardCommand(), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// JiraStatusFilePath is where the PANOPTICON_JIRA_CMD stub reports (a real session
+// replies instead). Apart from the job-<n>-status.json a fix session on the PR may use.
 func (a *App) JiraStatusFilePath(pr int) string {
 	return filepath.Join(a.Dir, fmt.Sprintf("jira-%d-status.json", pr))
 }
 
-// spawnJira runs one Jira phase ("prepare" | "confirm"), the headless haiku session or
-// the PANOPTICON_JIRA_CMD stub, and returns its status. The status file is authoritative,
-// with the claude -p envelope as fallback. The stub sees PANOPTICON_JIRA_PHASE / _KEY /
-// _PR / _PREDICTED / _WRITES (space-separated ids) and PANOPTICON_STATUS_FILE.
+// spawnJira runs one Jira phase ("prepare" | "auto" | "apply"), the headless haiku
+// session behind the guard or the PANOPTICON_JIRA_CMD stub, and returns its status: the
+// stub's status file, else the session's final reply. The stub sees PANOPTICON_JIRA_PHASE
+// / _KEY / _PR / _PREDICTED, the guard's PANOPTICON_JIRA_GUARD_PHASE / _KEY / _PLAN, and
+// PANOPTICON_STATUS_FILE.
 func (a *App) spawnJira(u JiraUpdate, phase, predicted string) (jiraStatus, error) {
 	_ = os.MkdirAll(a.Dir, 0o755)
 	statusFile := a.JiraStatusFilePath(u.PR)
 	_ = os.Remove(statusFile)
-	ids := make([]string, len(u.Writes))
-	for i, w := range u.Writes {
-		ids[i] = w.ID
-	}
+	plan, _ := json.Marshal(u.Writes)
 	env := append(os.Environ(),
 		"PANOPTICON_STATUS_FILE="+statusFile,
 		"PANOPTICON_JIRA_PHASE="+phase,
 		"PANOPTICON_JIRA_KEY="+u.Key,
 		"PANOPTICON_JIRA_PR="+itoa(u.PR),
 		"PANOPTICON_JIRA_PREDICTED="+predicted,
-		"PANOPTICON_JIRA_WRITES="+strings.Join(ids, " "))
+		jiraGuardPhaseEnv+"="+phase,
+		jiraGuardKeyEnv+"="+u.Key,
+		jiraGuardPlanEnv+"="+string(plan))
 
 	var c *exec.Cmd
 	if stub := os.Getenv("PANOPTICON_JIRA_CMD"); stub != "" {
@@ -368,14 +588,22 @@ func (a *App) spawnJira(u JiraUpdate, phase, predicted string) (jiraStatus, erro
 		if _, err := exec.LookPath("claude"); err != nil {
 			return jiraStatus{}, errors.New("claude not found on PATH (required for the Jira update)")
 		}
-		// --allowedTools only pre-approves; a user's own allow rules or permission mode
-		// could still admit more, so each phase also denies the tool it must never use.
-		prompt, tools, deny := jiraPreparePrompt(u, predicted), jiraPrepareTools, barndoorConfirm
-		if phase == "confirm" {
-			prompt, tools, deny = jiraConfirmPrompt(u), barndoorConfirm, barndoorExecute
+		if err := checkJiraGuard(env); err != nil {
+			return jiraStatus{}, err
 		}
-		c = exec.Command("claude", "-p", prompt, "--output-format", "json",
-			"--allowedTools", tools, "--disallowedTools", deny, "--model", jiraModel)
+		prompt, tools, deny := jiraPreparePrompt(u, predicted), []string{barndoorSearch, barndoorDescribe, barndoorExecute}, barndoorConfirm
+		switch phase {
+		case "auto":
+			prompt = jiraAutoPrompt(u, predicted)
+		case "apply":
+			prompt, tools, deny = jiraApplyPrompt(u), []string{barndoorSearch, barndoorDescribe, barndoorExecute, barndoorConfirm}, ""
+		}
+		args := []string{"-p", prompt, "--output-format", "json", "--model", jiraModel,
+			"--settings", jiraGuardSettings(), "--allowedTools", strings.Join(tools, ",")}
+		if deny != "" {
+			args = append(args, "--disallowedTools", deny)
+		}
+		c = exec.Command("claude", args...)
 	}
 	c.Dir = a.cloneDir()
 	c.Env = env
@@ -399,8 +627,8 @@ func (a *App) spawnJira(u JiraUpdate, phase, predicted string) (jiraStatus, erro
 	return jiraStatus{}, fmt.Errorf("could not parse the Jira %s session's status (see %s)", phase, errFile)
 }
 
-// PrepareJira runs the prepare session for a preparing update and returns it ready
-// (writes queued), done (nothing to change) or failed. now stamps PreparedAt.
+// PrepareJira runs the read-only prepare session for a preparing update and returns it
+// ready (a validated plan), done (nothing to change) or failed. now stamps PreparedAt.
 func (a *App) PrepareJira(u JiraUpdate, now time.Time) JiraUpdate {
 	u.Writes, u.PreparedAt = nil, ""
 	st, err := a.spawnJira(u, "prepare", PredictFixVersion(a.cloneDir(), u.Base))
@@ -410,11 +638,9 @@ func (a *App) PrepareJira(u JiraUpdate, now time.Time) JiraUpdate {
 	case st.Status == "nothing" || (st.Status == "ready" && len(st.Writes) == 0):
 		u.State, u.Summary = JiraDone, orElse(st.Summary, "nothing to change")
 	case st.Status == "ready":
-		for _, w := range st.Writes {
-			if strings.TrimSpace(w.ID) == "" {
-				u.State, u.Summary = JiraFailed, "prepare returned a write with no pending_write_id"
-				return u
-			}
+		if verr := validatePlan(u.Key, st.Writes); verr != nil {
+			u.State, u.Summary = JiraFailed, "prepare proposed a write panopticon does not allow: "+verr.Error()
+			return u
 		}
 		u.State, u.Summary, u.Writes = JiraReady, st.Summary, st.Writes
 		u.PreparedAt = now.UTC().Format(time.RFC3339)
@@ -424,19 +650,59 @@ func (a *App) PrepareJira(u JiraUpdate, now time.Time) JiraUpdate {
 	return u
 }
 
-// ConfirmJira runs the confirm session for an update the user accepted and returns it
-// done or failed. Writes are cleared either way: a pending id is single-use, so a retry
-// must start from a fresh prepare.
-func (a *App) ConfirmJira(u JiraUpdate) JiraUpdate {
-	st, err := a.spawnJira(u, "confirm", "")
+// RunJira runs the first session for a preparing update, by the jira-approval setting:
+// AutoJira (auto, the default) or PrepareJira (approve).
+func (a *App) RunJira(u JiraUpdate, now time.Time) JiraUpdate {
+	if a.JiraApproval == "approve" {
+		return a.PrepareJira(u, now)
+	}
+	return a.AutoJira(u, now)
+}
+
+// AutoJira runs the auto session for a preparing update: it applies what the ticket needs
+// and returns the update done, or failed. A write that did not go through comes back as
+// a plan, and the update falls back to approval: ready, with only those writes, stamped
+// now like a prepared plan.
+func (a *App) AutoJira(u JiraUpdate, now time.Time) JiraUpdate {
+	u.Writes, u.PreparedAt = nil, ""
+	st, err := a.spawnJira(u, "auto", PredictFixVersion(a.cloneDir(), u.Base))
+	switch {
+	case err != nil:
+		u.State, u.Summary = JiraFailed, "auto: "+err.Error()
+	case st.Status == "done" || st.Status == "nothing":
+		u.State, u.Summary = JiraDone, orElse(st.Summary, "updated")
+	case st.Status == "held" && len(st.Writes) == 0:
+		u.State, u.Summary = JiraFailed, "auto: a write did not go through, but the session did not say which — check "+u.Key+" in Jira, then r to re-check"
+	case st.Status == "held":
+		if verr := validatePlan(u.Key, st.Writes); verr != nil {
+			u.State, u.Summary = JiraFailed, "auto: a held write is not one panopticon allows: "+verr.Error()
+			return u
+		}
+		u.State, u.Summary, u.Writes = JiraReady, "needs your approval: "+orElse(st.Summary, "a write did not go through"), st.Writes
+		u.PreparedAt = now.UTC().Format(time.RFC3339)
+	default:
+		u.State, u.Summary = JiraFailed, "auto: "+orElse(st.Summary, "status "+st.Status)
+	}
+	return u
+}
+
+// ApplyJira runs the apply session for a plan the user accepted and returns the update
+// done or failed. The plan is cleared either way: a retry (r) re-reads the ticket, so it
+// plans only what is still needed.
+func (a *App) ApplyJira(u JiraUpdate) JiraUpdate {
+	if err := validatePlan(u.Key, u.Writes); err != nil || len(u.Writes) == 0 {
+		u.State, u.Summary, u.Writes = JiraFailed, "apply: no valid plan to apply — r to re-check", nil
+		return u
+	}
+	st, err := a.spawnJira(u, "apply", "")
 	u.Writes = nil
 	switch {
 	case err != nil:
-		u.State, u.Summary = JiraFailed, "confirm: "+err.Error()
+		u.State, u.Summary = JiraFailed, "apply: "+err.Error()
 	case st.Status == "done":
 		u.State, u.Summary = JiraDone, orElse(st.Summary, "updated")
 	default:
-		u.State, u.Summary = JiraFailed, "confirm: "+orElse(st.Summary, "status "+st.Status)
+		u.State, u.Summary = JiraFailed, "apply: "+orElse(st.Summary, "status "+st.Status)
 	}
 	return u
 }

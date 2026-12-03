@@ -17,6 +17,7 @@ const (
 	setBegSend
 	setMaxJobs
 	setModel
+	setJira
 	setColor
 	setNotify
 	setPadding
@@ -76,6 +77,8 @@ func (m *Model) applySetting(dir int) {
 		m.app.MaxJobs = v
 	case setModel:
 		m.app.FixModel = cycle(m.app.FixModel, fixModels, dir)
+	case setJira:
+		m.app.JiraApproval = cycle(m.app.JiraApproval, jiraApprovalModes, dir)
 	case setColor:
 		m.app.Color = !m.app.Color
 	case setNotify:
@@ -100,6 +103,8 @@ func (m *Model) applySetting(dir int) {
 var (
 	autofixModes = []string{"off", "confirm", "auto"}
 	begSendModes = []string{"direct", "draft"}
+	// jiraApprovalModes are core.App.JiraApproval's values.
+	jiraApprovalModes = []string{"auto", "approve"}
 	// fixModels are the claude --model aliases the settings row cycles through; "" leaves
 	// the choice to claude (shown as "default"). A full model id set via
 	// PANOPTICON_FIX_MODEL or config.json is honored but is not one of these steps.
@@ -140,6 +145,7 @@ func (m Model) persistSettings() {
 	c.BegSend = m.app.BegSend
 	c.MaxJobs = m.app.MaxJobs
 	c.FixModel = m.app.FixModel
+	c.JiraApproval = m.app.JiraApproval
 	col := m.app.Color
 	c.Color = &col
 	nt := m.app.NotifyEnabled
@@ -171,6 +177,8 @@ func (m Model) settingsPanel(budget int) []string {
 			"The maximum number of auto-remediation jobs allowed to run at the same time."},
 		{"model", orDefault(m.app.FixModel),
 			"The Claude model new job sessions (and beg compose/send) start in: default lets claude pick, or choose fable, opus, sonnet or haiku. A running or re-attached session keeps the model it started with."},
+		{"jira", m.app.JiraApproval,
+			"How a merged SELF PR's Jira ticket is updated (moved to Done, Fix Version filled in if empty): auto applies it right away, falling back to your approval (J) for any write that does not go through; approve waits for your accept in the J panel every time."},
 		{"color", onOff(m.app.Color),
 			"Toggles ANSI color output. When off, panopticon emits plain text with zero escape codes."},
 		{"notifications", onOff(m.app.NotifyEnabled),

@@ -2,6 +2,8 @@ package core
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -159,18 +161,31 @@ func TestJiraStoreAddMerged(t *testing.T) {
 	}
 }
 
+// transitionWrite / fixVersionWrite are valid planned writes for ABC-42.
+func transitionWrite() PlannedWrite {
+	return PlannedWrite{Tool: "transitionJiraIssue", Summary: "In Development -> Done",
+		Args: map[string]any{"cloudId": jiraCloudID, "issueIdOrKey": "ABC-42", "transitionId": "791"}}
+}
+
+func fixVersionWrite() PlannedWrite {
+	return PlannedWrite{Tool: "editJiraIssue", Summary: "fix version 26.49.0",
+		Args: map[string]any{"cloudId": jiraCloudID, "issueIdOrKey": "ABC-42",
+			"fields": map[string]any{"fixVersions": []any{map[string]any{"id": "1001"}}}}}
+}
+
 func TestJiraStorePersistAndCheck(t *testing.T) {
 	a := newTestApp(t.TempDir())
 	if got := a.LoadJira(); len(got.Updates) != 0 {
 		t.Fatalf("absent file should load empty, got %+v", got)
 	}
 	s := a.LoadJira()
-	s.Put(JiraUpdate{PR: 9, Key: "ABC-9", State: JiraReady, Writes: []PendingWrite{{ID: "pw1", Summary: "move"}}})
+	s.Put(JiraUpdate{PR: 42, Key: "ABC-42", State: JiraReady, Writes: []PlannedWrite{transitionWrite()}})
 	if err := a.SaveJira(s); err != nil {
 		t.Fatal(err)
 	}
-	if u, ok := a.LoadJira().Get(9); !ok || len(u.Writes) != 1 || u.Writes[0].ID != "pw1" {
-		t.Errorf("round trip lost the update: %+v", u)
+	u, ok := a.LoadJira().Get(42)
+	if !ok || len(u.Writes) != 1 || validatePlan("ABC-42", u.Writes) != nil || u.Writes[0].Args["transitionId"] != "791" {
+		t.Errorf("round trip lost the plan: %+v", u)
 	}
 	if err := os.WriteFile(a.JiraPath, []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
@@ -183,17 +198,25 @@ func TestJiraStorePersistAndCheck(t *testing.T) {
 func TestJiraStoreReconcile(t *testing.T) {
 	s := &JiraStore{Updates: map[string]JiraUpdate{}}
 	s.Put(JiraUpdate{PR: 1, Key: "ABC-1", State: JiraPreparing})
-	s.Put(JiraUpdate{PR: 2, Key: "ABC-2", State: JiraConfirming, Writes: []PendingWrite{{ID: "x"}}})
-	s.Put(JiraUpdate{PR: 3, Key: "ABC-3", State: JiraReady, Writes: []PendingWrite{{ID: "y"}}})
+	s.Put(JiraUpdate{PR: 2, Key: "ABC-2", State: JiraApplying, Writes: []PlannedWrite{transitionWrite()}})
+	s.Put(JiraUpdate{PR: 42, Key: "ABC-42", State: JiraReady, Writes: []PlannedWrite{transitionWrite()}})
+	// Stored by the previous panopticon: a pending-write id, no planned tool.
+	s.Put(JiraUpdate{PR: 4, Key: "ABC-4", State: JiraReady, Writes: []PlannedWrite{{Summary: "old pending id"}}})
+	s.Put(JiraUpdate{PR: 5, Key: "ABC-5", State: "confirming"})
 	re := s.Reconcile()
-	if len(re) != 1 || re[0].PR != 1 {
-		t.Errorf("reprepare = %+v, want only #1", re)
+	if len(re) != 2 || re[0].PR != 4 || re[1].PR != 1 {
+		t.Errorf("reprepare = %+v, want #4 (old-format plan) and #1", re)
 	}
-	if u, _ := s.Get(2); u.State != JiraFailed || u.Writes != nil || !strings.Contains(u.Summary, "ABC-2") {
-		t.Errorf("an interrupted confirm must fail and drop its writes: %+v", u)
+	if u, _ := s.Get(4); u.State != JiraPreparing || u.Writes != nil {
+		t.Errorf("an old-format ready entry must go back to preparing: %+v", u)
 	}
-	if u, _ := s.Get(3); u.State != JiraReady || len(u.Writes) != 1 {
-		t.Errorf("a ready update must survive a restart: %+v", u)
+	for _, pr := range []int{2, 5} {
+		if u, _ := s.Get(pr); u.State != JiraFailed || u.Writes != nil || !strings.Contains(u.Summary, "check MOB-") {
+			t.Errorf("#%d: an interrupted apply must fail and drop its plan: %+v", pr, u)
+		}
+	}
+	if u, _ := s.Get(42); u.State != JiraReady || len(u.Writes) != 1 {
+		t.Errorf("a valid ready plan must survive a restart: %+v", u)
 	}
 }
 
@@ -208,6 +231,220 @@ func TestJiraUpdateExpired(t *testing.T) {
 	}
 	if !(JiraUpdate{}).Expired(at) || !(JiraUpdate{PreparedAt: "yesterday"}).Expired(at) {
 		t.Errorf("a missing or unparseable PreparedAt must count as expired")
+	}
+}
+
+func TestValidatePlan(t *testing.T) {
+	mod := func(w PlannedWrite, f func(map[string]any)) PlannedWrite {
+		b, _ := json.Marshal(w.Args)
+		var args map[string]any
+		_ = json.Unmarshal(b, &args)
+		f(args)
+		w.Args = args
+		return w
+	}
+	ok := [][]PlannedWrite{
+		nil,
+		{transitionWrite()},
+		{transitionWrite(), fixVersionWrite()},
+		{mod(transitionWrite(), func(a map[string]any) { delete(a, "transitionId"); a["transitionName"] = "Done" })},
+	}
+	for _, p := range ok {
+		if err := validatePlan("ABC-42", p); err != nil {
+			t.Errorf("valid plan %+v refused: %v", p, err)
+		}
+	}
+	bad := map[string]PlannedWrite{
+		"other ticket":       mod(transitionWrite(), func(a map[string]any) { a["issueIdOrKey"] = "ABC-1" }),
+		"other site":         mod(transitionWrite(), func(a map[string]any) { a["cloudId"] = "evil" }),
+		"no transition":      mod(transitionWrite(), func(a map[string]any) { delete(a, "transitionId") }),
+		"transition extras":  mod(transitionWrite(), func(a map[string]any) { a["fields"] = map[string]any{"resolution": "x"} }),
+		"edit other field":   mod(fixVersionWrite(), func(a map[string]any) { a["fields"] = map[string]any{"summary": "x"} }),
+		"edit extra field":   mod(fixVersionWrite(), func(a map[string]any) { a["fields"].(map[string]any)["labels"] = []any{"x"} }),
+		"two versions":       mod(fixVersionWrite(), func(a map[string]any) { a["fields"] = map[string]any{"fixVersions": []any{1, 2}} }),
+		"edit extra arg":     mod(fixVersionWrite(), func(a map[string]any) { a["additional_fields"] = map[string]any{} }),
+		"other write tool":   {Tool: "addOrEditJiraIssueComment", Args: map[string]any{"cloudId": jiraCloudID, "issueIdOrKey": "ABC-42"}},
+		"no tool (old plan)": {Summary: "pending id"},
+	}
+	for name, w := range bad {
+		if validatePlan("ABC-42", []PlannedWrite{transitionWrite(), w}) == nil {
+			t.Errorf("%s: plan must be refused", name)
+		}
+	}
+}
+
+func guardCall(tool, server, inner string, args string) []byte {
+	return []byte(fmt.Sprintf(`{"hook_event_name":"PreToolUse","tool_name":%q,"tool_input":{"server_id":%q,"tool_name":%q,"tool_args":%s,"session_id":"s"}}`,
+		tool, server, inner, args))
+}
+
+// TestJiraGuard: the allowlist each phase runs behind. Prepare can only read; auto can
+// read and run an allowed write on its own ticket, but never confirm a held one; apply
+// can run exactly the approved writes and confirm; nothing else ever passes.
+func TestJiraGuard(t *testing.T) {
+	plan := []PlannedWrite{transitionWrite(), fixVersionWrite()}
+	read := guardCall(barndoorExecute, jiraServerID, "getJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42"}`)
+	tr := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"791","issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net"}`)
+	trString := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `"{\"cloudId\":\"example.atlassian.net\",\"issueIdOrKey\":\"ABC-42\",\"transitionId\":\"791\"}"`)
+	trOther := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"11","issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net"}`)
+	trExtra := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"791","issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net","fields":{}}`)
+	fix := guardCall(barndoorExecute, jiraServerID, "editJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42","fields":{"fixVersions":[{"id":"1001"}]}}`)
+	otherServer := guardCall(barndoorExecute, "slack", "getJiraIssue", `{}`)
+	confirm := []byte(`{"tool_name":"` + barndoorConfirm + `","tool_input":{"pending_write_id":"pw"}}`)
+	trByName := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionName":"Done","issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net"}`)
+	trOtherTicket := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"791","issueIdOrKey":"ABC-1","cloudId":"example.atlassian.net"}`)
+	editSummary := guardCall(barndoorExecute, jiraServerID, "editJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42","fields":{"summary":"x"}}`)
+	comment := guardCall(barndoorExecute, jiraServerID, "addCommentToJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42","commentBody":"x"}`)
+	unreadableArgs := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `"not json"`)
+	for _, c := range []struct {
+		name, phase string
+		payload     []byte
+		allow       bool
+	}{
+		{"prepare: read", "prepare", read, true},
+		{"prepare: ToolSearch", "prepare", []byte(`{"tool_name":"ToolSearch","tool_input":{"query":"x"}}`), true},
+		{"prepare: search_tools", "prepare", []byte(`{"tool_name":"` + barndoorSearch + `","tool_input":{"query":"x"}}`), true},
+		{"prepare: describe_tools", "prepare", []byte(`{"tool_name":"` + barndoorDescribe + `","tool_input":{}}`), true},
+		{"prepare: transition (the bug)", "prepare", tr, false},
+		{"prepare: edit", "prepare", fix, false},
+		{"prepare: confirm", "prepare", confirm, false},
+		{"prepare: other server", "prepare", otherServer, false},
+		{"prepare: Write", "prepare", []byte(`{"tool_name":"Write","tool_input":{"file_path":"/tmp/x"}}`), false},
+		{"prepare: Bash", "prepare", []byte(`{"tool_name":"Bash","tool_input":{"command":"true"}}`), false},
+		{"prepare: execute_workflow", "prepare", []byte(`{"tool_name":"mcp__claude_ai_Barndoor__execute_workflow","tool_input":{}}`), false},
+		{"prepare: native Slack", "prepare", []byte(`{"tool_name":"mcp__claude_ai_Slack__slack_send_message","tool_input":{}}`), false},
+		{"apply: approved transition (any key order)", "apply", tr, true},
+		{"apply: approved transition as a JSON string", "apply", trString, true},
+		{"apply: approved fix version", "apply", fix, true},
+		{"apply: confirm", "apply", confirm, true},
+		{"apply: unapproved transition", "apply", trOther, false},
+		{"apply: approved tool, extra argument", "apply", trExtra, false},
+		{"apply: read is not in the plan", "apply", read, false},
+		{"apply: other server", "apply", otherServer, false},
+		{"apply: Bash", "apply", []byte(`{"tool_name":"Bash","tool_input":{"command":"true"}}`), false},
+		{"auto: read", "auto", read, true},
+		{"auto: ToolSearch", "auto", []byte(`{"tool_name":"ToolSearch","tool_input":{"query":"x"}}`), true},
+		{"auto: transition on its ticket", "auto", tr, true},
+		{"auto: transition as a JSON string", "auto", trString, true},
+		{"auto: transition by name", "auto", trByName, true},
+		{"auto: any transition id on its ticket", "auto", trOther, true},
+		{"auto: fix version", "auto", fix, true},
+		{"auto: confirm a held write", "auto", confirm, false},
+		{"auto: transition on another ticket", "auto", trOtherTicket, false},
+		{"auto: transition with extra argument", "auto", trExtra, false},
+		{"auto: edit another field", "auto", editSummary, false},
+		{"auto: comment", "auto", comment, false},
+		{"auto: unreadable tool_args", "auto", unreadableArgs, false},
+		{"auto: other server", "auto", otherServer, false},
+		{"auto: Bash", "auto", []byte(`{"tool_name":"Bash","tool_input":{"command":"true"}}`), false},
+		{"unknown phase", "", read, false},
+		{"garbage payload", "prepare", []byte(`not json`), false},
+		{"empty payload", "apply", nil, false},
+	} {
+		allow, reason := JiraGuard(c.phase, "ABC-42", plan, c.payload)
+		if allow != c.allow {
+			t.Errorf("%s: allow = %v, want %v (%s)", c.name, allow, c.allow, reason)
+		}
+		if !allow && reason == "" {
+			t.Errorf("%s: a denial needs a reason for the model", c.name)
+		}
+	}
+	if allow, _ := JiraGuard("apply", "ABC-42", nil, tr); allow {
+		t.Errorf("apply with an empty plan must refuse every write")
+	}
+	trNoTicket := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"791","issueIdOrKey":"","cloudId":"example.atlassian.net"}`)
+	for _, p := range [][]byte{tr, trNoTicket} {
+		if allow, _ := JiraGuard("auto", "", nil, p); allow {
+			t.Errorf("auto with no ticket must refuse every write, even one naming no ticket: %s", p)
+		}
+	}
+	if allow, _ := JiraGuard("auto", "", nil, read); !allow {
+		t.Errorf("auto with no ticket may still read")
+	}
+}
+
+// TestRunJiraGuard: the hook command prints Claude Code's deny decision for a refused
+// call, nothing for an allowed one, and refuses an apply with no readable plan.
+func TestRunJiraGuard(t *testing.T) {
+	plan, _ := json.Marshal([]PlannedWrite{transitionWrite()})
+	t.Setenv(jiraGuardKeyEnv, "ABC-42")
+	run := func(phase, planEnv string, payload []byte) string {
+		t.Setenv(jiraGuardPhaseEnv, phase)
+		t.Setenv(jiraGuardPlanEnv, planEnv)
+		var out bytes.Buffer
+		if code := RunJiraGuard(bytes.NewReader(payload), &out); code != 0 {
+			t.Fatalf("the guard must always exit 0 (a failing hook does not block), got %d", code)
+		}
+		return out.String()
+	}
+	tr := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42","transitionId":"791"}`)
+	out := run("prepare", "", tr)
+	var d struct {
+		H map[string]string `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(out), &d); err != nil {
+		t.Fatalf("deny output is not JSON: %q", out)
+	}
+	if d.H["hookEventName"] != "PreToolUse" || d.H["permissionDecision"] != "deny" || !strings.Contains(d.H["permissionDecisionReason"], "read-only") {
+		t.Errorf("prepare must deny a transition with a reason: %+v", d.H)
+	}
+	if out := run("apply", string(plan), tr); out != "" {
+		t.Errorf("an approved write must pass silently, got %q", out)
+	}
+	// Apply otherwise lets confirm_write_operation through; with no readable plan even
+	// that is refused.
+	confirm := []byte(`{"tool_name":"` + barndoorConfirm + `","tool_input":{"pending_write_id":"pw"}}`)
+	if out := run("apply", string(plan), confirm); out != "" {
+		t.Errorf("apply with a plan allows a confirm, got %q", out)
+	}
+	if out := run("apply", "not json", confirm); !strings.Contains(out, `"deny"`) {
+		t.Errorf("an unreadable plan must refuse even a confirm, got %q", out)
+	}
+	// Auto runs with no plan: the ticket key from the env is what scopes its writes.
+	if out := run("auto", "", tr); out != "" {
+		t.Errorf("auto must pass a write on its own ticket, got %q", out)
+	}
+	if out := run("auto", "", confirm); !strings.Contains(out, `"deny"`) || !strings.Contains(out, "held") {
+		t.Errorf("auto must refuse a confirm, telling the model to report the write held, got %q", out)
+	}
+	t.Setenv(jiraGuardKeyEnv, "ABC-1")
+	if out := run("auto", "", tr); !strings.Contains(out, `"deny"`) {
+		t.Errorf("auto must refuse a write on a ticket other than its own, got %q", out)
+	}
+}
+
+// installFakeGuard points the sessions' hook at a script (the test binary cannot serve
+// `__jira-guard`) that answers like the real guard would for the preflight probe.
+func installFakeGuard(t *testing.T, script string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "guard")
+	if err := os.WriteFile(p, []byte("#!/bin/bash\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := jiraGuardCommand
+	jiraGuardCommand = func() string { return shellQuote(p) + " __jira-guard" }
+	t.Cleanup(func() { jiraGuardCommand = old })
+	return p
+}
+
+// TestJiraSessionNeedsWorkingGuard: a hook that fails does not block a tool call in
+// Claude Code, so no session starts unless the guard demonstrably denies.
+func TestJiraSessionNeedsWorkingGuard(t *testing.T) {
+	t.Setenv("PANOPTICON_JIRA_CMD", "")
+	marker := installClaudeShim(t)
+	for name, script := range map[string]string{
+		"crashing guard": "exit 3",
+		"allow-all":      "exit 0",
+	} {
+		installFakeGuard(t, script)
+		a := newTestApp(t.TempDir())
+		u := a.PrepareJira(JiraUpdate{PR: 42, Key: "ABC-42", State: JiraPreparing}, time.Now())
+		if u.State != JiraFailed || !strings.Contains(u.Summary, "guard") {
+			t.Errorf("%s: want a failed prepare naming the guard, got %+v", name, u)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("%s: claude was started behind a broken guard", name)
+		}
 	}
 }
 
@@ -231,15 +468,19 @@ func readStubEnv(t *testing.T, dir, phase string) string {
 func TestPrepareJira(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	base := JiraUpdate{PR: 42, Key: "ABC-42", Title: "[ABC-42] x", Base: "release-26.48", State: JiraPreparing}
+	plan, _ := json.Marshal([]PlannedWrite{transitionWrite(), fixVersionWrite()})
+	foreign, _ := json.Marshal([]PlannedWrite{{Tool: "transitionJiraIssue", Summary: "s",
+		Args: map[string]any{"cloudId": jiraCloudID, "issueIdOrKey": "ABC-1", "transitionId": "1"}}})
 	cases := []struct {
 		name, body string
 		want       JiraState
 		writes     int
 	}{
-		{"ready", `{"status":"ready","summary":"In Review → Done","writes":[{"id":"pw1","summary":"transition"},{"id":"pw2","summary":"fix version"}]}`, JiraReady, 2},
+		{"ready", `{"status":"ready","summary":"In Development → Done","writes":` + string(plan) + `}`, JiraReady, 2},
 		{"nothing", `{"status":"nothing","summary":"already Done"}`, JiraDone, 0},
 		{"ready but empty", `{"status":"ready","summary":"s","writes":[]}`, JiraDone, 0},
-		{"blank id", `{"status":"ready","summary":"s","writes":[{"id":" ","summary":"?"}]}`, JiraFailed, 0},
+		{"plan for another ticket", `{"status":"ready","summary":"s","writes":` + string(foreign) + `}`, JiraFailed, 0},
+		{"old pending-id plan", `{"status":"ready","summary":"s","writes":[{"id":"pw1","summary":"?"}]}`, JiraFailed, 0},
 		{"failed", `{"status":"failed","summary":"no such issue"}`, JiraFailed, 0},
 		{"unparseable", `I could not do it`, JiraFailed, 0},
 	}
@@ -259,50 +500,139 @@ func TestPrepareJira(t *testing.T) {
 				t.Errorf("a failure needs a reason")
 			}
 			env := readStubEnv(t, dir, "prepare")
-			if !strings.Contains(env, "PANOPTICON_JIRA_KEY=ABC-42") || !strings.Contains(env, "PANOPTICON_JIRA_PREDICTED=\n") {
-				t.Errorf("stub env (a release-branch merge has no prediction):\n%s", env)
+			for _, want := range []string{"PANOPTICON_JIRA_KEY=ABC-42", "PANOPTICON_JIRA_PREDICTED=\n", "PANOPTICON_JIRA_GUARD_PHASE=prepare"} {
+				if !strings.Contains(env, want) {
+					t.Errorf("stub env missing %q (a release-branch merge has no prediction):\n%s", want, env)
+				}
 			}
 		})
 	}
 }
 
-func TestConfirmJira(t *testing.T) {
-	u := JiraUpdate{PR: 42, Key: "ABC-42", State: JiraConfirming,
-		Writes: []PendingWrite{{ID: "pw1", Summary: "t"}, {ID: "pw2", Summary: "f"}}}
+func TestApplyJira(t *testing.T) {
+	u := JiraUpdate{PR: 42, Key: "ABC-42", State: JiraApplying, Writes: []PlannedWrite{transitionWrite(), fixVersionWrite()}}
 	for body, want := range map[string]JiraState{
-		`{"status":"done","summary":"ABC-42 → Done, fix 26.49.0"}`: JiraDone,
-		`{"status":"failed","summary":"pw2 expired"}`:              JiraFailed,
+		`{"status":"done","summary":"ABC-42 → Done, fix 26.49.0"}`:     JiraDone,
+		`{"status":"failed","summary":"transition 791 not available"}`: JiraFailed,
 		`nope`: JiraFailed,
 	} {
 		dir := t.TempDir()
 		a := newTestApp(dir)
 		t.Setenv("PANOPTICON_JIRA_CMD", jiraStub(dir, body))
-		got := a.ConfirmJira(u)
+		got := a.ApplyJira(u)
 		if got.State != want || got.Writes != nil {
-			t.Errorf("%s: got %s with writes %v, want %s and the single-use ids dropped", body, got.State, got.Writes, want)
+			t.Errorf("%s: got %s with writes %v, want %s and the plan dropped", body, got.State, got.Writes, want)
 		}
-		if env := readStubEnv(t, dir, "confirm"); !strings.Contains(env, "PANOPTICON_JIRA_WRITES=pw1 pw2") {
-			t.Errorf("confirm must receive exactly the approved ids:\n%s", env)
+		env := readStubEnv(t, dir, "apply")
+		var plan []PlannedWrite
+		for _, line := range strings.Split(env, "\n") {
+			if v, ok := strings.CutPrefix(line, jiraGuardPlanEnv+"="); ok {
+				_ = json.Unmarshal([]byte(v), &plan)
+			}
+		}
+		if len(plan) != 2 || validatePlan("ABC-42", plan) != nil || !strings.Contains(env, jiraGuardPhaseEnv+"=apply") {
+			t.Errorf("the guard must receive exactly the approved plan:\n%s", env)
+		}
+	}
+	// An invalid plan never reaches a session.
+	dir := t.TempDir()
+	a := newTestApp(dir)
+	t.Setenv("PANOPTICON_JIRA_CMD", jiraStub(dir, `{"status":"done"}`))
+	bad := u
+	bad.Writes = []PlannedWrite{{Summary: "old pending id"}}
+	if got := a.ApplyJira(bad); got.State != JiraFailed {
+		t.Errorf("an invalid plan must fail without running, got %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "env-apply")); err == nil {
+		t.Errorf("an invalid plan must not start an apply session")
+	}
+}
+
+// TestAutoJira: the auto session's outcome. Writes that ran make the update done; a write
+// that did not go through falls back to approval as a validated plan of only that write.
+func TestAutoJira(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	base := JiraUpdate{PR: 42, Key: "ABC-42", Title: "[ABC-42] x", Base: "develop", State: JiraPreparing}
+	held, _ := json.Marshal([]PlannedWrite{fixVersionWrite()})
+	foreign, _ := json.Marshal([]PlannedWrite{{Tool: "transitionJiraIssue", Summary: "s",
+		Args: map[string]any{"cloudId": jiraCloudID, "issueIdOrKey": "ABC-1", "transitionId": "1"}}})
+	cases := []struct {
+		name, body string
+		want       JiraState
+		writes     int
+		summary    string
+	}{
+		{"done", `{"status":"done","summary":"In Development → Done, fix 26.49.0"}`, JiraDone, 0, "In Development → Done"},
+		{"nothing", `{"status":"nothing","summary":"already Done"}`, JiraDone, 0, "already Done"},
+		{"held: falls back to approval", `{"status":"held","summary":"moved to Done; fix version held","writes":` + string(held) + `}`, JiraReady, 1, "needs your approval: moved to Done"},
+		{"held, but no writes listed", `{"status":"held","summary":"s","writes":[]}`, JiraFailed, 0, "check ABC-42"},
+		{"held write for another ticket", `{"status":"held","summary":"s","writes":` + string(foreign) + `}`, JiraFailed, 0, "not one panopticon allows"},
+		{"a plan is not an auto outcome", `{"status":"ready","writes":` + string(held) + `}`, JiraFailed, 0, "status ready"},
+		{"failed", `{"status":"failed","summary":"no such issue"}`, JiraFailed, 0, "no such issue"},
+		{"unparseable", `I could not do it`, JiraFailed, 0, "could not parse"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			a := newTestApp(dir)
+			t.Setenv("PANOPTICON_JIRA_CMD", jiraStub(dir, c.body))
+			got := a.AutoJira(base, now)
+			if got.State != c.want || len(got.Writes) != c.writes || !strings.Contains(got.Summary, c.summary) {
+				t.Fatalf("got %s with %d writes (%q), want %s with %d (%q)", got.State, len(got.Writes), got.Summary, c.want, c.writes, c.summary)
+			}
+			if (got.State == JiraReady) != (got.PreparedAt == now.Format(time.RFC3339)) {
+				t.Errorf("PreparedAt %q must be stamped exactly when it falls back to approval", got.PreparedAt)
+			}
+			if got.State == JiraReady && validatePlan("ABC-42", got.Writes) != nil {
+				t.Errorf("a fallback plan must be valid: %+v", got.Writes)
+			}
+			env := readStubEnv(t, dir, "auto")
+			for _, want := range []string{jiraGuardPhaseEnv + "=auto", jiraGuardKeyEnv + "=ABC-42", jiraGuardPlanEnv + "=null"} {
+				if !strings.Contains(env, want) {
+					t.Errorf("stub env missing %q:\n%s", want, env)
+				}
+			}
+		})
+	}
+}
+
+// TestRunJiraFollowsSetting: the first session is auto by default (an unset or
+// unrecognized setting included) and prepare only under "approve".
+func TestRunJiraFollowsSetting(t *testing.T) {
+	u := JiraUpdate{PR: 42, Key: "ABC-42", State: JiraPreparing}
+	for setting, phase := range map[string]string{"": "auto", "auto": "auto", "approve": "prepare"} {
+		dir := t.TempDir()
+		a := newTestApp(dir)
+		a.JiraApproval = setting
+		t.Setenv("PANOPTICON_JIRA_CMD", jiraStub(dir, `{"status":"nothing","summary":"already Done"}`))
+		if got := a.RunJira(u, time.Now()); got.State != JiraDone {
+			t.Errorf("%q: %+v", setting, got)
+		}
+		readStubEnv(t, dir, phase)
+		other := map[string]string{"auto": "prepare", "prepare": "auto"}[phase]
+		if _, err := os.Stat(filepath.Join(dir, "env-"+other)); err == nil {
+			t.Errorf("%q must run only the %s session, but %s ran too", setting, phase, other)
 		}
 	}
 }
 
-// TestJiraSessionsArgv: both sessions run haiku headless, the prepare session cannot
-// confirm, the confirm session can do nothing but confirm, and the claude -p envelope
-// is a status fallback when no status file is written.
+// TestJiraSessionsArgv: every session runs haiku headless behind the guard hook, prepare
+// and auto with confirm denied outright, and the claude -p reply is the status when no stub file
+// is written.
 func TestJiraSessionsArgv(t *testing.T) {
 	t.Setenv("PANOPTICON_JIRA_CMD", "")
+	guard := installFakeGuard(t, `cat >/dev/null; echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"x"}}'`)
 	bin := t.TempDir()
 	argv := filepath.Join(bin, "argv")
 	sh := "#!/bin/bash\nprintf '%s\\0' \"$@\" > " + argv + "\n" +
-		`echo '{"type":"result","result":"{\"status\":\"done\",\"summary\":\"ok\"}","session_id":"s"}'` + "\n"
+		`echo '{"type":"result","result":"Done.\n{\"status\":\"done\",\"summary\":\"ok\"}","session_id":"s"}'` + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(sh), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	a := newTestApp(t.TempDir())
-	u := JiraUpdate{PR: 5, Key: "ABC-5", URL: "https://x/pull/5", Title: "[ABC-5] t", Base: "develop",
-		Writes: []PendingWrite{{ID: "pw-a", Summary: "move to Done"}}}
+	u := JiraUpdate{PR: 42, Key: "ABC-42", URL: "https://x/pull/42", Title: "[ABC-42] t", Base: "develop",
+		Writes: []PlannedWrite{transitionWrite()}}
 
 	flag := func(args []string, name string) string {
 		for i, s := range args {
@@ -319,44 +649,86 @@ func TestJiraSessionsArgv(t *testing.T) {
 		}
 		return strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
 	}
+	checkGuard := func(args []string) {
+		t.Helper()
+		var s struct {
+			Hooks struct {
+				Pre []struct {
+					Matcher string
+					Hooks   []struct{ Type, Command string }
+				} `json:"PreToolUse"`
+			}
+		}
+		if err := json.Unmarshal([]byte(flag(args, "--settings")), &s); err != nil || len(s.Hooks.Pre) != 1 ||
+			s.Hooks.Pre[0].Matcher != ".*" || len(s.Hooks.Pre[0].Hooks) != 1 ||
+			s.Hooks.Pre[0].Hooks[0].Command != shellQuote(guard)+" __jira-guard" {
+			t.Errorf("the guard hook must cover every tool: %q (%v)", flag(args, "--settings"), err)
+		}
+	}
 
-	if got := a.ConfirmJira(u); got.State != JiraDone {
-		t.Fatalf("envelope fallback: %+v", got)
+	if got := a.ApplyJira(u); got.State != JiraDone {
+		t.Fatalf("reply fallback: %+v", got)
 	}
 	args := read()
-	if flag(args, "--model") != "haiku" || flag(args, "--allowedTools") != barndoorConfirm ||
-		flag(args, "--disallowedTools") != barndoorExecute {
-		t.Errorf("confirm argv = %q", args)
+	checkGuard(args)
+	if flag(args, "--model") != "haiku" || !strings.Contains(flag(args, "--allowedTools"), barndoorConfirm) {
+		t.Errorf("apply argv = %q", args)
 	}
-	if p := flag(args, "-p"); !strings.Contains(p, "pw-a") || !strings.Contains(p, "ABC-5") {
-		t.Errorf("confirm prompt must name the approved id and ticket: %q", p)
+	if p := flag(args, "-p"); !strings.Contains(p, `"transitionId":"791"`) || !strings.Contains(p, "ABC-42") {
+		t.Errorf("apply prompt must spell out the approved write: %q", p)
 	}
 
 	a.PrepareJira(u, time.Now())
 	args = read()
+	checkGuard(args)
 	tools := flag(args, "--allowedTools")
-	if flag(args, "--model") != "haiku" || !strings.Contains(tools, barndoorExecute) || strings.Contains(tools, "confirm") ||
-		flag(args, "--disallowedTools") != barndoorConfirm {
-		t.Errorf("prepare must run haiku with execute, and with confirm denied outright: %q", args)
+	if flag(args, "--model") != "haiku" || strings.Contains(tools, "confirm") || flag(args, "--disallowedTools") != barndoorConfirm {
+		t.Errorf("prepare must run haiku with confirm denied outright: %q", args)
 	}
 	p := flag(args, "-p")
-	for _, want := range []string{"ABC-5", jiraServerID, jiraCloudID, "Do NOT confirm", "no predicted release"} {
+	for _, want := range []string{"ABC-42", jiraServerID, jiraCloudID, "READ-ONLY", "Do NOT run any write", "no predicted release"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prepare prompt missing %q", want)
 		}
+	}
+
+	a.AutoJira(u, time.Now())
+	args = read()
+	checkGuard(args)
+	tools = flag(args, "--allowedTools")
+	if flag(args, "--model") != "haiku" || strings.Contains(tools, "confirm") || flag(args, "--disallowedTools") != barndoorConfirm {
+		t.Errorf("auto must run haiku with confirm denied outright, so a held write waits for approval: %q", args)
+	}
+	p = flag(args, "-p")
+	for _, want := range []string{"ABC-42", jiraServerID, jiraCloudID, "call transitionJiraIssue", "do NOT confirm it", "no predicted release"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("auto prompt missing %q", want)
+		}
+	}
+	if strings.Contains(p, "READ-ONLY") {
+		t.Errorf("the auto session gets the auto prompt, not prepare's")
 	}
 }
 
 func TestJiraPreparePromptFixVersion(t *testing.T) {
 	u := JiraUpdate{Key: "ABC-5", Base: "develop"}
 	p := jiraPreparePrompt(u, "26.49.0")
-	for _, want := range []string{`"MOB"`, `"26.49.0"`, "fixVersions is EMPTY", "exactly one"} {
+	for _, want := range []string{`"MOB"`, `"26.49.0"`, "fixVersions is EMPTY", "exactly one", `"fixVersions":[{"id"`} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prepare prompt with a prediction missing %q", want)
 		}
 	}
-	if strings.Contains(jiraPreparePrompt(u, ""), "getJiraProjectVersions") {
-		t.Errorf("without a prediction the prompt must not ask to set a Fix Version")
+	if p := jiraPreparePrompt(u, ""); strings.Contains(p, "fixVersions is EMPTY") || !strings.Contains(p, "leave the Fix Version alone") {
+		t.Errorf("without a prediction the prompt must not ask for a Fix Version")
+	}
+	if p := jiraAutoPrompt(u, ""); strings.Contains(p, "fixVersions is EMPTY") || !strings.Contains(p, "leave the Fix Version alone") {
+		t.Errorf("without a prediction the auto prompt must not ask for a Fix Version")
+	}
+	p = jiraAutoPrompt(u, "26.49.0")
+	for _, want := range []string{"fixVersions is EMPTY", `call editJiraIssue with args`, `call transitionJiraIssue with args`, "do NOT confirm it", `"status":"held"`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("auto prompt missing %q", want)
+		}
 	}
 }
 

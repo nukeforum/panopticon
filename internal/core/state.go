@@ -75,13 +75,14 @@ type Config struct {
 	IntervalSeconds int    `json:"intervalSeconds"`
 	Repo            string `json:"repo"`
 	ClonePath       string `json:"clonePath,omitempty"`
-	AutoFix         string `json:"autofix,omitempty"`  // off | confirm | auto
-	BegSend         string `json:"begSend,omitempty"`  // direct | draft
-	MaxJobs         int    `json:"maxJobs,omitempty"`  // >=1
-	Color           *bool  `json:"color,omitempty"`    // explicit color choice
-	Notify          *bool  `json:"notify,omitempty"`   // explicit notifications choice
-	Padding         *int   `json:"padding,omitempty"`  // outer gutter (>=0; 0 disables)
-	FixModel        string `json:"fixModel,omitempty"` // claude --model for job/beg sessions ("" = claude's default)
+	AutoFix         string `json:"autofix,omitempty"`      // off | confirm | auto
+	BegSend         string `json:"begSend,omitempty"`      // direct | draft
+	MaxJobs         int    `json:"maxJobs,omitempty"`      // >=1
+	Color           *bool  `json:"color,omitempty"`        // explicit color choice
+	Notify          *bool  `json:"notify,omitempty"`       // explicit notifications choice
+	Padding         *int   `json:"padding,omitempty"`      // outer gutter (>=0; 0 disables)
+	FixModel        string `json:"fixModel,omitempty"`     // claude --model for job/beg sessions ("" = claude's default)
+	JiraApproval    string `json:"jiraApproval,omitempty"` // auto | approve
 }
 
 // ReadFullConfig loads config.json into a Config (interval defaulted to 600). A

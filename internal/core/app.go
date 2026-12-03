@@ -44,6 +44,11 @@ type App struct {
 	JiraPath    string // $PANOPTICON_DIR/jira.json (Jira updates for merged SELF PRs)
 	Padding     int    // outer TUI gutter (>=0; 0 disables). Default 2; PANOPTICON_PADDING / config.
 
+	// JiraApproval is how a merged SELF PR's Jira update lands: "auto" (default: applied
+	// at once, any write that does not go through falls back to approval) | "approve"
+	// (every update waits for an accept in the J panel) (PANOPTICON_JIRA_APPROVAL).
+	JiraApproval string
+
 	// SessionTimeout is the PANOPTICON_SESSION_TIMEOUT preference (default 15m). Retained
 	// as a runtime knob; interactive muxed sessions run until the child exits.
 	SessionTimeout time.Duration
@@ -143,6 +148,15 @@ func NewApp(isTTY, debugFlag bool) *App {
 		a.BegSend = n
 	}
 
+	// jira approval: env > config > "auto".
+	a.JiraApproval = "auto"
+	if n := normJiraApproval(cfg.JiraApproval); n != "" {
+		a.JiraApproval = n
+	}
+	if n := normJiraApproval(os.Getenv("PANOPTICON_JIRA_APPROVAL")); n != "" {
+		a.JiraApproval = n
+	}
+
 	// padding: env > config > 2.
 	a.Padding = 2
 	if cfg.Padding != nil && *cfg.Padding >= 0 {
@@ -190,6 +204,15 @@ func normAutofix(v string) string {
 func normBegSend(v string) string {
 	switch v {
 	case "direct", "draft":
+		return v
+	}
+	return ""
+}
+
+// normJiraApproval returns "auto"/"approve", or "" if v is unset/unrecognized.
+func normJiraApproval(v string) string {
+	switch v {
+	case "auto", "approve":
 		return v
 	}
 	return ""

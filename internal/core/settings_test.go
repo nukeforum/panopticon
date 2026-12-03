@@ -143,6 +143,32 @@ func TestNewAppFixModelPrecedence(t *testing.T) {
 	}
 }
 
+// TestNewAppJiraApprovalPrecedence: the Jira approval mode follows env > config.json >
+// "auto", an unrecognized value falls through, and the field round-trips config.json.
+func TestNewAppJiraApprovalPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PANOPTICON_DIR", dir)
+	t.Setenv("PANOPTICON_JIRA_APPROVAL", "")
+	if a := NewApp(false, false); a.JiraApproval != "auto" {
+		t.Errorf("default should be auto, got %q", a.JiraApproval)
+	}
+	_ = newTestApp(dir).WriteFullConfig(Config{IntervalSeconds: 600, JiraApproval: "approve"})
+	if got := newTestApp(dir).ReadFullConfig().JiraApproval; got != "approve" {
+		t.Errorf("jiraApproval did not round-trip config.json: %q", got)
+	}
+	if a := NewApp(false, false); a.JiraApproval != "approve" {
+		t.Errorf("config should win over the default, got %q", a.JiraApproval)
+	}
+	t.Setenv("PANOPTICON_JIRA_APPROVAL", "auto")
+	if a := NewApp(false, false); a.JiraApproval != "auto" {
+		t.Errorf("env should win over config, got %q", a.JiraApproval)
+	}
+	t.Setenv("PANOPTICON_JIRA_APPROVAL", "wat")
+	if a := NewApp(false, false); a.JiraApproval != "approve" {
+		t.Errorf("an unrecognized env value should fall through to config, got %q", a.JiraApproval)
+	}
+}
+
 // sanity: normalizers reject garbage so it falls through to the built-in default.
 func TestNormalizers(t *testing.T) {
 	if normAutofix("wat") != "" || normAutofix("auto") != "auto" {
@@ -150,5 +176,8 @@ func TestNormalizers(t *testing.T) {
 	}
 	if normBegSend("wat") != "" || normBegSend("draft") != "draft" {
 		t.Errorf("normBegSend mishandled values")
+	}
+	if normJiraApproval("wat") != "" || normJiraApproval("approve") != "approve" || normJiraApproval("auto") != "auto" {
+		t.Errorf("normJiraApproval mishandled values")
 	}
 }
