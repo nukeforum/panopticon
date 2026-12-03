@@ -43,6 +43,10 @@ type Job struct {
 	Branch    string   `json:"branch"`              // headRefName (hint for the prompt)
 	Base      string   `json:"base"`                // baseRefName (hint for the prompt)
 	SessionID string   `json:"sessionId"`
+	// Model is the claude --model the session was started with (App.FixModel at
+	// creation; "" = claude's default). A re-attach passes it again so a resumed session
+	// keeps its model even if the setting changed since.
+	Model     string   `json:"model,omitempty"`
 	StartedAt string   `json:"startedAt"`
 	UpdatedAt string   `json:"updatedAt"`
 	Summary   string   `json:"summary"`

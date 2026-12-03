@@ -253,3 +253,45 @@ func TestDroppedStore(t *testing.T) {
 		t.Errorf("Clear removed %d, left %d", n, len(s.List()))
 	}
 }
+
+// TestMuxCommandPassesJobModel: a job's Model reaches claude as --model on both a new
+// session and a resume (either route), and an empty Model adds no flag so claude picks
+// its own default.
+func TestMuxCommandPassesJobModel(t *testing.T) {
+	t.Setenv("PANOPTICON_MUX_CMD", "")
+	a := newTestApp(t.TempDir())
+	a.Repo = "acme/widgets"
+	t.Setenv("PATH", t.TempDir()) // no worktree CLI: plain claude
+	j := Job{Number: 5, Kind: "ci", SessionID: "sid", Model: "opus"}
+
+	c := a.MuxCommandNew(j, "SEED")
+	want := []string{"claude", "--model", "opus", "--session-id", "sid",
+		"--append-system-prompt", a.SystemPromptFor(j), "SEED"}
+	if strings.Join(c.Args, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("new args = %q, want %q", c.Args, want)
+	}
+	if r := a.MuxCommandResume(j); strings.Join(r.Args, " ") != "claude --model opus --resume sid" {
+		t.Errorf("resume args = %q", r.Args)
+	}
+	j.Workspace = t.TempDir()
+	if r := a.MuxCommandResume(j); strings.Join(r.Args, " ") != "claude --model opus --resume sid" {
+		t.Errorf("workspace resume args = %q", r.Args)
+	}
+
+	// Through the worktree CLI the flag lands after the "--" separator, for claude.
+	bin := installWorktreeShim(t)
+	a.ClonePath = t.TempDir()
+	j.Workspace = ""
+	if r := a.MuxCommandResume(j); strings.Join(r.Args, " ") != bin+" -r https://github.com/acme/widgets/pull/5 -- --model opus --resume sid" {
+		t.Errorf("worktree resume args = %q", r.Args)
+	}
+
+	j.Model = ""
+	for _, args := range [][]string{a.MuxCommandNew(j, "SEED").Args, a.MuxCommandResume(j).Args} {
+		for _, s := range args {
+			if s == "--model" {
+				t.Errorf("empty model must not pass --model: %q", args)
+			}
+		}
+	}
+}

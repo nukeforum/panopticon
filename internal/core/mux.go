@@ -80,7 +80,8 @@ func (a *App) MuxCommandNew(j Job, seed string) *exec.Cmd {
 		c = exec.Command("bash", "-c", stub)
 		c.Dir = a.workDir(j)
 	} else {
-		c = a.claudeCommand(j, "--session-id", j.SessionID, "--append-system-prompt", a.SystemPromptFor(j), seed)
+		args := append(modelArgs(j.Model), "--session-id", j.SessionID, "--append-system-prompt", a.SystemPromptFor(j), seed)
+		c = a.claudeCommand(j, args...)
 	}
 	c.Env = append(append(os.Environ(), a.worktreeEnv()...),
 		"PANOPTICON_STATUS_FILE="+a.StatusFilePath(j.Number),
@@ -129,12 +130,22 @@ func (a *App) MuxCommandResume(j Job) *exec.Cmd {
 func (a *App) resumeCommand(j Job) *exec.Cmd {
 	// No --append-system-prompt: the one the session started with is stored with it, and
 	// a resume keeps it (a new one passed here would be ignored).
+	args := append(modelArgs(j.Model), "--resume", j.SessionID)
 	if isDir(j.Workspace) {
-		c := exec.Command("claude", "--resume", j.SessionID)
+		c := exec.Command("claude", args...)
 		c.Dir = j.Workspace
 		return c
 	}
-	return a.claudeCommand(j, "--resume", j.SessionID)
+	return a.claudeCommand(j, args...)
+}
+
+// modelArgs is the `--model <m>` prefix for a job session's claude, or none for "" (so
+// claude picks its own default).
+func modelArgs(model string) []string {
+	if model == "" {
+		return nil
+	}
+	return []string{"--model", model}
 }
 
 // MuxShellCommand builds a scratch interactive shell for a mux side-panel pane: the

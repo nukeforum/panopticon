@@ -42,7 +42,7 @@ func (m *Model) createJobSession(intent core.JobIntent) []tea.Cmd {
 		Number: intent.Number, Kind: intent.Kind, State: core.JobRunning,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
 		FailSig:   intent.FailSig, BuildURLs: intent.BuildURLs,
-		SessionID: core.NewSessionID(),
+		SessionID: core.NewSessionID(), Model: m.app.FixModel,
 	}
 	for _, r := range m.cached.Table1 {
 		if r.Number == j.Number {
