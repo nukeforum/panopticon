@@ -370,8 +370,8 @@ func ciEligible(j Job, exists bool, sig string) bool {
 // remediation for it regardless of updates. The effective hold predicate is
 // explicitlyHeld(pr) || pr.Draft: `held` is the caller-passed explicit user-hold
 // set (watch passes the loaded holds; poll loads them from disk), and drafts are
-// derived here from rm.Table1 (a draft is always auto-held). Holding scopes to
-// remediation dispatch only — beg and notifications are unaffected.
+// derived here from rm.Table1 (a draft is always auto-held). Holding also keeps a PR
+// out of the merge queue (EligibleEnqueue); beg and notifications are unaffected.
 func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held map[int]bool, now time.Time) []JobIntent {
 	if a.AutoFix == "off" {
 		return nil

@@ -42,12 +42,17 @@ type App struct {
 	HoldsPath   string // $PANOPTICON_DIR/holds.json (auto-remediation holds)
 	DroppedPath string // $PANOPTICON_DIR/dropped.json (pinned merged/closed rows)
 	JiraPath    string // $PANOPTICON_DIR/jira.json (Jira updates for merged SELF PRs)
+	QueuePath   string // $PANOPTICON_DIR/queue.json (merge-queue enqueue attempts)
 	Padding     int    // outer TUI gutter (>=0; 0 disables). Default 2; PANOPTICON_PADDING / config.
 
 	// JiraApproval is how a merged SELF PR's Jira update lands: "auto" (default: applied
 	// at once, any write that does not go through falls back to approval) | "approve"
 	// (every update waits for an accept in the J panel) (PANOPTICON_JIRA_APPROVAL).
 	JiraApproval string
+
+	// AutoQueue adds SELF PRs that target MergeQueueBase and are approved with nothing
+	// blocking them to the merge queue (see mergequeue.go). Default on (PANOPTICON_AUTOQUEUE).
+	AutoQueue bool
 
 	// SessionTimeout is the PANOPTICON_SESSION_TIMEOUT preference (default 15m). Retained
 	// as a runtime knob; interactive muxed sessions run until the child exits.
@@ -82,6 +87,7 @@ func NewApp(isTTY, debugFlag bool) *App {
 		HoldsPath:     filepath.Join(dir, "holds.json"),
 		DroppedPath:   filepath.Join(dir, "dropped.json"),
 		JiraPath:      filepath.Join(dir, "jira.json"),
+		QueuePath:     filepath.Join(dir, "queue.json"),
 		Out:           os.Stdout,
 		Err:           os.Stderr,
 	}
@@ -155,6 +161,15 @@ func NewApp(isTTY, debugFlag bool) *App {
 	}
 	if n := normJiraApproval(os.Getenv("PANOPTICON_JIRA_APPROVAL")); n != "" {
 		a.JiraApproval = n
+	}
+
+	// auto-queue: env (set & non-empty; "0" disables) > config > true.
+	a.AutoQueue = true
+	if cfg.AutoQueue != nil {
+		a.AutoQueue = *cfg.AutoQueue
+	}
+	if v := os.Getenv("PANOPTICON_AUTOQUEUE"); v != "" {
+		a.AutoQueue = v != "0"
 	}
 
 	// padding: env > config > 2.

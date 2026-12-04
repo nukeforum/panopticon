@@ -500,6 +500,9 @@ type ghSelfPR struct {
 	MergeStateStatus  string      `json:"mergeStateStatus"`
 	UpdatedAt         string      `json:"updatedAt"`
 	StatusCheckRollup []ghCheck   `json:"statusCheckRollup"`
+	ID                string      `json:"id"`
+	HeadRefOid        string      `json:"headRefOid"`
+	IsInMergeQueue    bool        `json:"isInMergeQueue"`
 	Reviews           []ghReview  `json:"reviews"`
 	Comments          []ghComment `json:"comments"`
 }
@@ -588,6 +591,7 @@ func selfFact(p ghSelfPR, comments, reviews int, me string, now time.Time, deny 
 		LastReview: strOrNil(lastReview), Fails: fails, Stale: stale,
 		MyLastActivityAt: strOrNil(myLast), LatestOthersActivityAt: strOrNil(otherLast),
 		FailDetails: failDetails,
+		NodeID:      p.ID, HeadOid: p.HeadRefOid, InMergeQueue: p.IsInMergeQueue,
 	}
 }
 
@@ -612,6 +616,9 @@ type ghSelfDetailResp struct {
 			ReviewDecision   string `json:"reviewDecision"`
 			MergeStateStatus string `json:"mergeStateStatus"`
 			UpdatedAt        string `json:"updatedAt"`
+			ID               string `json:"id"`
+			HeadRefOid       string `json:"headRefOid"`
+			IsInMergeQueue   bool   `json:"isInMergeQueue"`
 			Commits          struct {
 				Nodes []struct {
 					Commit struct {
@@ -655,6 +662,7 @@ func parseSelfDetails(raw []byte) (map[int]selfDetail, error) {
 			pr: ghSelfPR{
 				Number: pr.Number, Title: pr.Title, URL: pr.URL, HeadRefName: pr.HeadRefName, BaseRefName: pr.BaseRefName,
 				IsDraft: pr.IsDraft, ReviewDecision: pr.ReviewDecision, MergeStateStatus: pr.MergeStateStatus, UpdatedAt: pr.UpdatedAt,
+				ID: pr.ID, HeadRefOid: pr.HeadRefOid, IsInMergeQueue: pr.IsInMergeQueue,
 				Reviews: pr.Reviews.Nodes, Comments: pr.Comments.Nodes,
 			},
 			comments: pr.Comments.TotalCount,
@@ -847,7 +855,7 @@ func buildSelfGraphQL(owner, name string, numbers []int) string {
 	sb.WriteString("query{")
 	for _, n := range numbers {
 		sb.WriteString(fmt.Sprintf(
-			`sf%d: repository(owner:%q,name:%q){pullRequest(number:%d){number title url headRefName baseRefName isDraft reviewDecision mergeStateStatus updatedAt `+
+			`sf%d: repository(owner:%q,name:%q){pullRequest(number:%d){number title url headRefName baseRefName isDraft reviewDecision mergeStateStatus updatedAt id headRefOid isInMergeQueue `+
 				`reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}} `+
 				`commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}} `+
 				`reviews(last:100){totalCount nodes{author{login __typename} submittedAt}} `+

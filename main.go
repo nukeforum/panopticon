@@ -73,7 +73,7 @@ Modes:
           collapsible; SELF's rows stay). The row-focused panel shows its row-action keys on
           their own row at its bottom-right. Per-row actions by panel: SELF — space toggle
           review-beg · g start a job session for the PR now (G forces past a hold) · h
-          hold/unhold (a held PR takes NO auto-remediation; drafts are always held) · enter
+          hold/unhold (a held PR takes NO auto-remediation and is not auto-queued; drafts are always held) · enter
           (or n) open the PR URL; 💬/🔁 — enter (or n) open the PR URL. n is the universal
           opener on every panel. A held or draft SELF row is marked ✋; a job's live status
           shows inline on its SELF row (and in full on the Jobs tab).
@@ -114,7 +114,7 @@ returns to the Tracker tab (sessions keep running); quitting panopticon kills th
 
 Settings (s): a full-screen overlay of editable runtime preferences — interval,
 autofix, beg-send, max jobs, model (claude --model for job sessions), jira (auto |
-approve), color, notifications, padding, and clone (the local
+approve), auto-queue (on | off), color, notifications, padding, and clone (the local
 clone read for SELF worktree dirs; repo is shown read-only). ↑/↓ (k/j) move the
 selection; ←/→ (or enter) change the selected value (enums cycle, toggles flip,
 numerics step; clone opens a text editor — →/enter, type a path, Enter to save, empty
@@ -157,6 +157,14 @@ re-check, x dismiss. Every session runs behind a hook (panopticon __jira-guard) 
 refuses every tool call its phase does not allow. The header shows 'jira: N to approve (J)'.
 Updates persist in $PANOPTICON_DIR/jira.json. poll starts no Jira session; it records
 merges it sees, and the next watch prepares them.
+
+Merge queue: each watch tick adds your PRs that target develop to the merge queue once
+they are approved with nothing blocking them: GitHub reports the merge state CLEAN, no
+check is failing, and the PR is not a draft, not held (h) and not already queued. The
+enqueue is pinned to the head commit it was judged on, and that commit is not sent again
+(a PR GitHub drops from the queue waits for a new push; a failed attempt is retried after
+30m). The auto-queue setting (PANOPTICON_AUTOQUEUE=0) turns it off. Attempts persist in
+$PANOPTICON_DIR/queue.json. poll does not enqueue.
   poll    One-shot for cron/logging: gather -> render -> notify -> persist. Silent on
           steady state. Remediation jobs are interactive muxed sessions (watch only), so
           poll dispatches none. Records merged SELF PRs for the next watch's Jira
@@ -176,8 +184,8 @@ rebase > ci > feedback (one intent per PR per cycle). panopticon runs NO git: it
 hands the session the task + context and the session sets up its own isolated
 workspace (your worktree tooling), runs git, and pushes.
 A HELD PR (h in the SELF panel) and a DRAFT PR are skipped entirely — no rebase, ci,
-or feedback job is ever dispatched for them regardless of updates (holding is scoped
-to remediation dispatch; beg and notifications still work). Explicit holds persist in
+or feedback job is ever dispatched for them regardless of updates, and they are not
+added to the merge queue (beg and notifications still work). Explicit holds persist in
 $PANOPTICON_DIR/holds.json; drafts are auto-held without an entry.
 A job is an INTERACTIVE watched session (claude --session-id <uuid> "<seed>"), so there
 is NO unattended auto-push in the default mode: PANOPTICON_AUTOFIX = off (no auto-create)

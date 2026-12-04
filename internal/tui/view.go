@@ -436,7 +436,7 @@ func (m Model) helpPanel(budget int) []string {
 		{"wheel", "page-scroll the dashboard body (exactly like PgUp/PgDn — never moves a cursor)."},
 		{"PgUp/PgDn", "scroll the dashboard body a page at a time"},
 		{"Home / End", "jump to the top / bottom of the dashboard body"},
-		{"SELF row", "space toggles the review-beg flag on the focused PR (opens a channel prompt on flag-on) · g starts a job session for the PR right now regardless of eligibility (G forces past a hold) — it runs on the Jobs tab and lights the badge · h holds/unholds the PR — a held PR takes NO automated remediation (drafts are always held; ✋ marks a held or draft row) · enter (or n) opens the PR's URL in your browser."},
+		{"SELF row", "space toggles the review-beg flag on the focused PR (opens a channel prompt on flag-on) · g starts a job session for the PR right now regardless of eligibility (G forces past a hold) — it runs on the Jobs tab and lights the badge · h holds/unholds the PR — a held PR takes NO automated remediation and is not added to the merge queue (drafts are always held; ✋ marks a held or draft row) · enter (or n) opens the PR's URL in your browser."},
 		{"💬 / 🔁 row", "enter (or n) opens the focused PR's URL in your browser (read-only otherwise)."},
 		{"B", "beg now (manual override) — run the clock trigger immediately: compose the eligible flagged SELF PRs (open, not approved, not begged today; Mon–Fri only) into one review draft per channel. Begging is also clock-driven: every collect tick composes eligible drafts automatically. Compose-only — nothing is sent until you accept a draft."},
 		{"d", "open the beg-review panel — review the pending composed drafts (one per channel). ↑/↓ move between drafts, a/enter POST the selected draft to its channel, x discard it, PgUp/PgDn scroll the message, d/esc/q close. The pinned header shows 'beg drafts: N ready (d)' whenever drafts await review."},
@@ -447,7 +447,7 @@ func (m Model) helpPanel(budget int) []string {
 		{"r", "force an immediate refresh — re-gather now and reset the countdown to a full interval"},
 		{"s", "open the settings overlay — edit runtime preferences (interval, autofix, beg-send, max jobs, color, notifications, padding, and clone — the local clone read for SELF worktree dirs, edited via a text prompt); changes apply live and persist to config.json (repo is read-only)."},
 		{"e", "open the collector-error panel — the full gather diagnostics (reason + gh command + stderr) when the header shows ERROR"},
-		{"h", "context-sensitive: when the SELF panel is ROW-focused, hold/unhold the focused SELF PR (a held PR takes no auto-remediation); everywhere else, toggle this help overlay."},
+		{"h", "context-sensitive: when the SELF panel is ROW-focused, hold/unhold the focused SELF PR (a held PR takes no auto-remediation and is not auto-queued); everywhere else, toggle this help overlay."},
 		{"?", "toggle this help overlay — ALWAYS (even while the SELF panel is row-focused, so help stays reachable when h means hold)."},
 		{"q / ctrl+c", "quit panopticon"},
 	}
@@ -469,7 +469,7 @@ func (m Model) helpPanel(budget int) []string {
 			case "1/2/tab", "t":
 				continue
 			case "SELF row":
-				r.desc = "space toggles the review-beg flag on the focused PR (opens a channel prompt on flag-on) · g starts a job session for the PR in a new Rex tab (G forces past a hold); on a PR whose job is running, g focuses its tab, and resumes the session in a new tab if it ended · p types the push instruction into the job's tab and presses Enter · x closes the job's tab and clears the job · h holds/unholds the PR — a held PR takes NO automated remediation (drafts are always held; ✋ marks a held or draft row) · enter (or n) opens the PR's URL in your browser."
+				r.desc = "space toggles the review-beg flag on the focused PR (opens a channel prompt on flag-on) · g starts a job session for the PR in a new Rex tab (G forces past a hold); on a PR whose job is running, g focuses its tab, and resumes the session in a new tab if it ended · p types the push instruction into the job's tab and presses Enter · x closes the job's tab and clears the job · h holds/unholds the PR — a held PR takes NO automated remediation and is not added to the merge queue (drafts are always held; ✋ marks a held or draft row) · enter (or n) opens the PR's URL in your browser."
 			}
 			kept = append(kept, r)
 		}

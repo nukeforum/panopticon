@@ -27,7 +27,10 @@ type PRFact struct {
 	LatestOthersActivityAt *string    `json:"latestOthersActivityAt"`
 	LastCommitAt           *string    `json:"lastCommitAt"`
 	WaitingFeedback        bool       `json:"waitingFeedback"`
-	FailDetails            []CheckRef `json:"failDetails,omitempty"` // failing checks + Buildkite build links
+	FailDetails            []CheckRef `json:"failDetails,omitempty"`  // failing checks + Buildkite build links
+	NodeID                 string     `json:"id,omitempty"`           // GraphQL node id (SELF PRs) — the enqueue mutation's target
+	HeadOid                string     `json:"headOid,omitempty"`      // headRefOid (SELF PRs) — pins the commit an enqueue was decided on
+	InMergeQueue           bool       `json:"inMergeQueue,omitempty"` // isInMergeQueue (SELF PRs)
 }
 
 // CheckRef is a failing status check and the build URL to triage it.
@@ -166,4 +169,7 @@ type RenderModel struct {
 	// OthersActivityAt maps a SELF PR number to its latest human (non-bot, non-me)
 	// review/comment timestamp — what lets feedback re-dispatch after an auto-cleared job.
 	OthersActivityAt map[int]string
+	// QueueReady lists SELF PRs ready for the merge queue (see queueReady) — the
+	// auto-enqueue signal, desc order.
+	QueueReady []QueueCandidate
 }

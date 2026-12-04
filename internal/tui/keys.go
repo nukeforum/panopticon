@@ -225,8 +225,8 @@ func (m Model) handleSelfRowKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // toggleHoldFocused flips the hold on the SELF PR at rowCursor and persists it. A
-// held PR is excluded from all auto-remediation (see core.EligibleJobs); the hold is
-// scoped to remediation dispatch only — beg and notifications are unaffected. Reached
+// held PR is excluded from all auto-remediation (see core.EligibleJobs) and from the
+// merge queue (core.EligibleEnqueue); beg and notifications are unaffected. Reached
 // via `h` when the SELF panel is row-focused (see handleKey). `m.holds` is a pointer,
 // so the value-receiver copy shares the same store (mirrors the beg pattern).
 func (m Model) toggleHoldFocused() (tea.Model, tea.Cmd) {

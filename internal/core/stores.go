@@ -37,6 +37,7 @@ func (a *App) CheckStores() error {
 		{a.HoldsPath, &HoldStore{}},
 		{a.DroppedPath, &DroppedStore{}},
 		{a.JiraPath, &JiraStore{}},
+		{a.QueuePath, &QueueStore{}},
 	} {
 		b, err := os.ReadFile(s.path)
 		if errors.Is(err, os.ErrNotExist) {
