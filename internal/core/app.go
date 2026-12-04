@@ -55,6 +55,10 @@ type App struct {
 	// blocking them to the merge queue (see mergequeue.go). Default on (PANOPTICON_AUTOQUEUE).
 	AutoQueue bool
 
+	// AutoReview dispatches re-review jobs on OTHERS PRs with commits since my last
+	// review/comment (kind "review"; see EligibleJobs). Default on (PANOPTICON_AUTOREVIEW).
+	AutoReview bool
+
 	// SessionTimeout is the PANOPTICON_SESSION_TIMEOUT preference (default 15m). Retained
 	// as a runtime knob; interactive muxed sessions run until the child exits.
 	SessionTimeout time.Duration
@@ -182,6 +186,15 @@ func NewApp(isTTY, debugFlag bool) *App {
 	}
 	if v := os.Getenv("PANOPTICON_AUTOQUEUE"); v != "" {
 		a.AutoQueue = v != "0"
+	}
+
+	// auto-review: env (set & non-empty; "0" disables) > config > true.
+	a.AutoReview = true
+	if cfg.AutoReview != nil {
+		a.AutoReview = *cfg.AutoReview
+	}
+	if v := os.Getenv("PANOPTICON_AUTOREVIEW"); v != "" {
+		a.AutoReview = v != "0"
 	}
 
 	// padding: env > config > 2.

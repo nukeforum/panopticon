@@ -113,7 +113,8 @@ session receives like any other key); the leader ctrl+b returns to LIST focus. c
 returns to the Tracker tab (sessions keep running); quitting panopticon kills them all.
 
 Settings (s): a full-screen overlay of editable runtime preferences — interval,
-autofix, beg-send, max jobs, model (claude --model for job sessions), jira (auto |
+autofix, beg-send, max jobs, model (claude --model for job sessions), auto-review
+(on | off), review model, jira (auto |
 approve), auto-queue (on | off), color, notifications, padding, and clone (the local
 clone read for SELF worktree dirs; repo is shown read-only). ↑/↓ (k/j) move the
 selection; ←/→ (or enter) change the selected value (enums cycle, toggles flip,
@@ -186,7 +187,8 @@ workspace (your worktree tooling), runs git, and pushes.
 Re-review (OTHERS PRs; kind: review): a non-draft PR you reviewed or commented on that
 got a commit since your last activity (the 🔁 list) dispatches a session seeded with
 "review <PR URL>", after every SELF kind, in its own model (PANOPTICON_REVIEW_MODEL /
-the settings "review model" row; default opus). It never commits or pushes; posting its review
+the settings "review model" row; default opus). The auto-review setting
+(PANOPTICON_AUTOREVIEW=0) turns it off. It never commits or pushes; posting its review
 follows AUTOFIX like a push (p tells it to post). A review job that clears waits for a
 newer commit before the PR is reviewed again.
 A HELD PR (h in the SELF panel) and a DRAFT PR are skipped entirely — no rebase, ci,
@@ -219,7 +221,7 @@ PANOPTICON_BOT_LOGINS) and GraphQL __typename==Bot.
 Env: PANOPTICON_DIR, PANOPTICON_REPO, PANOPTICON_GH, PANOPTICON_BOT_LOGINS,
      PANOPTICON_AUTOFIX, PANOPTICON_CLONE, PANOPTICON_WORKTREE_DIR,
      PANOPTICON_SESSION_TIMEOUT (session run cap, default 15m),
-     PANOPTICON_MAX_JOBS, PANOPTICON_FIX_MODEL, PANOPTICON_REVIEW_MODEL,
+     PANOPTICON_MAX_JOBS, PANOPTICON_FIX_MODEL, PANOPTICON_REVIEW_MODEL, PANOPTICON_AUTOREVIEW,
      PANOPTICON_BEG_SEND (direct [default] | draft), PANOPTICON_TODAY (YYYY-MM-DD
      "today" override for beg guards), PANOPTICON_MUX_CMD / PANOPTICON_BEG_CMD (test seams),
      PANOPTICON_COLLECT_CMD (facts-JSON override / test seam),

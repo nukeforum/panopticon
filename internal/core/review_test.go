@@ -78,6 +78,14 @@ func TestEligibleJobsReviewDispatch(t *testing.T) {
 	}
 	a.AutoFix = "confirm"
 
+	// auto-review off stops reviews only: a SELF job in the same cycle still dispatches.
+	a.AutoReview = false
+	mixed := RenderModel{FeedbackSelf: []int{3}, ReviewOthers: rm.ReviewOthers}
+	if got := a.EligibleJobs(mixed, empty(), nil, now); len(got) != 1 || got[0].Number != 3 || got[0].Kind != "feedback" {
+		t.Errorf("auto-review off must skip the review but keep the SELF job, got %+v", got)
+	}
+	a.AutoReview = true
+
 	if got := a.EligibleJobs(rm, empty(), map[int]bool{88: true}, now); len(got) != 0 {
 		t.Errorf("a held PR must not get a review, got %+v", got)
 	}
@@ -223,6 +231,32 @@ func TestJobGlyphReview(t *testing.T) {
 		if g := JobGlyph(Job{Kind: "review", State: st}); g != want {
 			t.Errorf("review %s glyph = %q, want %q", st, g, want)
 		}
+	}
+}
+
+// TestNewAppAutoReviewPrecedence: auto-review is on by default; config.json turns it
+// off; PANOPTICON_AUTOREVIEW wins over config ("0" off, anything else on).
+func TestNewAppAutoReviewPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PANOPTICON_DIR", dir)
+	t.Setenv("PANOPTICON_AUTOREVIEW", "")
+	if a := NewApp(false, false); !a.AutoReview {
+		t.Errorf("auto-review should default to on")
+	}
+	off := false
+	_ = newTestApp(dir).WriteFullConfig(Config{IntervalSeconds: 600, AutoReview: &off})
+	if a := NewApp(false, false); a.AutoReview {
+		t.Errorf("config autoReview=false should turn it off")
+	}
+	t.Setenv("PANOPTICON_AUTOREVIEW", "1")
+	if a := NewApp(false, false); !a.AutoReview {
+		t.Errorf("env should win over config (on)")
+	}
+	on := true
+	_ = newTestApp(dir).WriteFullConfig(Config{IntervalSeconds: 600, AutoReview: &on})
+	t.Setenv("PANOPTICON_AUTOREVIEW", "0")
+	if a := NewApp(false, false); a.AutoReview {
+		t.Errorf("PANOPTICON_AUTOREVIEW=0 should turn it off over config")
 	}
 }
 

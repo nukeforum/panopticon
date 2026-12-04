@@ -181,3 +181,38 @@ func TestSettingsReviewModelCyclesAndPersists(t *testing.T) {
 		t.Errorf("settings panel should show the review model row")
 	}
 }
+
+// TestSettingsAutoReviewTogglesAndStopsDispatch: the auto-review row starts on, toggles
+// and persists; while off, a due re-review is not dispatched.
+func TestSettingsAutoReviewTogglesAndStopsDispatch(t *testing.T) {
+	t.Setenv("PANOPTICON_AUTOREVIEW", "")
+	m := settingsModel(t, false)
+	mm, _ := m.Update(key('s'))
+	m = settingsDown(mm.(Model), setAutoReview)
+	if !m.app.AutoReview || !strings.Contains(m.render(), "Off stops new re-reviews") {
+		t.Fatalf("precondition: auto-review should start on with its description shown")
+	}
+	for _, want := range []bool{false, true} {
+		mm, _ = m.Update(special(tea.KeyRight))
+		m = mm.(Model)
+		if m.app.AutoReview != want {
+			t.Fatalf("right: want %v, got %v", want, m.app.AutoReview)
+		}
+		if got := m.app.ReadFullConfig().AutoReview; got == nil || *got != want {
+			t.Errorf("auto-review %v not persisted, config has %v", want, got)
+		}
+	}
+
+	a, _ := seedMuxApp(t, "sleep 30")
+	a.AutoFix, a.MaxJobs, a.AutoReview = "confirm", 2, false
+	d := NewModel(a, 0, 600)
+	d.width, d.height = 100, 40
+	d.cached = reviewCached()
+	(&d).dispatchJobs()
+	for _, s := range d.muxSessions {
+		defer s.close()
+	}
+	if _, ok := d.jobs.Get(88); ok {
+		t.Errorf("auto-review off must not dispatch a re-review")
+	}
+}

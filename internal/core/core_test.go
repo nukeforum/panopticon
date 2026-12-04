@@ -397,6 +397,7 @@ func newTestApp(dir string) *App {
 		WorktreeDir:   filepath.Join(dir, "worktrees"),
 		MaxJobs:       2,
 		AutoFix:       "confirm",
+		AutoReview:    true, // production default
 		Out:           &bytes.Buffer{},
 		Err:           &bytes.Buffer{},
 	}

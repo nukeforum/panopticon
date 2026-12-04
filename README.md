@@ -549,6 +549,9 @@ dispatches a `kind:"review"` session whose first message is exactly
 PR, the 30-minute terminal debounce, and the worktree launch (`worktree -r <PR
 URL>` checks out the PR's head). It starts in its own model, the settings-screen
 `review model` (`PANOPTICON_REVIEW_MODEL`, default `opus`), not the `model` your own PRs' jobs use.
+The settings-screen `auto-review` row (`config.json` `autoReview`,
+`PANOPTICON_AUTOREVIEW=0`) turns re-reviews off; it is on by default. Turning it
+off stops new re-reviews from starting and leaves any running one alone.
 
 The contract tells the session the PR is someone else's, so it must **never
 commit to or push the branch**. Posting the review follows `AUTOFIX`: in
@@ -891,6 +894,7 @@ one-to-two sentence explanation of the currently-selected setting.
 | `beg-send` | enum | `direct` → `draft` |
 | `max jobs` | numeric | step ±1, clamp `≥1` |
 | `model` | enum | `default` → `fable` → `opus` → `sonnet` → `haiku` — the `claude --model` new job sessions on your own PRs (and beg compose/send) start in; `default` passes no `--model`. A job keeps the model it started with, including on re-attach. A full model id from `PANOPTICON_FIX_MODEL` / `config.json` is honored but is not a step in the cycle |
+| `auto-review` | toggle | on (default) / off — start [re-review](#re-review-of-others-prs-kindreview) sessions on others' PRs that got a commit since your last review/comment. Off stops new ones; a running one is left alone |
 | `review model` | enum | `fable` → `opus` (default) → `sonnet` → `haiku`, for [re-review](#re-review-of-others-prs-kindreview) sessions on others' PRs only; set apart from `model` (`PANOPTICON_REVIEW_MODEL` / `config.json` `reviewModel`). There is no `default` step: unset means `opus` |
 | `jira` | enum | `auto` ↔ `approve` — how a merged SELF PR's Jira update lands: `auto` (default) applies it right away and falls back to approval for any write that does not go through; `approve` waits for your accept in the `J` panel every time. See [Jira updates for merged PRs](#jira-updates-for-merged-prs) |
 | `auto-queue` | toggle | on (default) / off — add approved, unblocked SELF PRs that target `develop` to the merge queue. See [Merge queue for approved PRs](#merge-queue-for-approved-prs) |
@@ -1117,6 +1121,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `fixModel` | string | `claude --model` for SELF job and beg sessions (unset = claude's default) |
 | `reviewModel` | string | `claude --model` for re-review sessions on OTHERS PRs (unset = `opus`; never falls back to `fixModel`) |
 | `jiraApproval` | string | `auto` \| `approve` (unset = `auto`) |
+| `autoReview` | bool\* | dispatch re-review jobs on OTHERS PRs (unset = on) |
 | `autoQueue` | bool\* | add approved, unblocked `develop` PRs to the merge queue (unset = on) |
 | `color` | bool\* | explicit color choice (unset = TTY-gated) |
 | `notify` | bool\* | explicit notifications choice (unset = on) |
@@ -1150,6 +1155,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `PANOPTICON_TODAY` | `YYYY-MM-DD` override for the beg guards' notion of "today" (weekday + once/day). Deterministic-test seam. |
 | `PANOPTICON_BEG_CMD` | Stub for the beg compose/send session (test seam): runs `bash -c <stub>` instead of `claude`. |
 | `PANOPTICON_JIRA_APPROVAL` | How a merged SELF PR's Jira update lands: `auto` (default: applied at once, falling back to approval for any write that does not go through) \| `approve` (always wait for an accept in the `J` panel). Overrides the settings-screen `jira` row / `config.json` `jiraApproval`. |
+| `PANOPTICON_AUTOREVIEW` | `0` = do not start re-review jobs on OTHERS PRs; any other non-empty value turns them on. Overrides the settings-screen `auto-review` row / `config.json` `autoReview`. Default on. |
 | `PANOPTICON_AUTOQUEUE` | `0` = do not add approved PRs to the merge queue; any other non-empty value turns it on. Overrides the settings-screen `auto-queue` row / `config.json` `autoQueue`. Default on. |
 | `PANOPTICON_JIRA_CMD` | Stub for the Jira prepare/auto/apply sessions (test seam): runs `bash -c <stub>` instead of `claude`, with `PANOPTICON_JIRA_PHASE` / `_KEY` / `_PR` / `_PREDICTED`, the guard's `PANOPTICON_JIRA_GUARD_PHASE` / `_KEY` / `_PLAN`, and `PANOPTICON_STATUS_FILE` for its reply. |
 | `PANOPTICON_NOTIFY` | `0` = dry-run notifications. Default `1` (fire). |
@@ -1163,7 +1169,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 
 The runtime preferences editable in the [settings screen](#settings-screen-s)
 — `PANOPTICON_AUTOFIX`, `PANOPTICON_BEG_SEND`, `PANOPTICON_MAX_JOBS`,
-`PANOPTICON_FIX_MODEL`, `PANOPTICON_REVIEW_MODEL`, `PANOPTICON_JIRA_APPROVAL`, `PANOPTICON_AUTOQUEUE`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`, `PANOPTICON_PADDING`, plus the
+`PANOPTICON_FIX_MODEL`, `PANOPTICON_REVIEW_MODEL`, `PANOPTICON_AUTOREVIEW`, `PANOPTICON_JIRA_APPROVAL`, `PANOPTICON_AUTOQUEUE`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`, `PANOPTICON_PADDING`, plus the
 interval — are config-backed with startup precedence **env > `config.json` >
 built-in default**, as described under [Settings screen](#settings-screen-s).
 

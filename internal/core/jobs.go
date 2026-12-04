@@ -368,9 +368,9 @@ func ciEligible(j Job, exists bool, sig string) bool {
 // EligibleJobs decides which jobs to (re)dispatch this cycle across all kinds.
 // Priority per PR is rebase (DIRTY) > ci (failing checks) > feedback (changes
 // requested / waiting feedback); review (an OTHERS PR with commits since my last
-// review/comment, drafts excluded in Derive) is considered after every SELF kind; at
-// most one intent per PR; one active job per PR; global MaxJobs cap; AutoFix off
-// disables everything. A terminal feedback (or review) job is held off re-dispatch by
+// review/comment, drafts excluded in Derive; none while AutoReview is off) is
+// considered after every SELF kind; at most one intent per PR; one active job per
+// PR; global MaxJobs cap; AutoFix off disables everything. A terminal feedback (or review) job is held off re-dispatch by
 // the shared per-PR backoff (eligibleForDispatch) so a PR that still shows the signal
 // is not re-queued every tick.
 //
@@ -462,6 +462,9 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held map[int]bool, now t
 	}
 
 	// Re-reviews of OTHERS PRs come last, so a PR of my own gets a free slot first.
+	if !a.AutoReview {
+		return out
+	}
 	for _, rc := range rm.ReviewOthers {
 		if active >= a.MaxJobs {
 			return out
