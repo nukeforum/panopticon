@@ -731,7 +731,21 @@ func listPanel(a *core.App, in frameInput, s, innerW int) ([]string, []int) {
 		rows = in.rm.Commits
 	}
 	titleStyle, borderStyle := sectionStyles(s)
-	listTitlew := innerW - 9 // 2-col cursor + # (6) + space
+	// A 🔁 row with a review job carries the job's inline glyph after its title (as a
+	// SELF row does); the widest one is reserved out of the title column so rows align.
+	glyphs := make([]string, len(rows))
+	glyphW := 0
+	if s == secCommits {
+		for i, r := range rows {
+			if j, ok := in.jobsByNum[r.Number]; ok {
+				glyphs[i] = "  " + core.JobGlyph(j)
+				if w := core.DisplayWidth(glyphs[i]); w > glyphW {
+					glyphW = w
+				}
+			}
+		}
+	}
+	listTitlew := innerW - 9 - glyphW // 2-col cursor + # (6) + space
 	if listTitlew < 14 {
 		listTitlew = 14
 	}
@@ -750,6 +764,13 @@ func listPanel(a *core.App, in frameInput, s, innerW int) ([]string, []int) {
 		numcell := a.Link(r.URL, fmt.Sprintf("%-6s", strconv.Itoa(r.Number)))
 		title := fmt.Sprintf("%-*s", listTitlew, core.Trunc(core.Asciiize(r.Title), listTitlew))
 		line := cursor + numcell + " " + title
+		if glyphs[i] != "" {
+			if r.New {
+				line += glyphs[i] // the whole line goes green below
+			} else {
+				line += "  " + colorJobGlyph(color, in.jobsByNum[r.Number])
+			}
+		}
 		if r.New {
 			line = a.Green(line)
 		}

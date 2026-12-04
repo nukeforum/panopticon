@@ -45,11 +45,12 @@ func isDir(p string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// fixStatus is the session status contract, shared by rebase, CI, feedback and
+// fixStatus is the session status contract, shared by rebase, CI, feedback, review and
 // approve/push.
 //   - rebase:   resolved | nothing_to_do | needs_input | failed | pushed
 //   - ci:       fixed | retried | nothing_to_do | needs_input | failed | pushed  (+ related)
 //   - feedback: prepared | nothing_to_do | needs_input | failed | pushed
+//   - review:   prepared | nothing_to_do | needs_input | failed | posted (→ pushed)
 //
 // Pushed is a redundant, low-ambiguity escape hatch for the "status" enum: a
 // session resumed mid-conversation (e.g. the operator typing "looks good, push
@@ -218,6 +219,8 @@ func (a *App) SeedFor(j Job) string {
 	switch j.Kind {
 	case "feedback":
 		return fmt.Sprintf("/address-pr-feedback %d", j.Number)
+	case "review":
+		return "review " + a.PRURL(j.Number)
 	case "ci":
 		return fmt.Sprintf("CI is failing on PR #%d (failing builds: %s). Work out whether this branch caused it. "+
 			"If it did, fix it. If it's infra or flaky, retry it with the Buildkite MCP tools.",
@@ -242,6 +245,23 @@ func (a *App) SystemPromptFor(j Job) string {
 	default:
 		b.WriteString("Work in an isolated worktree, set up the way this environment does it, never in the user's primary checkout. ")
 	}
+	if j.Kind == "review" {
+		// Someone else's PR: the only thing the session may publish is a review.
+		b.WriteString("This PR belongs to someone else and the user reviewed or commented on it before; it has new commits since. " +
+			"Never commit to or push its branch. ")
+		if a.AutoFix == "auto" {
+			b.WriteString("You may post your review to the PR once it is ready. ")
+		} else {
+			b.WriteString("Do not post your review or any comment to GitHub until the user tells you to. ")
+		}
+		fmt.Fprintf(&b, "Keep panopticon informed: whenever your state changes, overwrite the file named by $PANOPTICON_STATUS_FILE "+
+			`with one JSON object: {"status": "prepared" | "posted" | "nothing_to_do" | "needs_input" | "failed", `+
+			`"summary": "<one paragraph>", "question": "<only for needs_input>", "workspace": "<directory you worked in>", `+
+			`"pushed": <true once you have posted the review>}. `+
+			`Use "prepared" when your review is ready for the user to read, "posted" once it is on the PR, `+
+			`"nothing_to_do" when the new commits need no review, and "needs_input" when you are waiting on the user.`)
+		return b.String()
+	}
 	if a.AutoFix == "auto" {
 		b.WriteString("You may push the head branch (git push --force-with-lease) once the change is ready. ")
 	} else {
@@ -260,6 +280,35 @@ func (a *App) SystemPromptFor(j Job) string {
 		`and "needs_input" when you are waiting on the user.`,
 		statuses, related)
 	return b.String()
+}
+
+// DefaultReviewModel is the model re-review sessions start in when neither
+// PANOPTICON_REVIEW_MODEL nor config.json names one.
+const DefaultReviewModel = "opus"
+
+// ModelFor is the claude --model a new job session of the given kind starts in: the
+// review model for a re-review of an OTHERS PR, the fix model for every SELF kind.
+func (a *App) ModelFor(kind string) string {
+	if kind == "review" {
+		return a.ReviewModel
+	}
+	return a.FixModel
+}
+
+// PushInstruction is what the `p` key types into a job's session to publish its prepared
+// work: for a review job, posting the review (the branch is someone else's: never a push);
+// otherwise pushing the head branch. In auto mode the contract already authorized it.
+func (a *App) PushInstruction(j Job) string {
+	if j.Kind == "review" {
+		if a.AutoFix == "auto" {
+			return "post it"
+		}
+		return `The review looks good — post it to the PR now, then report {"status":"posted","pushed":true}.`
+	}
+	if a.AutoFix == "auto" {
+		return "push it"
+	}
+	return `The change looks good — push the head branch now with git push --force-with-lease, then report {"status":"pushed","pushed":true}.`
 }
 
 func joinOr(xs []string, def string) string {

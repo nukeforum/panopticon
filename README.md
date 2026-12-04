@@ -238,10 +238,11 @@ EligibleJobs() → dispatch                              — watch only
   minus self-authored. Every list call uses `--limit 1000` (GitHub search's
   hard cap; gh pages); a list that comes back full may be truncated, so the
   gather fails rather than let PRs past the cap read as merged/closed. Then a **single batched** `gh api graphql` query — one
-  aliased `pr<N>: repository(owner,name){pullRequest(number:N){reviews
-  comments commits(last:1)}}` block per PR — yields, per PR,
-  `myLastActivityAt` (author==me over reviews+comments) and `lastCommitAt`
-  (the last commit's `committedDate`). Bot filtering does not apply to
+  aliased `pr<N>: repository(owner,name){pullRequest(number:N){headRefName
+  baseRefName isDraft reviews comments commits(last:1)}}` block per PR — yields, per PR,
+  `myLastActivityAt` (author==me over reviews+comments), `lastCommitAt`
+  (the last commit's `committedDate`), and the head/base branch and draft
+  flag a [re-review job](#re-review-of-others-prs-kindreview) uses. Bot filtering does not apply to
   OTHERS.
 - **Disposition** (merged/closed): `gh pr view <n> --repo <repo> --json
   state,mergedAt,title,url,baseRefName`, run only for stored PR numbers absent from the
@@ -301,7 +302,8 @@ list); `rd`/`ms`/CI/`stale` stay bot-agnostic.
   `…SinceMyComment` booleans and effective `ms` — schema-identical to the
   bash version, so it interoperates with existing `~/.panopticon` files.
 - `DirtySelf` / `CIFailures` / `FeedbackSelf` are the three remediation
-  dispatch signals — see [Auto-remediation](#auto-remediation-jobs).
+  dispatch signals, and `ReviewOthers` (the non-draft 🔁 PRs) is the
+  re-review signal — see [Auto-remediation](#auto-remediation-jobs).
 
 ## Core concepts
 
@@ -309,7 +311,7 @@ list); `rd`/`ms`/CI/`stale` stay bot-agnostic.
   about review decision, merge state, CI, staleness, and draft status is
   computed for these. OTHERS = PRs you've reviewed or commented on but don't
   own; only "did a new commit land since my last activity" is tracked for
-  these.
+  these, and it is what dispatches a [re-review](#re-review-of-others-prs-kindreview).
 - **Table 1 / 💬 Responses / 🔁 Commits.** Table 1 is the SELF panel — every
   row shows `#`, title, and a `[📝 ]<review> <merge> <flags>` status
   cluster. 💬 Responses lists SELF PRs where someone else has acted since
@@ -336,19 +338,22 @@ list); `rd`/`ms`/CI/`stale` stay bot-agnostic.
 ## Auto-remediation (Jobs)
 
 panopticon can dispatch an **interactive muxed session** (on the [Jobs
-tab](#jobs-tab-terminal-multiplexer)) to remediate a **SELF** PR; there is
-**no unattended auto-push** in the default mode — you steer and push it with
-`p`. Three kinds, at most one dispatched per PR per cycle, in priority order
-**rebase > ci > feedback**:
+tab](#jobs-tab-terminal-multiplexer)) to remediate a **SELF** PR, or to
+re-review an **OTHERS** PR; there is **no unattended auto-push** in the default
+mode — you steer and push it with `p`. Three remediation kinds, at most one
+dispatched per PR per cycle, in priority order **rebase > ci > feedback**, then
+`review` for OTHERS PRs once every SELF kind has had its turn:
 
 | Kind | Trigger | What the session does |
 |---|---|---|
 | `rebase` | effective (known, non-UNKNOWN) merge state is `DIRTY` | rebases the head branch onto base, resolves conflicts |
 | `ci` | a failing check (see `checkFailing` above) | triages via the Buildkite MCP — fixes if related to this branch, retries the pipeline if infra/flaky |
 | `feedback` | review decision `CHANGES_REQUESTED`, or `waitingFeedback` | runs the `/address-pr-feedback <PR#>` skill, as it is designed to run |
+| `review` | an OTHERS PR (not a draft) got a commit after your last review/comment — the 🔁 list | starts with `review <PR URL>`; never commits or pushes, and posts its review per `AUTOFIX` |
 
-Only SELF PRs are ever remediated; OTHERS are never touched. A session is
-created only on such an event (never per tick).
+Only SELF PRs are ever remediated; an OTHERS PR gets only a `review` job,
+which never changes its branch. A session is created only on such an event
+(never per tick).
 
 **Held / draft PRs are skipped.** A PR that is **held** (press **`h`** on the
 focused SELF row) or a **draft** takes **no** automated remediation — it is
@@ -406,7 +411,7 @@ lookup to resolve each SELF row's worktree directory for display (see below).
 | `auto` | the contract lets the session push (`--force-with-lease`) when the change is ready; it reports `pushed` |
 
 `AUTOFIX` gates **code pushes** (rebase resolves, CI code-fixes, feedback
-changes) identically; `off` disables all three kinds. A CI **retry** of an
+changes) and **posting a re-review** identically; `off` disables all four kinds. A CI **retry** of an
 unrelated/flaky failure is not a push and fires regardless of mode (it ends
 terminally at `retried`).
 
@@ -420,7 +425,8 @@ no time component).
 
 An **interactive session** is created — `claude [--model <m>] --session-id <uuid>
 --append-system-prompt "<contract>" "<seed>"` (model from the settings-screen
-`model` row / `PANOPTICON_FIX_MODEL`, recorded on the job so a re-attach resumes
+`model` row / `PANOPTICON_FIX_MODEL`, or for a re-review the separate `review model`
+row / `PANOPTICON_REVIEW_MODEL`, recorded on the job so a re-attach resumes
 in the same model; default = claude's normal default — a strong model, not haiku). Because a
 person watches and steers every session, the two parts are kept apart:
 
@@ -467,7 +473,9 @@ typing into in TERMINAL focus is kept until you leave it). A small memo
 (`cleared` in `jobs.json`) is left so the PR can get a fresh session for
 *new* activity rather than the lingering signal: a cleared **feedback** job
 re-dispatches only once a human reviews/comments after that job started
-(`CHANGES_REQUESTED` and unresolved threads outlive a push); a **noop ci**
+(`CHANGES_REQUESTED` and unresolved threads outlive a push); a cleared
+**review** job re-dispatches only once a commit lands after that job started
+(a review you chose not to post leaves the 🔁 signal standing); a **noop ci**
 job blocks the same failing-check signature; a **noop rebase** uses the
 30-minute debounce from the clear. A pushed rebase/ci memo never blocks. The
 status file is also removed whenever a new session starts, so it can't
@@ -531,15 +539,42 @@ only things panopticon adds are in the session contract (where to work, and in
 It reports `{"status":"prepared|needs_input|failed",...}` and follows the
 same job-state mapping as rebase.
 
+### Re-review of OTHERS PRs (`kind:"review"`)
+
+When a PR you reviewed or commented on (but don't own) gets a commit after
+your last review/comment — the condition that lists it under 🔁 — panopticon
+dispatches a `kind:"review"` session whose first message is exactly
+**`review <PR URL>`**. Drafts are skipped. It shares the job machinery: the
+`MaxJobs` cap (SELF kinds are considered first each tick), one active job per
+PR, the 30-minute terminal debounce, and the worktree launch (`worktree -r <PR
+URL>` checks out the PR's head). It starts in its own model, the settings-screen
+`review model` (`PANOPTICON_REVIEW_MODEL`, default `opus`), not the `model` your own PRs' jobs use.
+
+The contract tells the session the PR is someone else's, so it must **never
+commit to or push the branch**. Posting the review follows `AUTOFIX`: in
+`confirm` it reports `prepared` and waits, and `p` tells it to post the review
+(not to push); in `auto` it may post on its own. It reports
+`{"status":"prepared|posted|nothing_to_do|needs_input|failed",...}`; `posted`
+maps to the ✅ `pushed` state.
+
+Posting a review moves your last activity past the last commit, so the PR
+leaves 🔁 and gets no new job until its next commit. A review job that clears
+without posting (`nothing_to_do`) leaves a memo that holds the PR off until a
+commit lands after that job started.
+
+The 🔁 panel shows each PR's job glyph after its title. Under Rex (no Jobs
+tab) `p` and `x` work on a focused 🔁 row as they do on a SELF row.
+
 ### Inline job status glyphs
 
-Table 1 shows an inline job tag for a PR with a job:
+Table 1 (and, for a review job, the 🔁 list) shows an inline job tag for a PR with a job:
 
 | Kind | queued/running | ready_review | other terminal |
 |---|---|---|---|
 | rebase | 🔧 rebasing | 📄 ready to review | |
 | ci | 🔬 triaging | 🔧 fix ready to review | 🔁 retried (unrelated) |
 | feedback | 💬 addressing feedback | 💬 feedback addressed — ready to review | |
+| review | 🔎 re-reviewing | 🔎 review ready to post | ✅ review posted |
 | (shared) | | | ⏸ needs input · ⬆ pushing · ✅ pushed · ✅ nothing to do · ⚠ failed · ✖ cancelled |
 
 *(Beg no longer appears in the Jobs panel — its drafts live in the `d`
@@ -796,7 +831,8 @@ Per-row actions, by row-focused panel:
   it runs on the Jobs tab and lights the badge (you stay on the Tracker) ·
   **`h`** holds/unholds the focused PR · `enter` (or `n`) opens the PR's URL.
 - **💬 / 🔁:** `enter` (or `n`) opens the focused PR's URL (read-only
-  otherwise).
+  otherwise, except `p`/`x` on a 🔁 row's review job under
+  [Rex](#hosting-job-sessions-in-rex)).
 
 Opening a URL uses `PANOPTICON_OPEN_CMD` when set (runs `bash -c "<cmd>
 <url>"`), else the OS opener (`open` on macOS, `xdg-open` elsewhere).
@@ -854,7 +890,8 @@ one-to-two sentence explanation of the currently-selected setting.
 | `autofix` | enum | `off` → `confirm` → `auto` |
 | `beg-send` | enum | `direct` → `draft` |
 | `max jobs` | numeric | step ±1, clamp `≥1` |
-| `model` | enum | `default` → `fable` → `opus` → `sonnet` → `haiku` — the `claude --model` new job sessions (and beg compose/send) start in; `default` passes no `--model`. A job keeps the model it started with, including on re-attach. A full model id from `PANOPTICON_FIX_MODEL` / `config.json` is honored but is not a step in the cycle |
+| `model` | enum | `default` → `fable` → `opus` → `sonnet` → `haiku` — the `claude --model` new job sessions on your own PRs (and beg compose/send) start in; `default` passes no `--model`. A job keeps the model it started with, including on re-attach. A full model id from `PANOPTICON_FIX_MODEL` / `config.json` is honored but is not a step in the cycle |
+| `review model` | enum | `fable` → `opus` (default) → `sonnet` → `haiku`, for [re-review](#re-review-of-others-prs-kindreview) sessions on others' PRs only; set apart from `model` (`PANOPTICON_REVIEW_MODEL` / `config.json` `reviewModel`). There is no `default` step: unset means `opus` |
 | `jira` | enum | `auto` ↔ `approve` — how a merged SELF PR's Jira update lands: `auto` (default) applies it right away and falls back to approval for any write that does not go through; `approve` waits for your accept in the `J` panel every time. See [Jira updates for merged PRs](#jira-updates-for-merged-prs) |
 | `auto-queue` | toggle | on (default) / off — add approved, unblocked SELF PRs that target `develop` to the merge queue. See [Merge queue for approved PRs](#merge-queue-for-approved-prs) |
 | `color` | toggle | on / off (affects rendering at once) |
@@ -965,12 +1002,14 @@ Any other value is an error.
   session is running. Every later call (focus, push, close, liveness) is
   scoped to that session, so a block ID, which Rex resolves only within its
   session, still works when a later `watch` runs in a different session.
-- **Keys (SELF row).** The tab bar and `1`/`2`/`tab`/`t` are gone, and the
-  row's inline job glyph shows the job's state.
+- **Keys (SELF row; 🔁 row for a review job).** The tab bar and `1`/`2`/`tab`/`t` are gone, and the
+  row's inline job glyph shows the job's state. A 🔁 row takes `p` and `x`
+  only (review jobs start on their own).
   - `g` (`G` past a hold) starts a job. On a PR whose job is active, `g`
     instead focuses its tab, or resumes an ended session (`claude --resume`)
     in a new one.
-  - `p` types the push instruction into the job's tab and presses Enter.
+  - `p` types the push instruction (for a review job, the post instruction)
+    into the job's tab and presses Enter.
   - `x` closes the tab and clears the job.
 
   `panopticon cancel` and checked-off auto-clear also close the tab. With no
@@ -1075,7 +1114,8 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `autofix` | string | `off` \| `confirm` \| `auto` |
 | `begSend` | string | `direct` \| `draft` |
 | `maxJobs` | int | concurrent-job cap (default 2) |
-| `fixModel` | string | `claude --model` for job/beg sessions (unset = claude's default) |
+| `fixModel` | string | `claude --model` for SELF job and beg sessions (unset = claude's default) |
+| `reviewModel` | string | `claude --model` for re-review sessions on OTHERS PRs (unset = `opus`; never falls back to `fixModel`) |
 | `jiraApproval` | string | `auto` \| `approve` (unset = `auto`) |
 | `autoQueue` | bool\* | add approved, unblocked `develop` PRs to the merge queue (unset = on) |
 | `color` | bool\* | explicit color choice (unset = TTY-gated) |
@@ -1100,7 +1140,8 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `PANOPTICON_WORKTREE_DIR` | Legacy/advisory worktree-dir hint (default `~/.panopticon/worktrees`); the remediation session owns its own workspace regardless. |
 | `PANOPTICON_MAX_JOBS` | Global cap on concurrent remediation jobs (default 2). |
 | `PANOPTICON_SESSION_TIMEOUT` | Parsed and stored (default `15m`, accepts Go durations like `900s`) but **not currently enforced** — a session runs until its process exits or is killed with `x`. |
-| `PANOPTICON_FIX_MODEL` | Model for job and beg sessions, passed as `claude --model` (alias or full id). Overrides the settings-screen `model` / `config.json` `fixModel`; default = claude's normal default (do not force haiku). |
+| `PANOPTICON_FIX_MODEL` | Model for SELF job and beg sessions, passed as `claude --model` (alias or full id). Overrides the settings-screen `model` / `config.json` `fixModel`; default = claude's normal default (do not force haiku). |
+| `PANOPTICON_REVIEW_MODEL` | Model for re-review sessions on OTHERS PRs, passed as `claude --model` (alias or full id). Overrides the settings-screen `review model` / `config.json` `reviewModel`; default = `opus`. Independent of `PANOPTICON_FIX_MODEL`. |
 | `PANOPTICON_MUX_BACKEND` | Where job sessions run: `auto` (default: Rex blocks when `watch` runs in a Rex pane, else the in-process Jobs-tab mux), `pty` or `rex`. See [Hosting job sessions in Rex](#hosting-job-sessions-in-rex). Any other value is an error. |
 | `PANOPTICON_REX_SESSION` | Rex session for job blocks when they run in Rex (default: panopticon's own session when it runs in a Rex pane, else, under `rex`, a `panopticon-jobs` session, created on first use). |
 | `PANOPTICON_REX_BIN` | `rex` binary (default: `rex` on `PATH`; also a test seam). |
@@ -1122,7 +1163,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 
 The runtime preferences editable in the [settings screen](#settings-screen-s)
 — `PANOPTICON_AUTOFIX`, `PANOPTICON_BEG_SEND`, `PANOPTICON_MAX_JOBS`,
-`PANOPTICON_FIX_MODEL`, `PANOPTICON_JIRA_APPROVAL`, `PANOPTICON_AUTOQUEUE`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`, `PANOPTICON_PADDING`, plus the
+`PANOPTICON_FIX_MODEL`, `PANOPTICON_REVIEW_MODEL`, `PANOPTICON_JIRA_APPROVAL`, `PANOPTICON_AUTOQUEUE`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`, `PANOPTICON_PADDING`, plus the
 interval — are config-backed with startup precedence **env > `config.json` >
 built-in default**, as described under [Settings screen](#settings-screen-s).
 

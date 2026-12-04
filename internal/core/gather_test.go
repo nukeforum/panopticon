@@ -106,6 +106,7 @@ func TestParseSelfPRs(t *testing.T) {
 
 func TestParseGraphQL(t *testing.T) {
 	raw := []byte(`{"data":{"pr100":{"pullRequest":{
+	  "headRefName":"their-feat","baseRefName":"develop","isDraft":true,
 	  "reviews":{"nodes":[
 	    {"author":{"login":"me","__typename":"User"},"submittedAt":"2026-05-01T00:00:00Z"},
 	    {"author":{"login":"other","__typename":"User"},"submittedAt":"2026-06-01T00:00:00Z"}
@@ -127,11 +128,14 @@ func TestParseGraphQL(t *testing.T) {
 	if a.lastCommit == nil || *a.lastCommit != "2026-08-01T00:00:00Z" {
 		t.Errorf("lastCommit wrong: %v", a.lastCommit)
 	}
+	if a.head != "their-feat" || a.base != "develop" || !a.draft {
+		t.Errorf("head/base/draft wrong: %+v", a)
+	}
 }
 
 func TestBuildGraphQL(t *testing.T) {
 	q := buildGraphQL("acme", "widgets", []int{7, 8})
-	for _, want := range []string{"pr7: repository(owner:\"acme\",name:\"widgets\")", "pullRequest(number:7)", "pr8:", "commits(last:1)"} {
+	for _, want := range []string{"pr7: repository(owner:\"acme\",name:\"widgets\")", "pullRequest(number:7)", "pr8:", "commits(last:1)", "headRefName baseRefName isDraft"} {
 		if !contains(q, want) {
 			t.Errorf("graphql query missing %q: %s", want, q)
 		}
@@ -242,7 +246,7 @@ func TestBuildSelfGraphQL(t *testing.T) {
 func TestGatherViaFakeGh(t *testing.T) {
 	bin := t.TempDir()
 	reviewedJSON := `[{"number":100,"title":"other pr","url":"https://gh/100","author":{"login":"other","is_bot":false,"type":"User"}}]`
-	graphqlJSON := `{"data":{"pr100":{"pullRequest":{"reviews":{"nodes":[{"author":{"login":"me","__typename":"User"},"submittedAt":"2026-05-01T00:00:00Z"}]},"comments":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-01T00:00:00Z"}}]}}}}}`
+	graphqlJSON := `{"data":{"pr100":{"pullRequest":{"headRefName":"their-feat","baseRefName":"main","isDraft":true,"reviews":{"nodes":[{"author":{"login":"me","__typename":"User"},"submittedAt":"2026-05-01T00:00:00Z"}]},"comments":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-01T00:00:00Z"}}]}}}}}`
 	selfGraphqlJSON := `{"data":{"sf5":{"pullRequest":{"number":5,"title":"self pr","url":"https://gh/5","headRefName":"feat","baseRefName":"develop","isDraft":false,"reviewDecision":"APPROVED","mergeStateStatus":"CLEAN","updatedAt":"2026-08-12T23:00:00Z","reviewThreads":{"nodes":[{"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer","__typename":"User"}}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-10T00:00:00Z","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}]},"reviews":{"totalCount":1,"nodes":[{"author":{"login":"reviewer","__typename":"User"},"submittedAt":"2026-08-11T00:00:00Z"}]},"comments":{"totalCount":0,"nodes":[]}}}}}`
 
 	script := `#!/bin/bash
@@ -319,6 +323,9 @@ esac
 	}
 	if other == nil || other.LastCommitAt == nil || *other.LastCommitAt != "2026-08-01T00:00:00Z" {
 		t.Errorf("other lastCommitAt wrong: %+v", other)
+	}
+	if other == nil || other.Branch != "their-feat" || other.Base != "main" || !other.IsDraft {
+		t.Errorf("other head/base/draft wrong (a review job needs them): %+v", other)
 	}
 }
 

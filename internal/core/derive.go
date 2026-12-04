@@ -299,6 +299,15 @@ func Derive(facts Facts, stored PriorState, mc []DispRec) RenderModel {
 			})
 		}
 	}
+	// ReviewOthers: OTHERS PRs with a commit since my last review/comment (the 🔁
+	// condition), minus drafts — the re-review dispatch signal, desc order.
+	for _, a := range descByNum(agg) {
+		if !a.isSelf && a.comm && !a.p.IsDraft {
+			rm.ReviewOthers = append(rm.ReviewOthers, ReviewCandidate{
+				Number: a.num, Branch: a.p.Branch, Base: a.p.Base, LastCommitAt: *a.p.LastCommitAt,
+			})
+		}
+	}
 	for _, a := range agg {
 		if a.isSelf && a.p.LatestOthersActivityAt != nil {
 			if rm.OthersActivityAt == nil {

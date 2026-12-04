@@ -35,7 +35,8 @@ type App struct {
 	ClonePath   string // local clone of the pinned repo (from config / --clone / env)
 	WorktreeDir string // isolated worktrees live here (outside the clone)
 	MaxJobs     int    // global cap on concurrent remediation jobs
-	FixModel    string // model for the fix session ("" = claude's default)
+	FixModel    string // model for SELF job sessions and beg ("" = claude's default)
+	ReviewModel string // model for re-review sessions on OTHERS PRs (default DefaultReviewModel)
 	BegSend     string // beg send path: "direct" (default, posts on approval) | "draft" (hook-safe opt-in) (PANOPTICON_BEG_SEND)
 	JobsPath    string // $PANOPTICON_DIR/jobs.json
 	BegPath     string // $PANOPTICON_DIR/beg.json (review-beg flags)
@@ -146,6 +147,14 @@ func NewApp(isTTY, debugFlag bool) *App {
 	a.FixModel = cfg.FixModel
 	if v := os.Getenv("PANOPTICON_FIX_MODEL"); v != "" {
 		a.FixModel = v
+	}
+	// review model: env > config > DefaultReviewModel — its own setting, not FixModel's.
+	a.ReviewModel = DefaultReviewModel
+	if cfg.ReviewModel != "" {
+		a.ReviewModel = cfg.ReviewModel
+	}
+	if v := os.Getenv("PANOPTICON_REVIEW_MODEL"); v != "" {
+		a.ReviewModel = v
 	}
 
 	// beg-send: env > config > "direct".

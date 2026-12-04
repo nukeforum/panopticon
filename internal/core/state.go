@@ -81,7 +81,8 @@ type Config struct {
 	Color           *bool  `json:"color,omitempty"`        // explicit color choice
 	Notify          *bool  `json:"notify,omitempty"`       // explicit notifications choice
 	Padding         *int   `json:"padding,omitempty"`      // outer gutter (>=0; 0 disables)
-	FixModel        string `json:"fixModel,omitempty"`     // claude --model for job/beg sessions ("" = claude's default)
+	FixModel        string `json:"fixModel,omitempty"`     // claude --model for SELF job/beg sessions ("" = claude's default)
+	ReviewModel     string `json:"reviewModel,omitempty"`  // claude --model for re-review sessions (unset = DefaultReviewModel)
 	JiraApproval    string `json:"jiraApproval,omitempty"` // auto | approve
 	AutoQueue       *bool  `json:"autoQueue,omitempty"`    // explicit auto-queue choice
 }
