@@ -85,6 +85,7 @@ type Config struct {
 	ReviewModel     string `json:"reviewModel,omitempty"`  // claude --model for re-review sessions (unset = DefaultReviewModel)
 	JiraApproval    string `json:"jiraApproval,omitempty"` // auto | approve
 	AutoQueue       *bool  `json:"autoQueue,omitempty"`    // explicit auto-queue choice
+	AutoReview      *bool  `json:"autoReview,omitempty"`   // explicit auto-review choice
 }
 
 // ReadFullConfig loads config.json into a Config (interval defaulted to 600). A

@@ -17,6 +17,7 @@ const (
 	setBegSend
 	setMaxJobs
 	setModel
+	setAutoReview
 	setReviewModel
 	setJira
 	setAutoQueue
@@ -79,6 +80,8 @@ func (m *Model) applySetting(dir int) {
 		m.app.MaxJobs = v
 	case setModel:
 		m.app.FixModel = cycle(m.app.FixModel, fixModels, dir)
+	case setAutoReview:
+		m.app.AutoReview = !m.app.AutoReview
 	case setReviewModel:
 		m.app.ReviewModel = cycle(m.app.ReviewModel, reviewModels, dir)
 	case setJira:
@@ -159,6 +162,8 @@ func (m Model) persistSettings() {
 	c.JiraApproval = m.app.JiraApproval
 	aq := m.app.AutoQueue
 	c.AutoQueue = &aq
+	ar := m.app.AutoReview
+	c.AutoReview = &ar
 	col := m.app.Color
 	c.Color = &col
 	nt := m.app.NotifyEnabled
@@ -190,6 +195,8 @@ func (m Model) settingsPanel(budget int) []string {
 			"The maximum number of auto-remediation jobs allowed to run at the same time."},
 		{"model", orDefault(m.app.FixModel),
 			"The Claude model new job sessions on your own PRs (and beg compose/send) start in: default lets claude pick, or choose fable, opus, sonnet or haiku. A running or re-attached session keeps the model it started with."},
+		{"auto-review", onOff(m.app.AutoReview),
+			"Starts a re-review session on others' PRs you reviewed or commented on once they get a new commit (the 🔁 list), within the autofix mode and max jobs. Off stops new re-reviews from starting; a re-review already running is left alone."},
 		{"review model", orDefault(m.app.ReviewModel),
 			"The Claude model re-review sessions on others' PRs start in, set apart from your own PRs' jobs: fable, opus (the default), sonnet or haiku. A running or re-attached session keeps the model it started with."},
 		{"jira", m.app.JiraApproval,
