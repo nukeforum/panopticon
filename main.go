@@ -183,6 +183,12 @@ reviewers — you review and approve in panopticon first). Priority per PR is
 rebase > ci > feedback (one intent per PR per cycle). panopticon runs NO git: it
 hands the session the task + context and the session sets up its own isolated
 workspace (your worktree tooling), runs git, and pushes.
+Re-review (OTHERS PRs; kind: review): a non-draft PR you reviewed or commented on that
+got a commit since your last activity (the 🔁 list) dispatches a session seeded with
+"review <PR URL>", after every SELF kind, in its own model (PANOPTICON_REVIEW_MODEL /
+the settings "review model" row; default opus). It never commits or pushes; posting its review
+follows AUTOFIX like a push (p tells it to post). A review job that clears waits for a
+newer commit before the PR is reviewed again.
 A HELD PR (h in the SELF panel) and a DRAFT PR are skipped entirely — no rebase, ci,
 or feedback job is ever dispatched for them regardless of updates, and they are not
 added to the merge queue (beg and notifications still work). Explicit holds persist in
@@ -193,7 +199,7 @@ is NO unattended auto-push in the default mode: PANOPTICON_AUTOFIX = off (no aut
 pushing — report "prepared"/"ready" and wait; you steer or push it with p in the watched
 session on the Jobs tab) | auto (the seed authorizes the session to push
 --force-with-lease when done). CI retries are not gated. AUTOFIX=off disables all kinds
-(rebase, ci, feedback). --clone / PANOPTICON_CLONE is an OPTIONAL hint (not required).
+(rebase, ci, feedback, review). --clone / PANOPTICON_CLONE is an OPTIONAL hint (not required).
 Cancelling or clearing an active job session (x on the Jobs tab) kills its underlying
 process. The session reports a JSON status artifact to PANOPTICON_STATUS_FILE; a per-tick
 sweep folds {glyph, summary, state} onto the job, which is the sole status home (the mux
@@ -213,7 +219,7 @@ PANOPTICON_BOT_LOGINS) and GraphQL __typename==Bot.
 Env: PANOPTICON_DIR, PANOPTICON_REPO, PANOPTICON_GH, PANOPTICON_BOT_LOGINS,
      PANOPTICON_AUTOFIX, PANOPTICON_CLONE, PANOPTICON_WORKTREE_DIR,
      PANOPTICON_SESSION_TIMEOUT (session run cap, default 15m),
-     PANOPTICON_MAX_JOBS, PANOPTICON_FIX_MODEL,
+     PANOPTICON_MAX_JOBS, PANOPTICON_FIX_MODEL, PANOPTICON_REVIEW_MODEL,
      PANOPTICON_BEG_SEND (direct [default] | draft), PANOPTICON_TODAY (YYYY-MM-DD
      "today" override for beg guards), PANOPTICON_MUX_CMD / PANOPTICON_BEG_CMD (test seams),
      PANOPTICON_COLLECT_CMD (facts-JSON override / test seam),

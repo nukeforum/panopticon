@@ -666,11 +666,11 @@ func (m *Model) killSelected() {
 	}
 }
 
-// pushSelected is the `p` push affordance (Jobs LIST focus): it has the host type a push
-// instruction into the selected job's session — its PTY, or its Rex block (in confirm/off
-// mode an explicit force-with-lease instruction; in auto mode a terse "push it" — the seed
-// already authorized it). A scratch shell pane is not a job, so `p` only explains that
-// there; so does a row with no running session.
+// pushSelected is the `p` push affordance (Jobs LIST focus): it has the host type the
+// job's publish instruction (core.PushInstruction: push the head branch, or post a review
+// job's review) into the selected job's session — its PTY, or its Rex block. A scratch
+// shell pane is not a job, so `p` only explains that there; so does a row with no
+// running session.
 func (m *Model) pushSelected() {
 	rows := m.mergedRows()
 	if m.muxSel < 0 || m.muxSel >= len(rows) {
@@ -685,14 +685,14 @@ func (m Model) selectedRexJob() bool {
 	return m.muxSel >= 0 && m.muxSel < len(rows) && rows[m.muxSel].detached() && rows[m.muxSel].job.RexBlockID != ""
 }
 
-// pushRow types the push instruction into r's session (see pushSelected); the rex
-// Tracker's `p` on a SELF row calls it directly.
+// pushRow types the job's push (or post) instruction into r's session (see
+// pushSelected); the rex Tracker's `p` on a SELF or 🔁 row calls it directly.
 func (m *Model) pushRow(r muxRow) {
-	instr := "push it"
-	if m.app.AutoFix != "auto" {
-		instr = "The change looks good — push the head branch now with git push --force-with-lease, then report {\"status\":\"pushed\",\"pushed\":true}."
+	j := r.job
+	if !r.detached() {
+		j, _ = m.jobs.Get(r.live.num) // a live row carries only its session; a shell has no job
 	}
-	if err := m.host.push(m, r, instr); err != nil {
+	if err := m.host.push(m, r, m.app.PushInstruction(j)); err != nil {
 		m.setTransient("push: " + core.Asciiize(err.Error()))
 		return
 	}
@@ -1088,6 +1088,13 @@ func (m Model) muxPRLine(s *muxSession, innerW int) []string {
 		if r.Number == s.num {
 			title := core.Trunc(core.Asciiize(r.Title), innerW/2)
 			line := fmt.Sprintf("#%d  %s  %s", r.Number, title, prStatusLine(color, r, m.holds.HeldSet()[r.Number]))
+			return []string{clampLine(line, innerW), rule}
+		}
+	}
+	// A review job's PR is someone else's: it is tracked on the 🔁 list, with no status cluster.
+	for _, r := range m.cached.Commits {
+		if r.Number == s.num {
+			line := fmt.Sprintf("#%d  %s  🔁 new commits", r.Number, core.Trunc(core.Asciiize(r.Title), innerW/2))
 			return []string{clampLine(line, innerW), rule}
 		}
 	}

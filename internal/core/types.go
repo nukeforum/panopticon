@@ -13,8 +13,8 @@ type PRFact struct {
 	AuthoredByMe           bool       `json:"authoredByMe"`
 	Title                  string     `json:"title"`
 	URL                    string     `json:"url"`
-	Branch                 string     `json:"branch,omitempty"` // headRefName (SELF PRs) — for worktree lookup + job prompts
-	Base                   string     `json:"base,omitempty"`   // baseRefName (SELF PRs) — for job prompts
+	Branch                 string     `json:"branch,omitempty"` // headRefName — for worktree lookup (SELF) + job prompts
+	Base                   string     `json:"base,omitempty"`   // baseRefName — for job prompts
 	IsDraft                bool       `json:"isDraft"`
 	RD                     string     `json:"rd"`
 	MS                     string     `json:"ms"`
@@ -172,4 +172,32 @@ type RenderModel struct {
 	// QueueReady lists SELF PRs ready for the merge queue (see queueReady) — the
 	// auto-enqueue signal, desc order.
 	QueueReady []QueueCandidate
+	// ReviewOthers lists non-draft OTHERS PRs with a commit after my last review/comment
+	// (the 🔁 condition) — the re-review dispatch signal, desc order.
+	ReviewOthers []ReviewCandidate
+}
+
+// ReviewCandidate is one OTHERS PR due a re-review. LastCommitAt is what lets a review
+// re-dispatch after an auto-cleared review job (only for a commit newer than that job).
+type ReviewCandidate struct {
+	Number       int
+	Branch       string
+	Base         string
+	LastCommitAt string
+}
+
+// PRBranches returns the head and base branch of a PR from the last gather — a SELF row
+// or a re-review candidate — for a job's prompt; "" when the PR is neither.
+func (rm RenderModel) PRBranches(n int) (head, base string) {
+	for _, r := range rm.Table1 {
+		if r.Number == n {
+			return r.Branch, r.Base
+		}
+	}
+	for _, r := range rm.ReviewOthers {
+		if r.Number == n {
+			return r.Branch, r.Base
+		}
+	}
+	return "", ""
 }

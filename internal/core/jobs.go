@@ -28,22 +28,24 @@ const (
 const jobDebounce = 30 * time.Minute
 
 // Job is one remediation job. Kind is "rebase" (merge conflict), "ci" (pipeline
-// failure), or "feedback" (open review feedback — CHANGES_REQUESTED / waiting
-// feedback). panopticon delegates git/workspace setup to the session: Workspace is
-// where the SESSION reported it worked, Diff is the agent-reported change.
+// failure), "feedback" (open review feedback — CHANGES_REQUESTED / waiting
+// feedback) — all on a SELF PR — or "review" (a re-review of an OTHERS PR that got
+// commits since my last review/comment). panopticon delegates git/workspace setup to
+// the session: Workspace is where the SESSION reported it worked, Diff is the
+// agent-reported change.
 // SessionID is captured from the headless `claude -p` envelope so the chat overlay
 // / `reply` / approve-push can `claude -r` (resume) it. FailSig is the failing-
 // check signature a CI job triaged (debounce). BuildURLs are the Buildkite build
 // links handed to a CI session.
 type Job struct {
 	Number    int      `json:"number"`
-	Kind      string   `json:"kind"` // "rebase" | "ci" | "feedback"
+	Kind      string   `json:"kind"` // "rebase" | "ci" | "feedback" | "review"
 	State     JobState `json:"state"`
 	Workspace string   `json:"workspace,omitempty"` // where the SESSION set up its isolated work (agent-reported)
 	Branch    string   `json:"branch"`              // headRefName (hint for the prompt)
 	Base      string   `json:"base"`                // baseRefName (hint for the prompt)
 	SessionID string   `json:"sessionId"`
-	// Model is the claude --model the session was started with (App.FixModel at
+	// Model is the claude --model the session was started with (App.ModelFor its kind at
 	// creation; "" = claude's default). A re-attach passes it again so a resumed session
 	// keeps its model even if the setting changed since.
 	Model     string   `json:"model,omitempty"`
@@ -196,17 +198,21 @@ func (s *JobStore) ClearCheckedOff(keep func(int) bool) []Job {
 //     linger after a push, so the bare signal would re-dispatch every tick;
 //   - ci after a noop ci job on the SAME failing-check signature: blocked (a push
 //     re-runs CI, so a pushed fix may re-triage);
-//   - rebase after a noop rebase: the usual per-PR debounce from the clear.
+//   - rebase after a noop rebase: the usual per-PR debounce from the clear;
+//   - review after a review job: only once a commit landed (commitAt) after that job
+//     started — a review the user chose not to post leaves the 🔁 signal standing.
 //
 // A pushed rebase / ci memo never blocks — the push changed the head, so a still-dirty
 // or still-failing PR is a genuinely new problem.
-func clearedBlocks(c ClearedJob, kind, sig, othersAt string, now time.Time) bool {
+func clearedBlocks(c ClearedJob, kind, sig, othersAt, commitAt string, now time.Time) bool {
 	if c.Kind != kind {
 		return false
 	}
 	switch kind {
 	case "feedback":
 		return othersAt == "" || othersAt <= c.StartedAt
+	case "review":
+		return commitAt == "" || commitAt <= c.StartedAt
 	case "ci":
 		return c.State == JobNoop && c.FailSig == sig
 	case "rebase":
@@ -334,7 +340,7 @@ func (a *App) EligibleDispatch(dirtySelf []int, s *JobStore, now time.Time) []in
 // JobIntent is a decision to (re)dispatch a job for a PR.
 type JobIntent struct {
 	Number    int
-	Kind      string // "rebase" | "ci" | "feedback"
+	Kind      string // "rebase" | "ci" | "feedback" | "review"
 	FailSig   string
 	BuildURLs []string
 }
@@ -361,10 +367,12 @@ func ciEligible(j Job, exists bool, sig string) bool {
 
 // EligibleJobs decides which jobs to (re)dispatch this cycle across all kinds.
 // Priority per PR is rebase (DIRTY) > ci (failing checks) > feedback (changes
-// requested / waiting feedback); at most one intent per PR; one active job per PR;
-// global MaxJobs cap; AutoFix off disables everything. A terminal feedback job is
-// held off re-dispatch by the shared per-PR backoff (eligibleForDispatch) so a PR
-// that still shows feedback is not re-queued every tick.
+// requested / waiting feedback); review (an OTHERS PR with commits since my last
+// review/comment, drafts excluded in Derive) is considered after every SELF kind; at
+// most one intent per PR; one active job per PR; global MaxJobs cap; AutoFix off
+// disables everything. A terminal feedback (or review) job is held off re-dispatch by
+// the shared per-PR backoff (eligibleForDispatch) so a PR that still shows the signal
+// is not re-queued every tick.
 //
 // A PR that is HELD is excluded from every kind — panopticon takes NO automated
 // remediation for it regardless of updates. The effective hold predicate is
@@ -385,9 +393,9 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held map[int]bool, now t
 		}
 	}
 	skip := func(n int) bool { return held[n] || draftSelf[n] }
-	blocked := func(n int, kind, sig string) bool {
+	blocked := func(n int, kind, sig, commitAt string) bool {
 		c, ok := s.Cleared[itoa(n)]
-		return ok && clearedBlocks(c, kind, sig, rm.OthersActivityAt[n], now)
+		return ok && clearedBlocks(c, kind, sig, rm.OthersActivityAt[n], commitAt, now)
 	}
 
 	active := s.ActiveCount()
@@ -405,7 +413,7 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held map[int]bool, now t
 		if exists && j.IsActive() {
 			continue // one active job per PR
 		}
-		if !eligibleForDispatch(j, exists, now) || (!exists && blocked(n, "rebase", "")) {
+		if !eligibleForDispatch(j, exists, now) || (!exists && blocked(n, "rebase", "", "")) {
 			continue
 		}
 		out = append(out, JobIntent{Number: n, Kind: "rebase"})
@@ -426,7 +434,7 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held map[int]bool, now t
 			continue
 		}
 		sig := SignatureOf(cf.Checks)
-		if !ciEligible(j, exists, sig) || (!exists && blocked(n, "ci", sig)) {
+		if !ciEligible(j, exists, sig) || (!exists && blocked(n, "ci", sig, "")) {
 			continue
 		}
 		out = append(out, JobIntent{Number: n, Kind: "ci", FailSig: sig, BuildURLs: cf.URLs})
@@ -445,10 +453,31 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held map[int]bool, now t
 		if exists && j.IsActive() {
 			continue // one active job per PR
 		}
-		if !eligibleForDispatch(j, exists, now) || (!exists && blocked(n, "feedback", "")) {
+		if !eligibleForDispatch(j, exists, now) || (!exists && blocked(n, "feedback", "", "")) {
 			continue
 		}
 		out = append(out, JobIntent{Number: n, Kind: "feedback"})
+		emitted[n] = true
+		active++
+	}
+
+	// Re-reviews of OTHERS PRs come last, so a PR of my own gets a free slot first.
+	for _, rc := range rm.ReviewOthers {
+		if active >= a.MaxJobs {
+			return out
+		}
+		n := rc.Number
+		if emitted[n] || held[n] {
+			continue
+		}
+		j, exists := s.Get(n)
+		if exists && j.IsActive() {
+			continue
+		}
+		if !eligibleForDispatch(j, exists, now) || (!exists && blocked(n, "review", "", rc.LastCommitAt)) {
+			continue
+		}
+		out = append(out, JobIntent{Number: n, Kind: "review"})
 		emitted[n] = true
 		active++
 	}

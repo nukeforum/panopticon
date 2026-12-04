@@ -25,8 +25,12 @@ func JobGlyph(j Job) string {
 	ci := j.Kind == "ci"
 	beg := j.Kind == "beg"
 	fb := j.Kind == "feedback"
+	rv := j.Kind == "review"
 	switch j.State {
 	case JobQueued, JobRunning:
+		if rv {
+			return "🔎 re-reviewing"
+		}
 		if beg {
 			return "✍ composing"
 		}
@@ -40,6 +44,9 @@ func JobGlyph(j Job) string {
 	case JobNeedsInput:
 		return "⏸ needs input"
 	case JobReadyReview:
+		if rv {
+			return "🔎 review ready to post"
+		}
 		if beg {
 			return "✉️ composed — approve to send"
 		}
@@ -60,6 +67,9 @@ func JobGlyph(j Job) string {
 	case JobPushed:
 		if beg {
 			return "✅ sent"
+		}
+		if rv {
+			return "✅ review posted"
 		}
 		return "✅ pushed"
 	case JobNoop:

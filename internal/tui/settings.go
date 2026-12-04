@@ -17,6 +17,7 @@ const (
 	setBegSend
 	setMaxJobs
 	setModel
+	setReviewModel
 	setJira
 	setAutoQueue
 	setColor
@@ -78,6 +79,8 @@ func (m *Model) applySetting(dir int) {
 		m.app.MaxJobs = v
 	case setModel:
 		m.app.FixModel = cycle(m.app.FixModel, fixModels, dir)
+	case setReviewModel:
+		m.app.ReviewModel = cycle(m.app.ReviewModel, reviewModels, dir)
 	case setJira:
 		m.app.JiraApproval = cycle(m.app.JiraApproval, jiraApprovalModes, dir)
 	case setAutoQueue:
@@ -108,10 +111,14 @@ var (
 	begSendModes = []string{"direct", "draft"}
 	// jiraApprovalModes are core.App.JiraApproval's values.
 	jiraApprovalModes = []string{"auto", "approve"}
-	// fixModels are the claude --model aliases the settings row cycles through; "" leaves
+	// fixModels are the claude --model aliases the model rows cycle through; "" leaves
 	// the choice to claude (shown as "default"). A full model id set via
-	// PANOPTICON_FIX_MODEL or config.json is honored but is not one of these steps.
+	// PANOPTICON_FIX_MODEL / PANOPTICON_REVIEW_MODEL or config.json is honored but is not
+	// one of these steps.
 	fixModels = []string{"", "fable", "opus", "sonnet", "haiku"}
+	// reviewModels are the review model row's steps. There is no "default" step: an unset
+	// review model means core.DefaultReviewModel, so claude's own choice can't be stored.
+	reviewModels = fixModels[1:]
 )
 
 // cycle returns the next value after cur in opts, moving dir steps with wraparound.
@@ -148,6 +155,7 @@ func (m Model) persistSettings() {
 	c.BegSend = m.app.BegSend
 	c.MaxJobs = m.app.MaxJobs
 	c.FixModel = m.app.FixModel
+	c.ReviewModel = m.app.ReviewModel
 	c.JiraApproval = m.app.JiraApproval
 	aq := m.app.AutoQueue
 	c.AutoQueue = &aq
@@ -181,7 +189,9 @@ func (m Model) settingsPanel(budget int) []string {
 		{"max jobs", strconv.Itoa(m.app.MaxJobs),
 			"The maximum number of auto-remediation jobs allowed to run at the same time."},
 		{"model", orDefault(m.app.FixModel),
-			"The Claude model new job sessions (and beg compose/send) start in: default lets claude pick, or choose fable, opus, sonnet or haiku. A running or re-attached session keeps the model it started with."},
+			"The Claude model new job sessions on your own PRs (and beg compose/send) start in: default lets claude pick, or choose fable, opus, sonnet or haiku. A running or re-attached session keeps the model it started with."},
+		{"review model", orDefault(m.app.ReviewModel),
+			"The Claude model re-review sessions on others' PRs start in, set apart from your own PRs' jobs: fable, opus (the default), sonnet or haiku. A running or re-attached session keeps the model it started with."},
 		{"jira", m.app.JiraApproval,
 			"How a merged SELF PR's Jira ticket is updated (moved to Done, Fix Version filled in if empty): auto applies it right away, falling back to your approval (J) for any write that does not go through; approve waits for your accept in the J panel every time."},
 		{"auto-queue", onOff(m.app.AutoQueue),

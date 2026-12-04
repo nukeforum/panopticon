@@ -45,7 +45,7 @@ func TestApplyReportedStatusNoop(t *testing.T) {
 
 func TestPromptTeachesNothingToDo(t *testing.T) {
 	a := newTestApp(t.TempDir())
-	for _, k := range []string{"rebase", "ci", "feedback"} {
+	for _, k := range []string{"rebase", "ci", "feedback", "review"} {
 		if p := a.SystemPromptFor(Job{Number: 1, Kind: k}); !strings.Contains(p, `"nothing_to_do"`) {
 			t.Errorf("%s system prompt should teach the nothing_to_do status", k)
 		}

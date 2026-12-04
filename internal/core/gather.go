@@ -451,6 +451,7 @@ func (a *App) gatherOthers(ts, me string) ([]PRFact, error) {
 		act := activity[n]
 		out = append(out, PRFact{
 			Number: n, AuthoredByMe: false, Title: s.Title, URL: s.URL,
+			Branch: act.head, Base: act.base, IsDraft: act.draft,
 			MyLastActivityAt: act.myLast, LastCommitAt: act.lastCommit,
 		})
 	}
@@ -682,12 +683,17 @@ func parseSelfDetails(raw []byte) (map[int]selfDetail, error) {
 type othersActivity struct {
 	myLast     *string
 	lastCommit *string
+	head, base string // headRefName / baseRefName — named in a review job's prompt
+	draft      bool   // a draft is not ready for review, so it gets no review job
 }
 
 type ghGraphQLResp struct {
 	Data map[string]struct {
 		PullRequest struct {
-			Reviews struct {
+			HeadRefName string `json:"headRefName"`
+			BaseRefName string `json:"baseRefName"`
+			IsDraft     bool   `json:"isDraft"`
+			Reviews     struct {
 				Nodes []struct {
 					Author      ghAuthor `json:"author"`
 					SubmittedAt string   `json:"submittedAt"`
@@ -711,7 +717,8 @@ type ghGraphQLResp struct {
 }
 
 // parseGraphQL computes, per OTHERS PR, myLastActivityAt (author==me) and
-// lastCommitAt (any commit). Bot filtering does not apply to OTHERS.
+// lastCommitAt (any commit), and carries its head/base branch and draft flag. Bot
+// filtering does not apply to OTHERS.
 func parseGraphQL(raw []byte, me string) (map[int]othersActivity, error) {
 	var resp ghGraphQLResp
 	if err := json.Unmarshal(raw, &resp); err != nil {
@@ -737,7 +744,9 @@ func parseGraphQL(raw []byte, me string) (map[int]othersActivity, error) {
 		for _, cm := range node.PullRequest.Commits.Nodes {
 			lastCommit = maxTS(lastCommit, cm.Commit.CommittedDate)
 		}
-		out[n] = othersActivity{myLast: strOrNil(myLast), lastCommit: strOrNil(lastCommit)}
+		pr := node.PullRequest
+		out[n] = othersActivity{myLast: strOrNil(myLast), lastCommit: strOrNil(lastCommit),
+			head: pr.HeadRefName, base: pr.BaseRefName, draft: pr.IsDraft}
 	}
 	return out, nil
 }
@@ -872,7 +881,7 @@ func buildGraphQL(owner, name string, numbers []int) string {
 	sb.WriteString("query{")
 	for _, n := range numbers {
 		sb.WriteString(fmt.Sprintf(
-			`pr%d: repository(owner:%q,name:%q){pullRequest(number:%d){reviews(last:100){nodes{author{login __typename} submittedAt}} comments(last:100){nodes{author{login __typename} createdAt}} commits(last:1){nodes{commit{committedDate}}}}} `,
+			`pr%d: repository(owner:%q,name:%q){pullRequest(number:%d){headRefName baseRefName isDraft reviews(last:100){nodes{author{login __typename} submittedAt}} comments(last:100){nodes{author{login __typename} createdAt}} commits(last:1){nodes{commit{committedDate}}}}} `,
 			n, owner, name, n))
 	}
 	sb.WriteString("}")

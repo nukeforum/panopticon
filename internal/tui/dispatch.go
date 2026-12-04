@@ -34,22 +34,18 @@ func (m *Model) dispatchJobs() []tea.Cmd {
 // createJobSession creates a background interactive muxed session for one job intent: a
 // running Job with a generated SessionID and a seeded interactive `claude` (via
 // MuxCommandNew / the PANOPTICON_MUX_CMD stub) added to the registry. It never switches
-// tabs and never steals focus. Head/base come from the PR's row in the last gather
-// (already fetched — no extra gh call), so the seed names the real branches. Returns the
-// session's waiters, or nil on a start failure (recorded as a failed job).
+// tabs and never steals focus. Head/base come from the PR's SELF row or re-review
+// candidate in the last gather (already fetched — no extra gh call), so the prompt names
+// the real branches. Returns the session's waiters, or nil on a start failure (recorded
+// as a failed job).
 func (m *Model) createJobSession(intent core.JobIntent) []tea.Cmd {
 	j := core.Job{
 		Number: intent.Number, Kind: intent.Kind, State: core.JobRunning,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
 		FailSig:   intent.FailSig, BuildURLs: intent.BuildURLs,
-		SessionID: core.NewSessionID(), Model: m.app.FixModel,
+		SessionID: core.NewSessionID(), Model: m.app.ModelFor(intent.Kind),
 	}
-	for _, r := range m.cached.Table1 {
-		if r.Number == j.Number {
-			j.Branch, j.Base = r.Branch, r.Base
-			break
-		}
-	}
+	j.Branch, j.Base = m.cached.PRBranches(j.Number)
 	// The status file is keyed by PR number: drop a prior session's report so this one
 	// is not instantly folded to that session's final state.
 	m.app.RemoveStatusFile(j.Number)

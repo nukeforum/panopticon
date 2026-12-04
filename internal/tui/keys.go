@@ -207,21 +207,28 @@ func (m Model) handleSelfRowKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		(&m).setTransient(fmt.Sprintf("opening #%d…", r.Number))
 		return m, openURLCmd(r.URL)
 	case "p", "x":
-		// Without a Jobs tab (rex), the row's job is pushed / cleared from here.
-		if !m.host.hasJobsTab() {
-			j, ok := m.jobs.Get(r.Number)
-			if !ok {
-				(&m).setTransient(fmt.Sprintf("#%d has no job — g starts one", r.Number))
-				return m, nil
-			}
-			if msg.String() == "p" {
-				(&m).pushRow(muxRow{job: j})
-			} else {
-				(&m).clearDetached(j)
-			}
-		}
+		(&m).rowJobKey(msg.String(), r.Number, "g starts one")
 	}
 	return m, nil
+}
+
+// rowJobKey is `p` (publish: push, or post a review) / `x` (clear) on a Tracker row's job.
+// Only without a Jobs tab (rex), where the row is the job's only handle; noJob is the hint
+// when the PR has none.
+func (m *Model) rowJobKey(key string, num int, noJob string) {
+	if m.host.hasJobsTab() {
+		return
+	}
+	j, ok := m.jobs.Get(num)
+	if !ok {
+		m.setTransient(fmt.Sprintf("#%d has no job — %s", num, noJob))
+		return
+	}
+	if key == "p" {
+		m.pushRow(muxRow{job: j})
+	} else {
+		m.clearDetached(j)
+	}
 }
 
 // toggleHoldFocused flips the hold on the SELF PR at rowCursor and persists it. A
@@ -246,7 +253,7 @@ func (m Model) toggleHoldFocused() (tea.Model, tea.Cmd) {
 }
 
 // handleListRowKey applies the per-row 💬/🔁 action: enter opens the focused PR URL
-// via the opener seam (these panels are read-only otherwise).
+// via the opener seam; on a 🔁 row, p / x act on its review job (see rowJobKey).
 func (m Model) handleListRowKey(msg tea.KeyMsg, sec int) (tea.Model, tea.Cmd) {
 	var rows []core.ListRow
 	if sec == secResp {
@@ -258,9 +265,14 @@ func (m Model) handleListRowKey(msg tea.KeyMsg, sec int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	r := rows[m.rowCursor]
-	if msg.String() == "enter" {
+	switch msg.String() {
+	case "enter":
 		(&m).setTransient(fmt.Sprintf("opening #%d…", r.Number))
 		return m, openURLCmd(r.URL)
+	case "p", "x":
+		if sec == secCommits {
+			(&m).rowJobKey(msg.String(), r.Number, "re-reviews start on their own")
+		}
 	}
 	return m, nil
 }
