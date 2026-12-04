@@ -290,6 +290,15 @@ func Derive(facts Facts, stored PriorState, mc []DispRec) RenderModel {
 			rm.FeedbackSelf = append(rm.FeedbackSelf, a.num)
 		}
 	}
+	// QueueReady: SELF PRs approved with nothing blocking them, not yet queued (the
+	// auto-enqueue signal), desc order.
+	for _, a := range descByNum(agg) {
+		if a.isSelf && queueReady(a.p) {
+			rm.QueueReady = append(rm.QueueReady, QueueCandidate{
+				Number: a.num, NodeID: a.p.NodeID, HeadOid: a.p.HeadOid, Title: a.p.Title, URL: a.p.URL,
+			})
+		}
+	}
 	for _, a := range agg {
 		if a.isSelf && a.p.LatestOthersActivityAt != nil {
 			if rm.OthersActivityAt == nil {

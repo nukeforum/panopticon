@@ -40,6 +40,7 @@ changed from the bash version:
 - [Auto-remediation (Jobs)](#auto-remediation-jobs)
 - [Review-beg (Slack review requests)](#review-beg-slack-review-requests)
 - [Jira updates for merged PRs](#jira-updates-for-merged-prs)
+- [Merge queue for approved PRs](#merge-queue-for-approved-prs)
 - [The `watch` TUI](#the-watch-tui)
 - [Worktree status (`panopticon worktrees`)](#worktree-status-panopticon-worktrees)
 - [Configuration](#configuration)
@@ -152,7 +153,7 @@ clobber `state.json` / `jobs.json`, double-fire notifications, or (two
 watches) double-dispatch job sessions. `jobs` is read-only and takes no lock.
 
 **Corrupt files stop the run.** A missing `state.json` / `config.json` /
-`jobs.json` / `beg.json` / `holds.json` / `dropped.json` / `jira.json` is a first run and
+`jobs.json` / `beg.json` / `holds.json` / `dropped.json` / `jira.json` / `queue.json` is a first run and
 reads as empty. One that is *present but unparseable* makes `start`, `poll`,
 `watch`, `jobs` and `cancel` refuse to run, naming the file. Read as empty, a
 corrupt `state.json` would make every PR look new (a notification flood) and
@@ -353,7 +354,8 @@ created only on such an event (never per tick).
 focused SELF row) or a **draft** takes **no** automated remediation — it is
 excluded from `EligibleJobs` for every kind regardless of how it changes. The
 effective predicate is `explicitlyHeld(pr) || pr.Draft`. Holding is scoped to
-remediation dispatch only: **beg and notifications are unaffected**. Explicit
+remediation dispatch and the [merge queue](#merge-queue-for-approved-prs): **beg and
+notifications are unaffected**. Explicit
 holds persist in `$PANOPTICON_DIR/holds.json` (atomic write, mirroring
 `beg.json`); drafts are auto-held from the render model without an entry.
 Both `watch` (live store) and `poll` (loads `holds.json` from disk) honor the
@@ -692,6 +694,43 @@ The parts of the flow:
   at startup. If that record can't be saved, `poll` exits 1 without saving
   `state.json`, so the next poll detects the merge again.
 
+## Merge queue for approved PRs
+
+`watch` adds your (SELF) PRs that target `develop` (`MergeQueueBase`) to the
+merge queue once they are approved and nothing blocks them. The
+settings-screen `auto-queue` row (`config.json` `autoQueue`,
+`PANOPTICON_AUTOQUEUE=0`) turns it off; it is on by default.
+
+- **Ready (`queueReady`).** A SELF PR is ready when all of these hold, judged
+  on the tick's live facts:
+  - its base is `develop` (a PR stacked on another branch never qualifies);
+  - it is not a draft;
+  - its review decision is `APPROVED`;
+  - GitHub reports its merge state `CLEAN`: required checks green, no
+    conflict, no required review or conversation outstanding. `BLOCKED`,
+    `UNSTABLE`, `DIRTY` and `UNKNOWN` all wait (the *live* value is used, not
+    the last known one Table 1 shows);
+  - no check is failing;
+  - it is not already in the queue (`isInMergeQueue`).
+
+  Derive lists the ready PRs as `RenderModel.QueueReady`.
+- **Not sent (`EligibleEnqueue`).** A ready PR is skipped when it is held
+  (`h`), or when the attempt log already has an attempt at the same head
+  commit that succeeded, or that failed less than 30 minutes ago. GitHub takes
+  a PR out of the queue when its merge group fails; re-adding the same commit
+  would fail again, so such a PR waits for a new push.
+- **Enqueue (`EnqueuePR`).** One `enqueuePullRequest` GraphQL mutation per PR,
+  run in the background, with `expectedHeadOid` set to the head commit the PR
+  was judged on, so GitHub refuses it if the PR moved since the gather. The
+  queue's own settings pick the merge method. The outcome is a notification
+  (🚂 added / ⚠️ not added, with the title) and a status-line note carrying
+  gh's error on failure. An enqueue still in flight is not started again by a
+  later tick.
+- **Persistence.** `$PANOPTICON_DIR/queue.json`
+  (`{"attempts":{"<pr>":{"headOid","at","error"}}}`, atomic, refused if
+  corrupt). PRs no longer open are pruned from it each tick.
+- **`poll` does not enqueue.** Only `watch` does.
+
 ## The `watch` TUI
 
 ### Two tabs
@@ -817,6 +856,7 @@ one-to-two sentence explanation of the currently-selected setting.
 | `max jobs` | numeric | step ±1, clamp `≥1` |
 | `model` | enum | `default` → `fable` → `opus` → `sonnet` → `haiku` — the `claude --model` new job sessions (and beg compose/send) start in; `default` passes no `--model`. A job keeps the model it started with, including on re-attach. A full model id from `PANOPTICON_FIX_MODEL` / `config.json` is honored but is not a step in the cycle |
 | `jira` | enum | `auto` ↔ `approve` — how a merged SELF PR's Jira update lands: `auto` (default) applies it right away and falls back to approval for any write that does not go through; `approve` waits for your accept in the `J` panel every time. See [Jira updates for merged PRs](#jira-updates-for-merged-prs) |
+| `auto-queue` | toggle | on (default) / off — add approved, unblocked SELF PRs that target `develop` to the merge queue. See [Merge queue for approved PRs](#merge-queue-for-approved-prs) |
 | `color` | toggle | on / off (affects rendering at once) |
 | `notifications` | toggle | on / off |
 | `padding` | numeric | step ±1, clamp `≥0` (affects rendering at once) |
@@ -1033,6 +1073,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `maxJobs` | int | concurrent-job cap (default 2) |
 | `fixModel` | string | `claude --model` for job/beg sessions (unset = claude's default) |
 | `jiraApproval` | string | `auto` \| `approve` (unset = `auto`) |
+| `autoQueue` | bool\* | add approved, unblocked `develop` PRs to the merge queue (unset = on) |
 | `color` | bool\* | explicit color choice (unset = TTY-gated) |
 | `notify` | bool\* | explicit notifications choice (unset = on) |
 | `padding` | int\* | outer TUI gutter (unset = 2) |
@@ -1064,6 +1105,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `PANOPTICON_TODAY` | `YYYY-MM-DD` override for the beg guards' notion of "today" (weekday + once/day). Deterministic-test seam. |
 | `PANOPTICON_BEG_CMD` | Stub for the beg compose/send session (test seam): runs `bash -c <stub>` instead of `claude`. |
 | `PANOPTICON_JIRA_APPROVAL` | How a merged SELF PR's Jira update lands: `auto` (default: applied at once, falling back to approval for any write that does not go through) \| `approve` (always wait for an accept in the `J` panel). Overrides the settings-screen `jira` row / `config.json` `jiraApproval`. |
+| `PANOPTICON_AUTOQUEUE` | `0` = do not add approved PRs to the merge queue; any other non-empty value turns it on. Overrides the settings-screen `auto-queue` row / `config.json` `autoQueue`. Default on. |
 | `PANOPTICON_JIRA_CMD` | Stub for the Jira prepare/auto/apply sessions (test seam): runs `bash -c <stub>` instead of `claude`, with `PANOPTICON_JIRA_PHASE` / `_KEY` / `_PR` / `_PREDICTED`, the guard's `PANOPTICON_JIRA_GUARD_PHASE` / `_KEY` / `_PLAN`, and `PANOPTICON_STATUS_FILE` for its reply. |
 | `PANOPTICON_NOTIFY` | `0` = dry-run notifications. Default `1` (fire). |
 | `PANOPTICON_COLOR` | Bright-green changed rows / colored glyphs. Unset = auto (TTY on, pipe off); `1` forces on; `0` disables. |
@@ -1075,7 +1117,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 
 The runtime preferences editable in the [settings screen](#settings-screen-s)
 — `PANOPTICON_AUTOFIX`, `PANOPTICON_BEG_SEND`, `PANOPTICON_MAX_JOBS`,
-`PANOPTICON_FIX_MODEL`, `PANOPTICON_JIRA_APPROVAL`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`, `PANOPTICON_PADDING`, plus the
+`PANOPTICON_FIX_MODEL`, `PANOPTICON_JIRA_APPROVAL`, `PANOPTICON_AUTOQUEUE`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`, `PANOPTICON_PADDING`, plus the
 interval — are config-backed with startup precedence **env > `config.json` >
 built-in default**, as described under [Settings screen](#settings-screen-s).
 
@@ -1157,7 +1199,7 @@ internal/core/               framework-independent logic (unit-tested)
   repo.go                   repo resolution / precedence / validity
   gather.go                 native gh gather (SELF pr list + batched detail/waitingFeedback graphql w/ pr-view overflow fallback, OTHERS search+graphql), bot detection, gh runner (transient retry)
   diag.go                   last-error + debug-log helpers
-  derive.go                 facts -> render + persistence model (+ DirtySelf/CIFailures/FeedbackSelf)
+  derive.go                 facts -> render + persistence model (+ DirtySelf/CIFailures/FeedbackSelf/QueueReady)
   notify.go                 notification command construction + firing
   state.go                  atomic state/config IO, merged/closed disposition
   lock.go                   single-writer flock on PANOPTICON_DIR + cancel-request handoff to a running watch
@@ -1172,6 +1214,7 @@ internal/core/               framework-independent logic (unit-tested)
   mux.go                    interactive muxed-session command builders (SeedFor, MuxCommandNew / MuxCommandResume via `worktree -r <PR URL>` when available, MuxShellCommand) + NewSessionID
   beg.go                    review-beg: beg.json store, NowDate seam, weekday/once-day guard, clock-trigger eligibility (ClockBatches), target batching, BegDraft, compose/send flow, auto-clear
   jira.go                   Jira updates for merged SELF PRs: jira.json store, [KEY] extraction, fix-version prediction, plan validation, haiku prepare/auto/apply sessions via Barndoor (RunJira picks by the jira-approval setting), the __jira-guard PreToolUse hook
+  mergequeue.go             merge queue for approved develop PRs: queueReady, queue.json attempt log, EligibleEnqueue, EnqueuePR (enqueuePullRequest pinned to the head commit)
   chat.go                   per-job Q&A transcript store (AppendChat), used by the beg send path
   jobs_cmd.go               jobs / cancel CLI subcommands + JobGlyph
   worktree.go               branch -> worktree path map (via wtstatus.ParsePorcelain) + ~/home path abbreviation/expansion
@@ -1182,6 +1225,7 @@ internal/tui/               Bubble Tea watch dashboard
   dispatch.go               Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, checked-off clear, dropped sync
   begflow.go                beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
   jiraflow.go               merged-PR Jira flow: first-session dispatch (auto or prepare), J panel (apply/re-check/dismiss), stale-result guard
+  queueflow.go              per-tick auto-enqueue (in-flight dedupe, attempt log prune/record, notify)
   settings.go               settings overlay (keys, apply, persist, panel) + clone prompt
   view.go                   View/render/frame assembly, padding, scrolling, help + error panels
   wtstatus.go               SELF-row worktree states: worktreeStatusCmd/Msg, classifySelfWorktrees, line suffix

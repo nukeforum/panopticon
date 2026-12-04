@@ -83,6 +83,7 @@ type Config struct {
 	Padding         *int   `json:"padding,omitempty"`      // outer gutter (>=0; 0 disables)
 	FixModel        string `json:"fixModel,omitempty"`     // claude --model for job/beg sessions ("" = claude's default)
 	JiraApproval    string `json:"jiraApproval,omitempty"` // auto | approve
+	AutoQueue       *bool  `json:"autoQueue,omitempty"`    // explicit auto-queue choice
 }
 
 // ReadFullConfig loads config.json into a Config (interval defaulted to 600). A

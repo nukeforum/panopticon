@@ -196,6 +196,12 @@ type Model struct {
 	jiraSel     int
 	jiraStartup []core.JiraUpdate
 
+	// Merge queue (queue.json; see core/mergequeue.go and queueflow.go): each collect
+	// sends the eligible approved SELF PRs to the merge queue. enqueuing marks PRs with
+	// an enqueue in flight, so a tick that lands before it returns does not resend them.
+	queue     *core.QueueStore
+	enqueuing map[int]bool
+
 	// mux tab — a "terminal multiplexer" tab hosting a REGISTRY of concurrent live
 	// PTY-backed sessions (a seeded claude session per job, plus optional scratch shells)
 	// rendered through vt virtual-terminal emulators. A left side-list shows every
@@ -316,6 +322,8 @@ func newModelWithHost(a *core.App, ticksLimit, interval int, host jobHost) Model
 		jira:         jira,
 		jiraStartup:  jiraStartup,
 		holds:        a.LoadHolds(),
+		queue:        a.LoadQueue(),
+		enqueuing:    map[int]bool{},
 		begInput:     bi,
 		cloneInput:   ci,
 		muxFocused:   -1, // no primary session until one is added
@@ -620,6 +628,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// background sessions for the newly-eligible intents (queue + badge).
 			(&m).sweepArtifacts()
 			cmds = append(cmds, (&m).dispatchJobs()...)
+			// Send approved, unblocked develop PRs to the merge queue.
+			cmds = append(cmds, (&m).autoEnqueue()...)
 			// Clock-driven beg: compose an eligible per-channel batch into a review draft
 			// (deduped so a channel with a pending draft / in-flight compose is skipped).
 			cmds = append(cmds, (&m).beginBegCompose(false)...)
@@ -655,6 +665,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		(&m).clampBegReviewSel()
 		(&m).setTransient(fmt.Sprintf("beg draft ready for %s — press d to review", msg.channel))
+		return m, nil
+	case enqueueDoneMsg:
+		(&m).applyEnqueueDone(msg)
 		return m, nil
 	case jiraDoneMsg:
 		(&m).applyJiraDone(msg)

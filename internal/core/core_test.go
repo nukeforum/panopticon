@@ -388,6 +388,7 @@ func newTestApp(dir string) *App {
 		HoldsPath:     filepath.Join(dir, "holds.json"),
 		DroppedPath:   filepath.Join(dir, "dropped.json"),
 		JiraPath:      filepath.Join(dir, "jira.json"),
+		QueuePath:     filepath.Join(dir, "queue.json"),
 		WorktreeDir:   filepath.Join(dir, "worktrees"),
 		MaxJobs:       2,
 		AutoFix:       "confirm",

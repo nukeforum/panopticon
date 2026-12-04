@@ -7,9 +7,9 @@ import (
 )
 
 // holds.go implements the "hold" feature: a per-PR flag that excludes a SELF PR
-// from ALL automated remediation (rebase / ci / feedback) in EligibleJobs,
-// regardless of how the PR changes. Holding is scoped to remediation DISPATCH
-// only — beg (manual review-request) and notifications are unaffected.
+// from ALL automated remediation (rebase / ci / feedback) in EligibleJobs, and from
+// the merge queue (EligibleEnqueue), regardless of how the PR changes. Beg (manual
+// review-request) and notifications are unaffected.
 //
 // The persisted store (holds.json) carries only EXPLICIT user holds. A draft PR
 // is ALSO treated as held ("auto-held") at the eligibility check, derived from the
