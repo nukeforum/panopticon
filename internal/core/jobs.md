@@ -1,0 +1,246 @@
+# Auto-remediation (Jobs)
+
+Code: `jobs.go` (model, store, eligibility, auto-clear), `rebase.go` (session
+prompts and status parsing), `mux.go` (session command lines), `jobs_cmd.go`
+(`panopticon jobs` / `cancel`). Where the sessions run and how you drive them —
+the Jobs tab or Rex tabs — is in [../tui/README.md](../tui/README.md#jobs-tab-terminal-multiplexer).
+
+panopticon can dispatch an **interactive muxed session** to remediate a
+**SELF** PR, or to re-review an **OTHERS** PR; there is **no unattended
+auto-push** in the default mode — you steer and push it with `p`. Three
+remediation kinds, at most one dispatched per PR per cycle, in priority order
+**rebase > ci > feedback**, then `review` for OTHERS PRs once every SELF kind
+has had its turn:
+
+| Kind | Trigger | What the session does |
+|---|---|---|
+| `rebase` | effective (known, non-UNKNOWN) merge state is `DIRTY` | rebases the head branch onto base, resolves conflicts |
+| `ci` | a failing check (see [the gather](README.md#native-gather-the-only-collector)) | triages via the Buildkite MCP — fixes if related to this branch, retries the pipeline if infra/flaky |
+| `feedback` | review decision `CHANGES_REQUESTED`, or `waitingFeedback` | runs the `/address-pr-feedback <PR#>` skill, as it is designed to run |
+| `review` | an OTHERS PR (not a draft) got a commit after your last review/comment — the 🔁 list | starts with `review <PR URL>`; never commits or pushes, and posts its review per `AUTOFIX` |
+
+Only SELF PRs are ever remediated; an OTHERS PR gets only a `review` job,
+which never changes its branch. A session is created only on such an event
+(never per tick).
+
+**Held / draft PRs are skipped.** A PR that is **held** (press **`h`** on the
+focused SELF row) or a **draft** takes **no** automated remediation — it is
+excluded from `EligibleJobs` for every kind regardless of how it changes. The
+effective predicate is `explicitlyHeld(pr) || pr.Draft`. Holding is scoped to
+remediation dispatch and the [merge queue](mergequeue.md): **beg and
+notifications are unaffected**. Explicit
+holds persist in `$PANOPTICON_DIR/holds.json` (atomic write, mirroring
+`beg.json`); drafts are auto-held from the render model without an entry.
+Both `watch` (live store) and `poll` (loads `holds.json` from disk) honor the
+hold. A held or draft SELF row is marked **✋**.
+
+**Delegated workspace — panopticon runs no git.** panopticon does not
+reimplement git mechanics. It hands the session a high-level task + context
+(repo `owner/name`, PR number, the failure specifics) and instructs it to
+**set up its own isolated workspace the way your local environment does**
+(your worktree tooling / dev conventions), do the work, and run git itself —
+never touching your primary working checkout. panopticon detects, dispatches,
+debounces, stores jobs, folds the agent-reported status artifact onto each
+job, and renders the muxed session — you steer it and push with `p`. It
+issues zero `git` commands itself.
+
+**Launched in the PR's worktree.** When a clone is configured and the
+`worktree` CLI is on `PATH`, every job session starts as `worktree -r <PR URL>
+-- --session-id <uuid> --append-system-prompt "<contract>" "<seed>"`, run from
+the clone. The CLI resolves the PR to its head branch (fork PRs included), finds
+that branch's worktree or creates one under the shared naming convention, then
+execs `claude` there. The contract tells the session to work in its cwd instead
+of setting up a workspace. A
+detached re-attach runs `worktree -r <PR URL> -- --resume <id>`, which
+resolves to the same worktree. If the session reported a workspace that still
+exists, the re-attach runs plain `claude --resume` there instead. Without a
+clone, or without `worktree` on `PATH`, sessions start as plain `claude` and
+set up their own workspace as described above.
+
+**Optional clone hint.** `--clone <path>` / `PANOPTICON_CLONE` is recorded in
+`config.json` and passed into the session prompt as a hint ("a local clone
+may exist at …") and used as the session's cwd. It's **not required** — no
+clone means the session sets up its own workspace from scratch. This is also
+the only local git panopticon itself runs: a read-only `git worktree list`
+lookup to resolve each SELF row's worktree directory for display.
+
+## AutoFix modes — `PANOPTICON_AUTOFIX`
+
+| Mode | Behavior |
+|---|---|
+| `off` | never dispatch / auto-create a job |
+| `confirm` (default) | the session's contract says **don't push until the user says so** (it reports `prepared`); you review and push it with `p` (or by telling the session) |
+| `auto` | the contract lets the session push (`--force-with-lease`) when the change is ready; it reports `pushed` |
+
+`AUTOFIX` gates **code pushes** (rebase resolves, CI code-fixes, feedback
+changes) and **posting a re-review** identically; `off` disables all four kinds. A CI **retry** of an
+unrelated/flaky failure is not a push and fires regardless of mode (it ends
+terminally at `retried`).
+
+## Job lifecycle
+
+**One active job per PR**, a global cap `PANOPTICON_MAX_JOBS` (default 2),
+and a **30-minute per-PR debounce** on re-dispatching a rebase/feedback job
+after it went terminal (CI instead debounces by the *failing-check
+signature* — it re-triages only when the set of failing checks changes, with
+no time component).
+
+An **interactive session** is created — `claude [--model <m>] --session-id <uuid>
+--append-system-prompt "<contract>" "<seed>"` (model from the settings-screen
+`model` row / `PANOPTICON_FIX_MODEL`, or for a re-review the separate `review model`
+row / `PANOPTICON_REVIEW_MODEL`, recorded on the job so a re-attach resumes
+in the same model; default = claude's normal default — a strong model, not haiku). Because a
+person watches and steers every session, the two parts are kept apart:
+
+- **`<seed>`** (`SeedFor`) is the task as you would type it: *rebase PR #N
+  onto base*, *CI is failing on PR #N (builds …)*, or, for feedback, exactly
+  `/address-pr-feedback <N>`.
+- **`<contract>`** (`SystemPromptFor`) is what panopticon needs: the PR and
+  job, where to work, the `AUTOFIX` push policy, and the status file. It goes
+  in the system prompt, so it neither clutters the conversation nor lands in a
+  skill's arguments. Claude stores it with the session, so a `--resume` keeps
+  it (and would ignore a new one).
+
+The session id is generated up front so a later run can `--resume` it. The
+session overwrites a JSON status object in `PANOPTICON_STATUS_FILE` whenever
+its state changes
+(`{"status":"prepared|pushed|nothing_to_do|needs_input|failed","summary":…,"workspace":"<where it worked>","question":…,"pushed":…}`;
+a `diff` field and synonyms such as `resolved` are still accepted) which the
+per-tick artifact sweep folds onto the job:
+
+- `resolved`/`prepared` (confirm) → job → `ready_review` (steer/push with `p`);
+- `pushed` (auto, or after you push) → job → `pushed`;
+- `nothing_to_do` (no conflict / failure already fixed / feedback already
+  addressed — no change made; synonyms `noop`, `no_changes`, …) → job → `noop`
+  (terminal, ✅ like `pushed`);
+- `needs_input` → job → `needs_input`, question shown on the Jobs tab;
+- `failed` → job → `failed`.
+
+Jobs run **async** (they never block a `watch` tick). States: `queued →
+running → (needs_input | ready_review | failed)`; `ready_review → pushing →
+pushed` (you push a prepared session with `p`; or `auto` reports `pushed`
+directly); plus `noop` (nothing to do), `retried` (CI) and `cancelled`. `cancel` marks the job
+cancelled (via the running `watch`, which also stops its live session, when
+one is up) — workspace teardown is delegated to the session / your worktree
+tooling. Each job carries the PR's head and base branch (from the last
+gather's `headRefName`/`baseRefName`), which the seed prompt names. The job
+store is `$PANOPTICON_DIR/jobs.json` (atomic; survives restart). On startup,
+any job stuck `queued`/`running`/`pushing` with no live session (its process
+died with a previous panopticon run) is reconciled to `failed` so it stops
+masquerading as working.
+
+**Checked-off jobs auto-clear.** A `pushed` or `noop` job keeps its ✅ for one
+collect cycle, then the next artifact sweep clears it — job record, live
+session and status file — exactly like `x` on the Jobs tab (the session you're
+typing into in TERMINAL focus is kept until you leave it). A small memo
+(`cleared` in `jobs.json`) is left so the PR can get a fresh session for
+*new* activity rather than the lingering signal: a cleared **feedback** job
+re-dispatches only once a human reviews/comments after that job started
+(`CHANGES_REQUESTED` and unresolved threads outlive a push); a cleared
+**review** job re-dispatches only once a commit lands after that job started
+(a review you chose not to post leaves the 🔁 signal standing); a **noop ci**
+job blocks the same failing-check signature; a **noop rebase** uses the
+30-minute debounce from the clear. A pushed rebase/ci memo never blocks. The
+status file is also removed whenever a new session starts, so it can't
+inherit the previous session's report.
+
+**No session timeout.** A job session is interactive, so panopticon never
+kills it on a clock: it runs until its process exits or you clear it with `x`
+(or `panopticon cancel`).
+
+**Reliable status channel.** Each muxed session is given a
+`PANOPTICON_STATUS_FILE` path and instructed to write ONLY its final JSON
+status object there (it still narrates in its normal reply, which you read
+live in the mux). The **per-tick artifact sweep** reads that file and folds
+`{glyph, summary, state}` onto the job via a tolerant parse (fence-strip,
+first-`{`..last-`}` slice, bounded brace-balance → `NormalizeStatus`). Absent
+a status file the job simply keeps its current state. (The beg compose/send
+sessions reuse the same tolerant parser, adding the `claude -p` envelope
+`.result` fallback and a `$PANOPTICON_DIR/job-<n>-last-error.txt` diagnostic
+on a total parse failure.)
+
+**Forgiving status handling.** A session's final status is normalized:
+ready-review synonyms (`resolved|fixed|prepared|done|complete|ready|ok|…`)
+all collapse to `ready_review`; an unrecognized status with a `question` is
+`needs_input`, with any `summary`/`diff`/`workspace` is `ready_review`; only
+an explicit `failed` (or empty output) fails.
+
+## CI triage (`kind:"ci"`)
+
+When a SELF PR has a failing check, panopticon can dispatch a `kind:"ci"`
+triage job. The SELF gather captures each failing check's Buildkite build
+link (`statusCheckRollup[].detailsUrl` / `targetUrl`) and hands the URL(s) to
+the session, which uses the **buildkite MCP** tools: `mcp__buildkite__get_build`,
+`mcp__buildkite__read_logs`, `mcp__buildkite__get_failed_executions`,
+`mcp__buildkite__list_builds`, `mcp__buildkite__retry_job`,
+`mcp__buildkite__create_build`.
+
+- **related** (branch's fault) → fixes it in its workspace, reports
+  `{"status":"prepared","related":true,...}` → job `ready_review`. Code fixes
+  obey `AUTOFIX` exactly like rebase.
+- **unrelated** (infra/flaky) → writes a triage summary, **retries the
+  pipeline**, ends `{"status":"retried","related":false,...}` → terminal
+  state `retried` (no push — a retry never needs the push gate).
+- **needs_input** at any point → parks the question on the Jobs tab.
+
+This requires the buildkite MCP server configured in your Claude setup;
+panopticon never calls Buildkite itself — the session does.
+
+## Review-feedback remediation (`kind:"feedback"`)
+
+When a SELF PR is `CHANGES_REQUESTED` or waiting on the author's feedback,
+panopticon can dispatch a `kind:"feedback"` job whose first message is
+exactly **`/address-pr-feedback <PR#>`**, so the skill runs as designed: it
+assesses the feedback and presents a plan for your approval, implements what
+you approve, replies to reviewers in the threads, then commits and pushes. The
+only things panopticon adds are in the session contract (where to work, and in
+`confirm` mode, don't push until you say so), plus the status file.
+
+It reports `{"status":"prepared|needs_input|failed",...}` and follows the
+same job-state mapping as rebase.
+
+## Re-review of OTHERS PRs (`kind:"review"`)
+
+When a PR you reviewed or commented on (but don't own) gets a commit after
+your last review/comment — the condition that lists it under 🔁 — panopticon
+dispatches a `kind:"review"` session whose first message is exactly
+**`review <PR URL>`**. Drafts are skipped. It shares the job machinery: the
+`MaxJobs` cap (SELF kinds are considered first each tick), one active job per
+PR, the 30-minute terminal debounce, and the worktree launch (`worktree -r <PR
+URL>` checks out the PR's head). It starts in its own model, the settings-screen
+`review model` (`PANOPTICON_REVIEW_MODEL`, default `opus`), not the `model` your own PRs' jobs use.
+The settings-screen `auto-review` row (`config.json` `autoReview`,
+`PANOPTICON_AUTOREVIEW=0`) turns re-reviews off; it is on by default. Turning it
+off stops new re-reviews from starting and leaves any running one alone.
+
+The contract tells the session the PR is someone else's, so it must **never
+commit to or push the branch**. Posting the review follows `AUTOFIX`: in
+`confirm` it reports `prepared` and waits, and `p` tells it to post the review
+(not to push); in `auto` it may post on its own. It reports
+`{"status":"prepared|posted|nothing_to_do|needs_input|failed",...}`; `posted`
+maps to the ✅ `pushed` state.
+
+Posting a review moves your last activity past the last commit, so the PR
+leaves 🔁 and gets no new job until its next commit. A review job that clears
+without posting (`nothing_to_do`) leaves a memo that holds the PR off until a
+commit lands after that job started.
+
+The 🔁 panel shows each PR's job glyph after its title. Under Rex (no Jobs
+tab) `p` and `x` work on a focused 🔁 row as they do on a SELF row.
+
+## Inline job status glyphs
+
+Table 1 (and, for a review job, the 🔁 list) shows an inline job tag for a PR with a job:
+
+| Kind | queued/running | ready_review | other terminal |
+|---|---|---|---|
+| rebase | 🔧 rebasing | 📄 ready to review | |
+| ci | 🔬 triaging | 🔧 fix ready to review | 🔁 retried (unrelated) |
+| feedback | 💬 addressing feedback | 💬 feedback addressed — ready to review | |
+| review | 🔎 re-reviewing | 🔎 review ready to post | ✅ review posted |
+| (shared) | | | ⏸ needs input · ⬆ pushing · ✅ pushed · ✅ nothing to do · ⚠ failed · ✖ cancelled |
+
+*(Beg no longer appears in the Jobs panel — its drafts live in the `d`
+beg-review panel; the legacy beg-job glyphs `✍ composing` / `✉️ composed —
+approve to send` / `📤 sending` / `✅ sent` render only for a stale
+`kind:"beg"` entry left over in an older `jobs.json`.)*

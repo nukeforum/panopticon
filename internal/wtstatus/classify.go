@@ -5,7 +5,7 @@
 //
 // Nothing is stored: every state is derived on each run from signals that can't
 // go stale (process cwds, git and Claude Code transcript mtimes, PR state, git
-// ancestry). See README.md § "Worktree status".
+// ancestry). See README.md in this directory.
 package wtstatus
 
 import (
