@@ -1,0 +1,38 @@
+# Merge queue for approved PRs
+
+Code: `mergequeue.go`; the per-tick dispatch is `../tui/queueflow.go`.
+
+`watch` adds your (SELF) PRs that target `develop` (`MergeQueueBase`) to the
+merge queue once they are approved and nothing blocks them. The
+settings-screen `auto-queue` row (`config.json` `autoQueue`,
+`PANOPTICON_AUTOQUEUE=0`) turns it off; it is on by default.
+
+- **Ready (`queueReady`).** A SELF PR is ready when all of these hold, judged
+  on the tick's live facts:
+  - its base is `develop` (a PR stacked on another branch never qualifies);
+  - it is not a draft;
+  - its review decision is `APPROVED`;
+  - GitHub reports its merge state `CLEAN`: required checks green, no
+    conflict, no required review or conversation outstanding. `BLOCKED`,
+    `UNSTABLE`, `DIRTY` and `UNKNOWN` all wait (the *live* value is used, not
+    the last known one Table 1 shows);
+  - no check is failing;
+  - it is not already in the queue (`isInMergeQueue`).
+
+  Derive lists the ready PRs as `RenderModel.QueueReady`.
+- **Not sent (`EligibleEnqueue`).** A ready PR is skipped when it is held
+  (`h`), or when the attempt log already has an attempt at the same head
+  commit that succeeded, or that failed less than 30 minutes ago. GitHub takes
+  a PR out of the queue when its merge group fails; re-adding the same commit
+  would fail again, so such a PR waits for a new push.
+- **Enqueue (`EnqueuePR`).** One `enqueuePullRequest` GraphQL mutation per PR,
+  run in the background, with `expectedHeadOid` set to the head commit the PR
+  was judged on, so GitHub refuses it if the PR moved since the gather. The
+  queue's own settings pick the merge method. The outcome is a notification
+  (🚂 added / ⚠️ not added, with the title) and a status-line note carrying
+  gh's error on failure. An enqueue still in flight is not started again by a
+  later tick.
+- **Persistence.** `$PANOPTICON_DIR/queue.json`
+  (`{"attempts":{"<pr>":{"headOid","at","error"}}}`, atomic, refused if
+  corrupt). PRs no longer open are pruned from it each tick.
+- **`poll` does not enqueue.** Only `watch` does.

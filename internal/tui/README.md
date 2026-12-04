@@ -1,0 +1,312 @@
+# internal/tui
+
+The `watch` dashboard: a Bubble Tea program built on
+[`internal/core`](../core/README.md). Bubble Tea owns window size, resize and
+synchronized output; Lipgloss draws the panels; bubblezone hit-tests the
+checkbox column; job sessions run either in the in-process PTY multiplexer
+(`creack/pty` + `charmbracelet/x/vt`) or as Rex tabs. Nothing in `core` imports
+this package; `main.go` calls `tui.RunWatch` for `watch`.
+
+## Contents
+
+- [Two tabs](#two-tabs)
+- [Tracker tab: pinned SELF + accordion + two-level cursor](#tracker-tab-pinned-self--accordion--two-level-cursor)
+- [Help overlay (`h` / `?`)](#help-overlay-h--)
+- [Settings screen (`s`)](#settings-screen-s)
+- [Jobs tab (terminal multiplexer)](#jobs-tab-terminal-multiplexer)
+- [Hosting job sessions in Rex](#hosting-job-sessions-in-rex)
+- [Files](#files)
+
+The beg-review panel (`d`) and Jira panel (`J`) are described with their
+features in [../core/beg.md](../core/beg.md) and [../core/jira.md](../core/jira.md).
+
+## Two tabs
+
+The top rendered line is a **tab bar**: **Tracker** (the PR dashboard) and
+**Jobs** (the [mux terminal-multiplexer](#jobs-tab-terminal-multiplexer)).
+Switch with **`1`** (Tracker), **`2`** (Jobs), **`tab`/`shift+tab`** (cycle),
+or **`t`** (Jobs, back-compat). The active tab is bold+reversed, and **both**
+labels carry an amber **`●N`** attention badge = the number of jobs that are
+`running` / `needs_input` / `ready_review` / `failed`. The global overlays
+(`h`/`?` help, `s` settings, `e` error) open from either tab; switching tabs
+never tears mux sessions down. (Under [Rex](#hosting-job-sessions-in-rex)
+there is no tab bar.)
+
+## Tracker tab: pinned SELF + accordion + two-level cursor
+
+The Tracker body has three sections — **SELF PRs**, **💬 responses**, **🔁
+commits** (see [core concepts](../core/README.md#core-concepts) for what each
+lists and the glyph legend). **SELF PRs is pinned open**: it always renders as
+a full bordered panel (`▾` disclosure) showing its rows, and carries **no**
+`(N new)` badge (it's always visible, so "unseen" is meaningless). The other
+two are an **accordion**: each collapses to a compact one-line title bar (`▸`
+disclosure + an unseen `(N new)` badge), and at most **one** of them is
+**expanded** at a time — so SELF's rows and one expanded collapsible's rows
+show together.
+
+Each **SELF PR row is two lines**: the checkbox + title + status cluster on
+the first, and a **dimmed second line showing the local worktree directory**
+for the PR's branch — resolved each tick from `git worktree list` in the
+configured clone (`PANOPTICON_CLONE` / `--clone` / the settings-screen
+`clone` field), matched by `headRefName`, with `$HOME` abbreviated to `~`. A
+branch with no checked-out worktree (or no clone configured) shows `(no
+worktree)`. After each successful gather a separate background command
+classifies just those worktrees (the [worktree status](../wtstatus/README.md)
+scan, limited to the SELF rows' paths, with each row's open PR standing in for
+the `gh` lookup) and appends the state: `· in-use: process cwd: 812:claude`,
+`· wip: 3 uncommitted file(s)`, or a bare `· parked`. Until the first result
+arrives, the line shows the path alone. It runs separately because `git status`
+in a large repo's worktrees takes seconds, and the PR refresh shouldn't wait
+for it.
+
+**Two-level cursor.** In **SECTION focus** (no collapsible open) `↑`/`↓`
+(`k`/`j`) move the section highlight and `→`/`enter` enters **ROW focus** on
+the highlighted section (opening a collapsible — collapsing any other; SELF
+is already shown, so this just adds the row cursor); `←`/`esc` is a no-op
+here (quit is `q`/`ctrl+c`). In **ROW focus** `↑`/`↓` move the row cursor
+(auto-scrolling it into view) and `←`/`esc` exits row focus — collapsing a
+collapsible back to a bar, or (for SELF) just dropping the row cursor while
+its rows stay. Only the row-focused section shows the `> ` row cursor.
+
+**Per-panel bottom-right shortcut row.** The row-focused panel renders its
+context-sensitive row-action keys right-justified at its bottom-right —
+**SELF:** `space beg · h hold · n/enter open`; **💬 / 🔁:** `n/enter open`.
+(`g`/`G` — manually start a remediation job for the focused SELF PR — also
+work whenever the SELF panel is row-focused, but are omitted from this
+compact row for space; they're documented in the full help overlay below.
+`n` is the universal opener on every panel: it opens the focused row's PR URL
+in your browser.)
+
+Per-row actions, by row-focused panel:
+
+- **SELF:** `space` toggles the [review-beg](../core/beg.md) flag on the
+  focused PR (opens the channel prompt on flag-on) · **`g`** starts a job
+  session for the focused PR **right now**, regardless of eligibility
+  (**`G`** forces past a hold) — it runs on the Jobs tab and lights the badge
+  (you stay on the Tracker) · **`h`** holds/unholds the focused PR · `enter`
+  (or `n`) opens the PR's URL.
+- **💬 / 🔁:** `enter` (or `n`) opens the focused PR's URL (read-only
+  otherwise, except `p`/`x` on a 🔁 row's review job under
+  [Rex](#hosting-job-sessions-in-rex)).
+
+Opening a URL uses `PANOPTICON_OPEN_CMD` when set (runs `bash -c "<cmd>
+<url>"`), else the OS opener (`open` on macOS, `xdg-open` elsewhere).
+
+**Global keys** work in either focus: `B` beg now (manual override) · `c`
+clear the pinned merged/closed rows · `d` beg-review panel · `J` Jira panel ·
+`r` refresh · `s` settings · `1`/`2`/`tab` switch tabs · `t` Jobs tab · `e`
+collector-error · `h`/`?` help · `q` quit. **`h` is context-sensitive:** it
+holds the focused PR only when the SELF panel is row-focused, and opens help
+everywhere else; **`?` always opens help**. (Clearing jobs — `x`/`X` — and
+pushing — `p` — live on the [Jobs tab](#jobs-tab-terminal-multiplexer).)
+
+**Pinned merged/closed.** A SELF/OTHERS PR that merges or closes shows as a dim
+`🔀`/`🚪 #n title (dropped)` row above the sections. These rows stay **pinned**
+across ticks and restarts (`$PANOPTICON_DIR/dropped.json`) until you press
+**`c`**. (The OS notification still fires once, on the tick it drops.)
+
+**Live-session indicator.** The pinned status line ends with `sessions: N
+live` — the number of remediation sessions currently running (`0` when
+idle). Cancelling or clearing an active job (`x`) kills its underlying
+process.
+
+**Scrolling.** The pinned header (tab bar, title, status) stays fixed; the
+sections below form one scrollable body clipped to the window height. A
+one-line indicator (`▲`/`▼` + the visible row span) always occupies the last
+body row and right-justifies the global key hints (dropping the
+lowest-value pieces first as the terminal narrows, down to `s · h · q`).
+Scroll with the mouse **wheel** (a full page, like `PgUp`/`PgDn`),
+`PgUp`/`PgDn`, or `Home`/`End` — these move only the scroll offset, never a
+cursor; `↑`/`↓` (`k`/`j`) are the sole cursor movers and auto-scroll the
+focused row into view. Clicking a SELF checkbox still works while scrolled
+(windowing runs before the mouse hit-test).
+
+## Help overlay (`h` / `?`)
+
+A full-screen overlay listing **every** key binding, the mouse actions, the
+context-specific overlay keys (Jobs/mux, channel-prompt, beg-review), and the
+glyph legend. Dismissed with `h`, `?`, `esc`, or `q`; `ctrl+c` still quits.
+Height-clipped and independently scrollable (`↑`/`↓`/`k`/`j` ·
+`PgUp`/`PgDn` · `Home`/`End` · wheel) when taller than the window; the
+collect timer keeps ticking underneath while it's open.
+
+## Settings screen (`s`)
+
+A full-screen overlay of editable runtime preferences. `↑`/`↓` (`k`/`j`) move
+the selection; `←`/`→` (or `enter`) change the selected value — enums cycle,
+toggles flip, numerics step, and the free-text `clone` row opens a text
+editor (`→`/`enter` to open, type a path, `enter` to save, empty to disable,
+`esc` to cancel). Dismiss with `s`, `esc`, or `q`. A footer shows a
+one-to-two sentence explanation of the currently-selected setting.
+
+| Setting | Type | Behavior |
+| --- | --- | --- |
+| `interval` | numeric | step ±60s, clamp `[60,3600]`; resets the countdown |
+| `autofix` | enum | `off` → `confirm` → `auto` — see [AutoFix modes](../core/jobs.md#autofix-modes--panopticon_autofix) |
+| `beg-send` | enum | `direct` → `draft` |
+| `max jobs` | numeric | step ±1, clamp `≥1` |
+| `model` | enum | `default` → `fable` → `opus` → `sonnet` → `haiku` — the `claude --model` new job sessions on your own PRs (and beg compose/send) start in; `default` passes no `--model`. A job keeps the model it started with, including on re-attach. A full model id from `PANOPTICON_FIX_MODEL` / `config.json` is honored but is not a step in the cycle |
+| `auto-review` | toggle | on (default) / off — start [re-review](../core/jobs.md#re-review-of-others-prs-kindreview) sessions on others' PRs that got a commit since your last review/comment. Off stops new ones; a running one is left alone |
+| `review model` | enum | `fable` → `opus` (default) → `sonnet` → `haiku`, for [re-review](../core/jobs.md#re-review-of-others-prs-kindreview) sessions on others' PRs only; set apart from `model` (`PANOPTICON_REVIEW_MODEL` / `config.json` `reviewModel`). There is no `default` step: unset means `opus` |
+| `jira` | enum | `auto` ↔ `approve` — how a merged SELF PR's Jira update lands: `auto` (default) applies it right away and falls back to approval for any write that does not go through; `approve` waits for your accept in the `J` panel every time. See [Jira updates for merged PRs](../core/jira.md) |
+| `auto-queue` | toggle | on (default) / off — add approved, unblocked SELF PRs that target `develop` to the merge queue. See [Merge queue for approved PRs](../core/mergequeue.md) |
+| `color` | toggle | on / off (affects rendering at once) |
+| `notifications` | toggle | on / off |
+| `padding` | numeric | step ±1, clamp `≥0` (affects rendering at once) |
+| `clone` | text | the local clone read with `git worktree list` for SELF worktree dirs (and passed to remediation sessions). `→`/`enter` opens an editor; a leading `~` is expanded; empty disables it |
+| `repo` | read-only | shown for reference |
+
+Every change is applied to the live app immediately (the next
+gather/render/dispatch uses it) **and** persisted to `config.json` (atomic
+temp+rename). At startup an exported env var still wins over the stored value;
+see [startup precedence](../core/README.md#startup-precedence).
+
+## Jobs tab (terminal multiplexer)
+
+The **Jobs** tab (`2` / `tab` / `t`) is where **each remediation job IS an
+interactive muxed session** — a real `claude --session-id <uuid>
+--append-system-prompt "<contract>" "<seed>"` (new job) or `claude --resume
+<id>` running under a **PTY** (`creack/pty`) with its output rendered by the
+**`charmbracelet/x/vt`** terminal emulator, so the session's actual TUI
+(colors, spinners, menus) renders inside panopticon. What starts a job, and
+what the session is told, is in [../core/jobs.md](../core/jobs.md). (When
+`watch` runs in a Rex pane, job sessions are Rex tabs instead and there is no
+Jobs tab — see [Hosting job sessions in Rex](#hosting-job-sessions-in-rex).)
+
+- **Auto-create (queue + badge).** On each collect tick, `dispatchJobs` feeds
+  the unchanged `EligibleJobs` decision (holds / drafts / `MaxJobs` / per-PR
+  priority) and creates a **background** muxed session per intent, added to
+  the registry **without switching tabs** — the `●N` badge on both tab
+  labels surfaces it.
+- **Layout.** A left **side-list** — the merged live-sessions ∪
+  detached-jobs list (see below), one row each (`> ● #1234 rebase  📄
+  ready`: the LIST cursor, a live `●` / exited `○` glyph, an unread `•` dot,
+  and the folded artifact status — `⏸ needs input` / `📄 ready — steer/push`
+  / `✅` / `⚠`) — beside a right **primary panel** rendering the focused
+  session, with its PR status line (`#num title review/merge/flags`) above
+  the emulator (a scratch shell shows none).
+- **Detached jobs.** A **detached job** is a `jobs.json` entry whose PR
+  number has **no live session** — a job whose session died, or one from a
+  prior panopticon run. It renders below the live rows as a dim `◌ #1234
+  rebase detached` row. `enter`/`→` **re-attaches** it (`claude --resume
+  <id>` under a fresh PTY — a detached job with no session id is a no-op,
+  clear it with `x`). `x` **removes** a detached job from the store
+  regardless of state; `X` sweeps the **terminal** detached ones too.
+- **Status artifact sweep.** A watched session writes a JSON status to
+  `PANOPTICON_STATUS_FILE`; a per-tick sweep folds `{glyph, summary, state}`
+  onto the job. This is the sole status home — the side-list and the
+  SELF-row inline glyph both read the folded `JobStore`.
+- **Two-level focus.** **LIST** — `↑/↓` (`k`/`j`) select · `enter`/`→` on a
+  live row focuses the terminal, on a detached row re-attaches it · **`p`
+  push** (inject a `--force-with-lease` push instruction into the selected
+  session's PTY) · **`x`** clear a terminal job / kill+drop a live one /
+  remove a detached job (any state) · **`X`** clear ALL terminal jobs
+  (including detached) · `+` add a scratch `$SHELL` pane · `1`/`2`/`tab`
+  switch tabs · `h`/`s`/`e` open the global overlays. **TERMINAL** — every
+  key & mouse event forwards to the session's PTY (**including** `1`/`2`/`tab`
+  — return to LIST focus first to switch tabs — `esc`, and bracketed paste);
+  the leader **`ctrl+b`** returns to LIST focus (`esc` is *not* a leader —
+  the muxed TUI, e.g. Claude Code, relies on it, so it's forwarded).
+  **`ctrl+q`** returns to the Tracker tab (sessions keep running); quitting
+  panopticon kills all sessions.
+- **Internals.** Per session: reader/drain/input/frame goroutines (emulator
+  access serialized; input drain also forwards the emulator's DSR/DA
+  auto-replies); only the focused session is re-rendered each frame (~40 Hz,
+  damage-coalesced); resize applies to both the emulator and `pty.Setsize`;
+  teardown SIGKILLs the process group.
+- Test seam: `PANOPTICON_MUX_CMD` (a `bash -c <stub>` under the PTY instead
+  of `claude`). `PANOPTICON_MUX_TRACE=<dir>` dumps raw PTY bytes, emulator
+  logs and rendered frames per session, for debugging the terminal pipeline.
+
+## Hosting job sessions in Rex
+
+When `watch` runs in a Rex pane, each job session is started as a block in
+Rex instead of in the in-process PTY multiplexer described above. Rex owns the
+terminal, rendering, focus and lifetime, so **there is no Jobs tab**, and the
+job keys move to the Tracker's SELF rows. Outside Rex nothing changes. The
+`rex` CLI driver is `../core/rexmux.go`; the host that uses it is `rexjobs.go`.
+
+`PANOPTICON_MUX_BACKEND` picks the backend:
+
+| Value | Job sessions run |
+|---|---|
+| unset / `auto` | in Rex when `watch` runs in a Rex pane (`REX_BLOCK` set and confirmed with `rex whoami`), else in the PTY mux. If Rex can't be used (no `rex` CLI, Rex not answering, a stale inherited `REX_BLOCK`), the jobs go to the PTY mux and the startup message says why. |
+| `pty` | in the PTY mux, even inside Rex. |
+| `rex` | in Rex, even outside a Rex pane. If Rex can't be reached, `watch` refuses to start rather than fall back. |
+
+Any other value is an error.
+
+- **Where.** Job blocks go to the first of:
+  1. the session named by `PANOPTICON_REX_SESSION`;
+  2. panopticon's own session, when `watch` runs in a Rex pane;
+  3. (`rex` only) a session labelled `panopticon-jobs`, created on first use.
+
+  Each job gets its own tab, labelled `#<PR> <kind>`, opened without taking
+  focus. (Split panes were tried and dropped: a column of jobs beside the
+  dashboard halves into unusable sizes.)
+- **Same command, same env.** The block runs the same `worktree -r … --
+  claude …` / `claude …` command (and `PANOPTICON_MUX_CMD` stub) the PTY mux
+  would, with the job env (`PANOPTICON_STATUS_FILE`, `PANOPTICON_SESSION_ID`, …)
+  passed explicitly, since Rex starts blocks from the login shell's environment.
+- **Record.** The job's block lives in `jobs.json` as `rexBlockId`, and the
+  Rex session it was started in as `rexSession`. A non-empty ID means the
+  session is running. Every later call (focus, push, close, liveness) is
+  scoped to that session, so a block ID, which Rex resolves only within its
+  session, still works when a later `watch` runs in a different session.
+- **Keys (SELF row; 🔁 row for a review job).** The tab bar and
+  `1`/`2`/`tab`/`t` are gone, and the row's inline job glyph shows the job's
+  state. A 🔁 row takes `p` and `x` only (review jobs start on their own).
+  - `g` (`G` past a hold) starts a job. On a PR whose job is active, `g`
+    instead focuses its tab, or resumes an ended session (`claude --resume`)
+    in a new one.
+  - `p` types the push instruction (for a review job, the post instruction)
+    into the job's tab and presses Enter.
+  - `x` closes the tab and clears the job.
+
+  `panopticon cancel` and checked-off auto-clear also close the tab. With no
+  Jobs tab, a `needs_input` question shows only in the job's own tab; the
+  SELF row's glyph shows the state.
+- **Exits.** panopticon follows `rex events` for its own hosting session. When a block's
+  program exits, the status artifact is folded first. A job still
+  queued/running/pushing after that is failed ("session exited (code N)
+  without reporting a status"). If the event stream drops, it is restarted
+  after 5s, and every hosted block is re-checked for exits missed in the gap.
+- **Quitting keeps them.** Unlike the PTY mux, quitting `watch` leaves
+  Rex-hosted sessions running. The next `watch` adopts every job whose block
+  `rex block ls` still lists, and reconciles the rest as usual. If that check
+  itself fails, jobs are left as they are and the startup message says so.
+  Jobs adopted from another session are found and driven there, but their
+  exits are not streamed; their status file is still folded every tick.
+- **Rex jobs seen from the PTY mux.** A `watch` on the PTY mux (outside Rex,
+  or `pty`) leaves jobs running in Rex alone. Their Jobs-tab rows show
+  `● #N kind (rex)` and count as live, and they are never failed as orphaned.
+  `enter` and `p` on them refuse with a hint to run `watch` in a Rex pane.
+  `x`, `panopticon cancel` and auto-clear close their Rex tab, when a `rex`
+  CLI is available. At startup, with `rex` available, jobs whose Rex tab is
+  gone are released and reconciled as usual. Without `rex`, they are left as
+  they are and the startup message says so.
+- **Notifications.** In a Rex pane, notifications go through Rex as well:
+  panopticon writes them to its own pane as OSC 777, and Rex posts them as
+  notifications from that pane. This follows from running in a Rex terminal, not
+  from `PANOPTICON_MUX_BACKEND`. See [Notifications](../core/README.md#notifications).
+- **Real-Rex test.** `PANOPTICON_REX_INTEGRATION=1 go test ./internal/core
+  -run AgainstRealRex` drives a real Rex server in a throwaway session
+  (launch, push, exit event, close).
+
+## Files
+
+```
+model.go      Model + messages + NewModel/Init/Update (tick + collect dispatch) + tab switching + RunWatch
+keys.go       key/mouse routing, section/row navigation, hold toggle (context-sensitive h), unseen tracking, help/error overlay keys
+dispatch.go   Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, checked-off clear, dropped sync
+begflow.go    beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
+jiraflow.go   merged-PR Jira flow: first-session dispatch (auto or prepare), J panel (apply/re-check/dismiss), stale-result guard
+queueflow.go  per-tick auto-enqueue (in-flight dedupe, attempt log prune/record, notify)
+settings.go   settings overlay (keys, apply, persist, panel) + clone prompt
+view.go       View/render/frame assembly, padding, scrolling, help + error panels
+wtstatus.go   SELF-row worktree states: worktreeStatusCmd/Msg, classifySelfWorktrees, line suffix
+frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and jira header indicators, inline job glyph on SELF rows, ✋ held marker, shared prStatusLine)
+mux.go        the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
+host.go       jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
+rexjobs.go    rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling
+```
