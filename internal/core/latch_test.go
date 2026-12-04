@@ -3,6 +3,7 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -127,5 +128,26 @@ func TestApplyReportedStatus(t *testing.T) {
 	got, ok := a.ApplyReportedStatus(j)
 	if !ok || got.State != JobReadyReview {
 		t.Fatalf("prepared status → ready_review/true, got %s ok=%v", got.State, ok)
+	}
+}
+
+// TestApplyReportedStatusUnchangedReport: a status file outlives its report, so the sweep
+// folds the same report every tick. Only the first fold is a change; later ones must say
+// "unchanged" so the caller does not re-Put (and restamp UpdatedAt on) the job.
+func TestApplyReportedStatusUnchangedReport(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	if err := os.WriteFile(a.StatusFilePath(42), []byte(`{"status":"failed","summary":"buildkite tools denied"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j, ok := a.ApplyReportedStatus(Job{Number: 42, Kind: "ci", State: JobRunning})
+	if !ok || j.State != JobFailed {
+		t.Fatalf("first fold should fail the job and report a change: ok=%v %+v", ok, j)
+	}
+	again, ok := a.ApplyReportedStatus(j)
+	if ok {
+		t.Errorf("re-folding the same report must report no change")
+	}
+	if !reflect.DeepEqual(again, j) {
+		t.Errorf("re-folding the same report must leave the job alone:\n got %+v\nwant %+v", again, j)
 	}
 }

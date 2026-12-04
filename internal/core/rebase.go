@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 )
@@ -495,12 +496,18 @@ func (a *App) readJobStatus(number int) (fixStatus, bool) {
 }
 
 // ApplyReportedStatus reads the job's status file (if the watched muxed session wrote
-// one) and applies it, returning the updated job and whether a status was present. Used
-// by the per-tick artifact sweep so a session that reports a terminal status (e.g.
+// one) and applies it, returning the updated job and whether applying it changed the job.
+// Used by the per-tick artifact sweep so a session that reports a terminal status (e.g.
 // "prepared"/"resolved" on a no-change run) flips the row live.
+//
+// A status file outlives the report it carries, so the sweep folds the same report every
+// tick. Reporting that as a change would have the caller re-Put the job, which restamps
+// UpdatedAt, and a terminal job would then never age past jobDebounce to be re-dispatched.
 func (a *App) ApplyReportedStatus(j Job) (Job, bool) {
-	if st, ok := a.readJobStatus(j.Number); ok {
-		return a.applyFixOutcome(j, st), true
+	st, ok := a.readJobStatus(j.Number)
+	if !ok {
+		return j, false
 	}
-	return j, false
+	nj := a.applyFixOutcome(j, st)
+	return nj, !reflect.DeepEqual(nj, j)
 }
