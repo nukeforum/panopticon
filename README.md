@@ -4,7 +4,7 @@ Panopticon is a single-binary GitHub PR watcher with a stable full-screen TUI
 (`watch`), a one-shot stdout mode (`poll`), a baseline `start`, and a cron
 `stop`. On each tick it gathers PR facts **natively from `gh`**, derives the
 tables/flags/notifications from a deterministic diff against the last snapshot,
-fires macOS notifications, and persists state — so you get one dashboard that
+fires desktop notifications (through Rex when it runs in a Rex pane), and persists state — so you get one dashboard that
 tells you which of your own PRs need a rebase, are failing CI, or have review
 feedback sitting in your court, plus which PRs you're reviewing that got new
 commits. Optionally it can dispatch an interactive `claude` session per PR to
@@ -995,6 +995,10 @@ Any other value is an error.
   CLI is available. At startup, with `rex` available, jobs whose Rex tab is
   gone are released and reconciled as usual. Without `rex`, they are left as
   they are and the startup message says so.
+- **Notifications.** In a Rex pane, notifications go through Rex as well:
+  panopticon writes them to its own pane as OSC 777, and Rex posts them as
+  notifications from that pane. This follows from running in a Rex terminal, not
+  from `PANOPTICON_MUX_BACKEND`. See [Notifications](#notifications).
 - **Real-Rex test.** `PANOPTICON_REX_INTEGRATION=1 go test ./internal/core
   -run AgainstRealRex` drives a real Rex server in a throwaway session
   (launch, push, exit event, close).
@@ -1108,6 +1112,7 @@ of `start`/`watch`/`poll`. All fields except `intervalSeconds`/`repo` are
 | `PANOPTICON_AUTOQUEUE` | `0` = do not add approved PRs to the merge queue; any other non-empty value turns it on. Overrides the settings-screen `auto-queue` row / `config.json` `autoQueue`. Default on. |
 | `PANOPTICON_JIRA_CMD` | Stub for the Jira prepare/auto/apply sessions (test seam): runs `bash -c <stub>` instead of `claude`, with `PANOPTICON_JIRA_PHASE` / `_KEY` / `_PR` / `_PREDICTED`, the guard's `PANOPTICON_JIRA_GUARD_PHASE` / `_KEY` / `_PLAN`, and `PANOPTICON_STATUS_FILE` for its reply. |
 | `PANOPTICON_NOTIFY` | `0` = dry-run notifications. Default `1` (fire). |
+| `PANOPTICON_NOTIFIER` | Notification channel: `auto` (default: `rex` in a Rex terminal, else `terminal-notifier`, else `osascript`) \| `rex` \| `terminal-notifier` \| `osascript` \| `none`. See [Notifications](#notifications). Any other value is an error. |
 | `PANOPTICON_COLOR` | Bright-green changed rows / colored glyphs. Unset = auto (TTY on, pipe off); `1` forces on; `0` disables. |
 | `PANOPTICON_HYPERLINKS` | Clickable OSC 8 PR links. Same gating as `PANOPTICON_COLOR`. |
 | `PANOPTICON_PADDING` | `watch` outer margin. Unset = default (2-col gutter, 1 blank row top/bottom); a positive integer sets the gutter; `0` disables. `poll` is always unpadded. |
@@ -1137,11 +1142,29 @@ run, raw JSON, and the computed fact count to `panopticon-debug.log`. That is
 
 ### Notifications
 
-One notification per changed item, CLI-derived from the deterministic diff.
-Fired only on change-cycles; silent on steady state. Mechanism (detected
-once, at startup): `terminal-notifier` if on PATH — clickable, opens the PR
-(`-open <url> -group panopticon-<n>`); else `osascript`; else a stderr
-warning + report-only. `PANOPTICON_NOTIFY=0` dry-runs (prints the command
+One notification per changed item, CLI-derived from the deterministic diff,
+plus one when a job starts waiting on input and one per merge-queue attempt.
+Fired only on change-cycles; silent on steady state.
+
+The channel is pluggable (`core.Notifier`) and chosen once, at startup, by
+`PANOPTICON_NOTIFIER`:
+
+| Value | Channel |
+|---|---|
+| unset / `auto` | `rex` when panopticon's stdout is a Rex terminal (`REX_BLOCK` set and stdout a TTY), else `terminal-notifier` if on `PATH`, else `osascript`, else none (a stderr warning, report-only). |
+| `rex` | Rex terminal notifications: an OSC 777 sequence (`ESC ] 777 ; notify ; <title> ; <body> BEL`) written to the Rex terminal panopticon runs in. Rex posts it as a native notification from that pane, under Rex's notification settings. The title is the headline (`✅ #12 approved`), the body the PR title or job question. OSC 777 has no URL or group, so the notification does not open the PR and does not replace an earlier one. Control characters in either field become spaces, and `;` in the title becomes `,`. Needs a Rex server that handles terminal notifications (Rex 1.0+; a 0.1 preview server ignores the sequence, so nothing is shown). |
+| `terminal-notifier` | Clickable, opens the PR (`-open <url> -group panopticon-<n>`). |
+| `osascript` | `display notification`; no URL or group. |
+| `none` | No notifications, and no warning. |
+
+Any other value is an error and panopticon refuses to start. Naming a
+channel uses it unconditionally (`rex` outside Rex writes the sequence to
+whatever terminal stdout is). Under `watch`, the `rex` channel's bytes go
+through the Bubble Tea program's output (`tea.RawMsg`), so they reach the
+terminal between frames, never inside one. A failed send does not stop the
+cycle; with `--debug` it is logged to `panopticon-debug.log`.
+
+`PANOPTICON_NOTIFY=0` dry-runs (prints the channel's command or sequence
 instead of firing); in the TUI, dry-run prints are suppressed (`watch`
 redirects `Out` to `io.Discard`) so they never corrupt the frame.
 
@@ -1200,7 +1223,7 @@ internal/core/               framework-independent logic (unit-tested)
   gather.go                 native gh gather (SELF pr list + batched detail/waitingFeedback graphql w/ pr-view overflow fallback, OTHERS search+graphql), bot detection, gh runner (transient retry)
   diag.go                   last-error + debug-log helpers
   derive.go                 facts -> render + persistence model (+ DirtySelf/CIFailures/FeedbackSelf/QueueReady)
-  notify.go                 notification command construction + firing
+  notify.go                 pluggable notification channels (Notifier: rex OSC 777, terminal-notifier, osascript, none) + firing
   state.go                  atomic state/config IO, merged/closed disposition
   lock.go                   single-writer flock on PANOPTICON_DIR + cancel-request handoff to a running watch
   stores.go                 CheckStores: refuse to run over a present-but-corrupt persisted file

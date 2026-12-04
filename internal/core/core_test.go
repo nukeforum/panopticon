@@ -306,25 +306,30 @@ func TestDeriveStateShapeMinusTitleURL(t *testing.T) {
 
 // ---- notifications ---------------------------------------------------------
 
-func TestDryRunNotifyLine(t *testing.T) {
-	tn := DryRunNotifyLine("terminal-notifier", "✅ #1 approved", "My PR", "https://x", "1")
+func TestDryRunLines(t *testing.T) {
+	n := Notification{Subtitle: "✅ #1 approved", Message: "My PR", URL: "https://x", Group: "1"}
+	tn := terminalNotifier{}.DryRun(n)
 	if !strings.Contains(tn, `terminal-notifier -title "Panopticon" -subtitle "✅ #1 approved"`) ||
 		!strings.Contains(tn, `-open "https://x" -group "panopticon-1"`) {
 		t.Errorf("terminal-notifier dry line wrong: %s", tn)
 	}
-	os := DryRunNotifyLine("osascript", "sub", "msg", "url", "2")
+	os := osascriptNotifier{}.DryRun(Notification{Subtitle: "sub", Message: "msg"})
 	if !strings.Contains(os, `osascript -e 'display notification "msg" with title "Panopticon" subtitle "sub"'`) {
 		t.Errorf("osascript dry line wrong: %s", os)
 	}
-	none := DryRunNotifyLine("", "sub", "msg", "url", "3")
+	none := noNotifier{}.DryRun(Notification{Subtitle: "sub", Message: "msg"})
 	if !strings.Contains(none, "(no notifier) sub — msg") {
 		t.Errorf("no-notifier dry line wrong: %s", none)
+	}
+	rex := (&RexNotifier{}).DryRun(Notification{Subtitle: "a;b", Message: "m"})
+	if !strings.Contains(rex, `rex OSC 777 title "a,b" body "m"`) {
+		t.Errorf("rex dry line wrong: %s", rex)
 	}
 }
 
 func TestFireNotificationsDryRun(t *testing.T) {
 	var buf bytes.Buffer
-	a := &App{Out: &buf, Notifier: "terminal-notifier", NotifyEnabled: false}
+	a := &App{Out: &buf, Notifier: terminalNotifier{}, NotifyEnabled: false}
 	rm := RenderModel{Notifications: []Notif{{Emoji: "🆕", Number: 5, Title: "New", URL: "u", Message: "opened"}}}
 	a.FireNotifications(rm)
 	if !strings.Contains(buf.String(), `-subtitle "🆕 #5 opened"`) || !strings.Contains(buf.String(), `-group "panopticon-5"`) {
@@ -337,7 +342,7 @@ func TestFireNotificationsDryRun(t *testing.T) {
 // notifications), carrying the job's question as the message.
 func TestNotifyJobNeedsInputDryRun(t *testing.T) {
 	var buf bytes.Buffer
-	a := &App{Out: &buf, Notifier: "terminal-notifier", NotifyEnabled: false, Repo: "acme/widgets"}
+	a := &App{Out: &buf, Notifier: terminalNotifier{}, NotifyEnabled: false, Repo: "acme/widgets"}
 	j := Job{Number: 42, Kind: "rebase", State: JobNeedsInput, Question: "keep or drop the vendored patch?"}
 	a.NotifyJobNeedsInput(j)
 	out := buf.String()

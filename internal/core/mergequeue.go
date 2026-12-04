@@ -157,5 +157,5 @@ func (a *App) NotifyEnqueued(c QueueCandidate, err error) {
 	if err != nil {
 		subtitle = fmt.Sprintf("⚠️ #%d could not join the merge queue", c.Number)
 	}
-	a.notify(subtitle, c.Title, c.URL, "queue-"+itoa(c.Number))
+	a.notify(Notification{Subtitle: subtitle, Message: c.Title, URL: c.URL, Group: "queue-" + itoa(c.Number)})
 }

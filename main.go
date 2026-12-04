@@ -218,7 +218,10 @@ Env: PANOPTICON_DIR, PANOPTICON_REPO, PANOPTICON_GH, PANOPTICON_BOT_LOGINS,
      "today" override for beg guards), PANOPTICON_MUX_CMD / PANOPTICON_BEG_CMD (test seams),
      PANOPTICON_COLLECT_CMD (facts-JSON override / test seam),
      PANOPTICON_WORKTREE_CMD (worktree-list override / test seam),
-     PANOPTICON_DISPOSITION_CMD, PANOPTICON_NOTIFY, PANOPTICON_COLOR,
+     PANOPTICON_DISPOSITION_CMD, PANOPTICON_NOTIFY,
+     PANOPTICON_NOTIFIER (auto [default: rex in a Rex terminal, else
+     terminal-notifier, else osascript] | rex | terminal-notifier | osascript | none),
+     PANOPTICON_COLOR,
      PANOPTICON_HYPERLINKS, PANOPTICON_PADDING, PANOPTICON_DEBUG.
 `
 
@@ -259,8 +262,12 @@ func main() {
 	}
 
 	a := core.NewApp(isTerminal(os.Stdout), false)
-	if a.Notifier == "" {
-		fmt.Fprintln(os.Stderr, "panopticon: warning — neither terminal-notifier nor osascript found; notifications disabled (report-only).")
+	if a.NotifierErr != nil {
+		fmt.Fprintf(os.Stderr, "panopticon: %s\n", a.NotifierErr.Error())
+		os.Exit(1)
+	}
+	if a.Notifier.Name() == core.NotifierNone && os.Getenv("PANOPTICON_NOTIFIER") != core.NotifierNone {
+		fmt.Fprintln(os.Stderr, "panopticon: warning — not in a Rex terminal and neither terminal-notifier nor osascript found; notifications disabled (report-only).")
 	}
 
 	var code int
