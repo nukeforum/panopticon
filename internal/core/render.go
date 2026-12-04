@@ -12,7 +12,7 @@ const KeyBlock = `Key:
 review  ✅ approved · 🔴 changes requested · ✉️ waiting feedback · 👀 awaiting review
 merge   🟢 clean · ⛔ blocked · 💥 conflict · 🟡 unstable · ❔ unknown
 flags   🕒 stale (≥18h) · ❌ failing CI · 📝 draft · ✋ held (no auto-remediation; drafts auto-held)
-marks   bright green = changed this cycle · muted row background = SELF PR associated with the focused Jobs row · 🔀 merged (dropped) · 🚪 closed/unmerged (dropped)`
+marks   bright green = changed this cycle · 🔀 merged (dropped) · 🚪 closed/unmerged (dropped)`
 
 // Link wraps visible text in an OSC 8 hyperlink to url when hyperlinks are on.
 // The escapes are zero-width so callers size the visible text first.

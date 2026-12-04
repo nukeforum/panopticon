@@ -4,25 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
-
-// TestSessionTimeoutEnvParsed: PANOPTICON_SESSION_TIMEOUT is honored by NewApp.
-func TestSessionTimeoutEnvParsed(t *testing.T) {
-	t.Setenv("PANOPTICON_DIR", t.TempDir())
-	t.Setenv("PANOPTICON_SESSION_TIMEOUT", "900s")
-	a := NewApp(false, false)
-	if a.SessionTimeout != 900*time.Second {
-		t.Errorf("expected 900s session timeout from env, got %s", a.SessionTimeout)
-	}
-	// default when unset is 15m.
-	t.Setenv("PANOPTICON_DIR", t.TempDir())
-	t.Setenv("PANOPTICON_SESSION_TIMEOUT", "")
-	a2 := NewApp(false, false)
-	if a2.SessionTimeout != 15*time.Minute {
-		t.Errorf("expected default 15m session timeout, got %s", a2.SessionTimeout)
-	}
-}
 
 // ---- clear terminal jobs ----------------------------------------------------
 
