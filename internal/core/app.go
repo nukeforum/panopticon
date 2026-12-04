@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"time"
 )
 
 // App carries the resolved runtime context (paths, repo/login, render gating,
@@ -58,10 +57,6 @@ type App struct {
 	// AutoReview dispatches re-review jobs on OTHERS PRs with commits since my last
 	// review/comment (kind "review"; see EligibleJobs). Default on (PANOPTICON_AUTOREVIEW).
 	AutoReview bool
-
-	// SessionTimeout is the PANOPTICON_SESSION_TIMEOUT preference (default 15m). Retained
-	// as a runtime knob; interactive muxed sessions run until the child exits.
-	SessionTimeout time.Duration
 
 	Out io.Writer // stdout sink (overridable in tests)
 	Err io.Writer // stderr sink
@@ -205,14 +200,6 @@ func NewApp(isTTY, debugFlag bool) *App {
 	if v := os.Getenv("PANOPTICON_PADDING"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			a.Padding = n
-		}
-	}
-
-	// session timeout: env > 15m.
-	a.SessionTimeout = 15 * time.Minute
-	if v := os.Getenv("PANOPTICON_SESSION_TIMEOUT"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			a.SessionTimeout = d
 		}
 	}
 	return a

@@ -1,7 +1,8 @@
-// Package core holds the framework-independent logic ported from panopticon.sh:
-// interval parsing, repo resolution, the collector pipeline (unwrap / fence-strip
-// / brace-slice / balance-repair / schema-guard / bounded retry), the facts->
-// derive transform, notification construction, and state/config persistence.
+// Package core holds panopticon's framework-independent logic: interval parsing,
+// repo resolution, the native gh gather, the facts->derive transform,
+// notification construction, and state/config persistence, plus the remediation
+// jobs, review-beg, Jira and merge-queue features built on them. See README.md
+// in this directory.
 //
 // None of this imports Bubble Tea; the TUI (package tui) and main both build on it.
 package core
