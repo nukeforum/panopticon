@@ -784,7 +784,7 @@ func RunWatch(a *core.App, args []string) int {
 	a.Interval = interval
 
 	// Suppress dry-run notification prints in the TUI (they would corrupt the
-	// frame). Real notifications still fire via terminal-notifier/osascript.
+	// frame). Real notifications still go out through the notifier.
 	a.Out = io.Discard
 
 	// Initialize the global bubblezone manager before building the program so the
@@ -812,9 +812,28 @@ func RunWatch(a *core.App, args []string) int {
 	// styled output emits deterministic SGR regardless of TTY detection. Per-call gating
 	// on a.Color still yields zero SGR when PANOPTICON_COLOR is off (render() emits none).
 	p := tea.NewProgram(m, tea.WithColorProfile(colorprofile.ANSI256))
+	// The Rex notifier's escape sequences must not land in the middle of a frame, so
+	// they go to the terminal through the program's own output (programOutput).
+	if rn, ok := a.Notifier.(*core.RexNotifier); ok {
+		rn.W = programOutput{p}
+	}
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(a.Err, "panopticon: watch error: %s\n", err.Error())
 		return 1
 	}
 	return 0
+}
+
+// programOutput writes raw bytes to the terminal through a running Bubble Tea program:
+// each Write becomes a tea.RawMsg, which the program appends to its output buffer under
+// the same lock its renderer uses, so the bytes arrive between frames. Writes come from
+// Update (the notifier is called on the event loop), and the program's message channel
+// is unbuffered, so the send runs on its own goroutine; it returns once the program
+// takes the message or quits.
+type programOutput struct{ p *tea.Program }
+
+func (o programOutput) Write(b []byte) (int, error) {
+	msg := tea.RawMsg{Msg: string(b)}
+	go o.p.Send(msg)
+	return len(b), nil
 }

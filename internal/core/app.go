@@ -3,7 +3,6 @@ package core
 import (
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -24,7 +23,8 @@ type App struct {
 	MeDisp   string
 	Interval int
 
-	Notifier      string // "terminal-notifier" | "osascript" | ""
+	Notifier      Notifier // the notification channel (PANOPTICON_NOTIFIER; see ResolveNotifier)
+	NotifierErr   error    // an unusable PANOPTICON_NOTIFIER; Notifier is then none. main refuses to start on it.
 	Hyperlinks    bool
 	Color         bool
 	Debug         bool
@@ -95,7 +95,10 @@ func NewApp(isTTY, debugFlag bool) *App {
 
 	a.Debug = debugFlag || os.Getenv("PANOPTICON_DEBUG") == "1"
 	a.Hyperlinks = gate(os.Getenv("PANOPTICON_HYPERLINKS"), isTTY)
-	a.Notifier = detectNotifier()
+	// notifier: PANOPTICON_NOTIFIER > auto (Rex in a Rex terminal, else the OS notifiers).
+	if a.Notifier, a.NotifierErr = ResolveNotifier(os.Getenv("PANOPTICON_NOTIFIER"), InRexTerminal(isTTY), os.Stdout); a.NotifierErr != nil {
+		a.Notifier = noNotifier{}
+	}
 
 	// color: env > config > TTY default.
 	colorDefault := isTTY
@@ -242,16 +245,6 @@ func gate(env string, isTTY bool) bool {
 	default:
 		return isTTY
 	}
-}
-
-func detectNotifier() string {
-	if _, err := exec.LookPath("terminal-notifier"); err == nil {
-		return "terminal-notifier"
-	}
-	if _, err := exec.LookPath("osascript"); err == nil {
-		return "osascript"
-	}
-	return ""
 }
 
 // ResolveContext pins REPO/REPO_DISP and resolves the user login (cwd-independent).
