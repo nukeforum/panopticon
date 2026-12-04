@@ -151,3 +151,28 @@ func TestMergedClosedPinnedUntilC(t *testing.T) {
 }
 
 func itoaT(n int) string { return strconv.Itoa(n) }
+
+// TestSweepKeepsUpdatedAtForUnchangedReport: a terminal job whose status file is still on
+// disk must keep its UpdatedAt across sweeps. Re-stamping it every tick kept the job
+// younger than jobDebounce forever, so its PR was never dispatched again.
+func TestSweepKeepsUpdatedAtForUnchangedReport(t *testing.T) {
+	a, _ := seedMuxApp(t, "")
+	m := NewModel(a, 0, 600)
+	const old = "2026-01-01T00:00:00Z"
+	m.jobs.Jobs["41"] = core.Job{Number: 41, Kind: "ci", State: core.JobFailed, UpdatedAt: old,
+		Summary: "buildkite tools denied", Error: "session reported failure: buildkite tools denied"}
+	if err := os.WriteFile(a.StatusFilePath(41), []byte(`{"status":"failed","summary":"buildkite tools denied"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m.sweepArtifacts()
+	m.sweepArtifacts()
+
+	j, ok := m.jobs.Get(41)
+	if !ok || j.State != core.JobFailed {
+		t.Fatalf("#41 should stay failed: ok=%v %+v", ok, j)
+	}
+	if j.UpdatedAt != old {
+		t.Errorf("an unchanged report must not restamp UpdatedAt: got %s, want %s", j.UpdatedAt, old)
+	}
+}
