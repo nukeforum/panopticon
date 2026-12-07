@@ -585,6 +585,9 @@ func TestServicePlist(t *testing.T) {
 		"<key>PATH</key>\n\t\t<string>/opt/sdk/platform-tools:/usr/bin</string>",
 		"<key>ATC_CONFIG</key>\n\t\t<string>/tmp/a&amp;b.json</string>", // escaped, or the plist does not parse
 		"<key>KeepAlive</key>\n\t<true/>",
+		// An emulator the recycler restarts inherits both of these from the job.
+		"<key>ProcessType</key>\n\t<string>Interactive</string>",
+		"<key>AbandonProcessGroup</key>\n\t<true/>",
 		"<string>" + e.path("serve.log") + "</string>",
 	} {
 		if !strings.Contains(plist, want) {

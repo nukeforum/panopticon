@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -68,7 +70,9 @@ func (realWorld) Run(timeout time.Duration, argv ...string) (string, error) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		// Name the command: under load it is ps or adb that runs out of time, and the
+		// event log should say which.
+		return "", fmt.Errorf("%s did not answer within %s", strings.Join(argv, " "), timeout)
 	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {

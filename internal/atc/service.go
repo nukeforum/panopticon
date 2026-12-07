@@ -25,6 +25,11 @@ func (e *Env) serviceLogPath() string { return e.path("serve.log") }
 // servicePlist is the launchd job for binary. launchd starts jobs with a bare PATH, and
 // the services call adb, so the caller's PATH is carried over, along with ATC's own
 // location settings when they are set.
+//
+// The recycler restarts emulators, which then run as this job's children and inherit
+// how launchd treats it. So the job is Interactive (a Background job's emulator runs at
+// background priority and takes minutes to boot), and its process group is abandoned
+// when the job stops (or stopping the services would kill every emulator they restarted).
 func (e *Env) servicePlist(binary string) string {
 	text := func(s string) string {
 		var b strings.Builder
@@ -57,7 +62,9 @@ func (e *Env) servicePlist(binary string) string {
 	<key>KeepAlive</key>
 	<true/>
 	<key>ProcessType</key>
-	<string>Background</string>
+	<string>Interactive</string>
+	<key>AbandonProcessGroup</key>
+	<true/>
 	<key>StandardOutPath</key>
 	<string>%s</string>
 	<key>StandardErrorPath</key>
