@@ -1,0 +1,1194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ATC board</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --text: #191919; --text2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+  --good-text: #006c10;
+  --deny-bg: rgba(251,179,21,0.16); --stop-bg: rgba(241,138,89,0.20); --error-bg: rgba(220,60,61,0.16);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --text: #efefef; --text2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
+    --good-text: #53c556;
+    --deny-bg: rgba(251,179,21,0.14); --stop-bg: rgba(241,138,89,0.18); --error-bg: rgba(220,60,61,0.22);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 16px 20px 40px; background: var(--page); color: var(--text);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 8px; }
+h3 { font-size: 12px; margin: 0 0 4px; color: var(--text2); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.top { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.top .sub { color: var(--text2); }
+#stale { display: none; margin: 0 0 10px; padding: 8px 12px; border-radius: 6px; font-weight: 600;
+  background: var(--error-bg); border: 1px solid var(--critical); }
+#stale.on { display: block; }
+#notices { margin: 0 0 10px; padding: 6px 12px; border-radius: 6px; background: var(--deny-bg);
+  border: 1px solid var(--warning); display: none; }
+#notices.on { display: block; }
+#notices div + div { margin-top: 2px; }
+main.dim { opacity: .55; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.tile, section { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.tile { padding: 10px 12px; }
+.tile .label { color: var(--text2); font-size: 12px; }
+.tile .value { font-size: 24px; font-weight: 600; line-height: 1.25; }
+.tile .value small { font-size: 14px; font-weight: 400; color: var(--text2); }
+.tile .note { color: var(--text2); font-size: 12px; }
+section { padding: 12px 14px; margin-bottom: 14px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 18px; }
+.scroll { overflow: auto; }
+#events-box { max-height: 420px; }
+#tune-table-box, .table-box { max-height: 260px; }
+.legend i.ring { width: 10px; height: 10px; border: 2px solid; border-radius: 50%; }
+.legend .none { font-style: italic; }
+.legend i.diamond { width: 8px; height: 8px; border: 0; transform: rotate(45deg); margin: 0 7px 0 2px; }
+.badge { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 0 6px; border-radius: 9px; border: 1px solid var(--axis); white-space: nowrap; }
+.sub { color: var(--text2); font-size: 12px; }
+.def { color: var(--text2); font-size: 12px; margin: 8px 0 0; max-width: 110ch; }
+.meter { position: relative; width: 120px; height: 8px; background: var(--grid); border-radius: 4px; margin: 4px 0 3px; }
+.meter .fill { height: 100%; border-radius: 4px; background: var(--series-1); }
+.meter.over .fill { background: var(--critical); }
+.meter .mark { position: absolute; top: -3px; bottom: -3px; left: 66.67%; width: 2px; background: var(--text2); }
+.st-ok .dot { color: var(--good); }
+.st-due .dot, .st-failed .dot { color: var(--critical); }
+.st-restarting .dot { color: var(--serious); }
+.st-unknown { font-weight: 400; color: var(--text2); }
+.head { display: flex; align-items: baseline; gap: 14px; min-width: 0; }
+.head h2 { margin: 0; flex: none; }
+.toggle { font: inherit; color: inherit; background: none; border: 0; padding: 2px 6px 2px 0; margin: 0; cursor: pointer; text-align: left; border-radius: 4px; }
+.toggle:hover .chev { color: var(--text); }
+.toggle:focus-visible, .top button:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+.chev { display: inline-block; width: 1.2em; color: var(--text2); }
+.summary { flex: 1; min-width: 0; display: flex; gap: 16px; align-items: center; white-space: nowrap; overflow: hidden; color: var(--text2); font-size: 13px; }
+.summary[hidden], .body[hidden] { display: none; }
+.summary .alert { flex: none; color: var(--text); font-weight: 600; padding: 0 7px; border-radius: 4px; background: var(--error-bg); box-shadow: inset 3px 0 0 var(--critical); }
+.summary .part { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.summary .item { flex: none; }
+.summary .item b { color: var(--text); font-weight: 600; }
+.summary svg { vertical-align: -4px; margin: 0 2px; }
+.body { margin-top: 8px; }
+section.collapsed { padding-top: 7px; padding-bottom: 7px; }
+.top button { font: inherit; font-size: 12px; color: var(--text2); background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 2px 9px; cursor: pointer; }
+.top .spacer { flex: 1; }
+table { border-collapse: collapse; width: 100%; }
+th { text-align: left; font-size: 12px; font-weight: 600; color: var(--text2); padding: 4px 10px 4px 0;
+  border-bottom: 1px solid var(--axis); position: sticky; top: 0; background: var(--surface); white-space: nowrap; }
+td { padding: 4px 10px 4px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+td.time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.muted { color: var(--text2); }
+.empty { color: var(--text2); padding: 6px 0; }
+.state { white-space: nowrap; font-weight: 600; }
+.state .dot { display: inline-block; width: 1.1em; }
+.st-held .dot { color: var(--critical); }
+.st-reserved .dot { color: var(--serious); }
+.st-free .dot, .st-parked .dot { color: var(--good); }
+.st-lapsed, .st-gone { font-weight: 400; color: var(--text2); }
+.bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; }
+.bar h2 { margin: 0; }
+.bar label { color: var(--text2); }
+input[type=search] { font: inherit; padding: 3px 8px; min-width: 240px; border: 1px solid var(--axis);
+  border-radius: 6px; background: var(--surface); color: var(--text); }
+tr.ev-deny td { background: var(--deny-bg); }
+tr.ev-stop td { background: var(--stop-bg); }
+tr.ev-error td { background: var(--error-bg); }
+tr.ev-deny td:first-child { box-shadow: inset 3px 0 0 var(--warning); }
+tr.ev-stop td:first-child { box-shadow: inset 3px 0 0 var(--serious); }
+tr.ev-error td:first-child { box-shadow: inset 3px 0 0 var(--critical); }
+tr[class^="ev-"] td:first-child { padding-left: 8px; }
+tr[class^="ev-"] td.evname { font-weight: 700; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; color: var(--text2); font-size: 12px; }
+.legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 5px; }
+.legend i.dash { border-top-style: dashed; }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; outline: none; }
+.chart svg:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+.chart text { fill: var(--text2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart text.ptitle { fill: var(--text); font-size: 12px; font-weight: 600; }
+.tip { position: absolute; top: 0; display: none; pointer-events: none; background: var(--surface);
+  border: 1px solid var(--axis); border-radius: 6px; padding: 6px 10px; font-size: 12px; white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+.tip .t { font-weight: 600; margin-bottom: 2px; }
+.tip .row i { display: inline-block; width: 12px; border-top: 2px solid; vertical-align: middle; margin-right: 6px; }
+.tip .row i.dash { border-top-style: dashed; }
+.tip .row b { display: inline-block; min-width: 2.6em; margin-right: 4px; }
+.tip .row span { color: var(--text2); }
+details { margin-top: 8px; }
+summary { cursor: pointer; color: var(--text2); }
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>ATC board</h1>
+  <span class="sub" id="refreshed">loading…</span>
+  <span class="spacer"></span>
+  <button type="button" id="expand-all">Expand all</button>
+  <button type="button" id="collapse-all">Collapse all</button>
+</div>
+<div id="stale" role="alert"></div>
+<div id="notices"></div>
+
+<main id="main">
+<div class="tiles" id="tiles"></div>
+
+<section id="sec-builds">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-builds" aria-expanded="true" aria-controls="body-builds"><span class="chev" id="chev-builds" aria-hidden="true">▾</span>Builds</button></h2>
+    <div class="summary" id="sum-builds" hidden></div>
+  </div>
+  <div class="body" id="body-builds">
+    <div class="cols">
+      <div><h3 id="running-title">Running</h3><div class="scroll" id="running"></div></div>
+      <div><h3 id="bq-title">Waiting for a general build slot</h3><div class="scroll" id="build-queue"></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="sec-lane">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-lane" aria-expanded="true" aria-controls="body-lane"><span class="chev" id="chev-lane" aria-hidden="true">▾</span>Module-build lane</button></h2>
+    <div class="summary" id="sum-lane" hidden></div>
+  </div>
+  <div class="body" id="body-lane">
+    <h3 id="lane-title">Module-build lane</h3><div id="lane-note" class="sub"></div><div class="scroll" id="lane"></div>
+  </div>
+</section>
+
+<section id="sec-emulators">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-emulators" aria-expanded="true" aria-controls="body-emulators"><span class="chev" id="chev-emulators" aria-hidden="true">▾</span>Emulators</button></h2>
+    <div class="summary" id="sum-emulators" hidden></div>
+  </div>
+  <div class="body" id="body-emulators">
+    <div class="scroll" id="emulators"></div>
+  </div>
+</section>
+
+<section id="sec-restarts">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-restarts" aria-expanded="true" aria-controls="body-restarts"><span class="chev" id="chev-restarts" aria-hidden="true">▾</span>Recent emulator restarts</button></h2>
+    <div class="summary" id="sum-restarts" hidden></div>
+  </div>
+  <div class="body" id="body-restarts">
+    <div class="scroll table-box" id="restarts"></div>
+    <p class="def" id="restart-def"></p>
+  </div>
+</section>
+
+<section id="sec-memory">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-memory" aria-expanded="true" aria-controls="body-memory"><span class="chev" id="chev-memory" aria-hidden="true">▾</span>Emulator memory over time</button></h2>
+    <div class="summary" id="sum-memory" hidden></div>
+  </div>
+  <div class="body" id="body-memory">
+    <div class="bar"><span class="muted" id="mem-range"></span></div>
+    <div class="chart"><div id="mem-svg"></div><div class="tip" id="mem-tip"></div></div>
+    <p class="def" id="mem-def"></p>
+    <details>
+      <summary>Measurements as a table</summary>
+      <div class="scroll table-box"><div id="mem-table"></div></div>
+    </details>
+  </div>
+</section>
+
+<section id="sec-worktrees">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-worktrees" aria-expanded="true" aria-controls="body-worktrees"><span class="chev" id="chev-worktrees" aria-hidden="true">▾</span>Worktrees</button></h2>
+    <div class="summary" id="sum-worktrees" hidden></div>
+  </div>
+  <div class="body" id="body-worktrees">
+    <div class="bar"><label><input type="checkbox" id="show-lapsed"> <span id="lapsed-label">show lapsed / gone</span></label></div>
+    <div class="scroll" id="worktrees"></div>
+  </div>
+</section>
+
+<section id="sec-events">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-events" aria-expanded="true" aria-controls="body-events"><span class="chev" id="chev-events" aria-hidden="true">▾</span>Recent events</button></h2>
+    <div class="summary" id="sum-events" hidden></div>
+  </div>
+  <div class="body" id="body-events">
+    <div class="bar">
+      <input type="search" id="filter" placeholder="filter (session, worktree, event…)" aria-label="Filter events">
+      <span class="muted" id="event-count"></span>
+    </div>
+    <div class="scroll" id="events-box"><div id="events"></div></div>
+  </div>
+</section>
+
+<section id="sec-idle">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-idle" aria-expanded="true" aria-controls="body-idle"><span class="chev" id="chev-idle" aria-hidden="true">▾</span>Average idle stretch: general build slots and emulators</button></h2>
+    <div class="summary" id="sum-idle" hidden></div>
+  </div>
+  <div class="body" id="body-idle">
+    <div class="bar"><span class="muted" id="idle-range"></span></div>
+    <div class="chart"><div id="idle-svg"></div><div class="tip" id="idle-tip"></div></div>
+    <p class="def" id="idle-def"></p>
+    <details>
+      <summary>Buckets as a table</summary>
+      <div class="scroll table-box"><div id="idle-table"></div></div>
+    </details>
+  </div>
+</section>
+
+<section id="sec-waits">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-waits" aria-expanded="true" aria-controls="body-waits"><span class="chev" id="chev-waits" aria-hidden="true">▾</span>Average wait in line, by resource</button></h2>
+    <div class="summary" id="sum-waits" hidden></div>
+  </div>
+  <div class="body" id="body-waits">
+    <div class="bar"><span class="muted" id="wait-range"></span></div>
+    <div class="chart"><div id="wait-svg"></div><div class="tip" id="wait-tip"></div></div>
+    <p class="def" id="wait-def"></p>
+    <details>
+      <summary>Totals and individual waits as a table</summary>
+      <div class="scroll table-box"><div id="wait-summary"></div><div id="wait-table"></div></div>
+    </details>
+  </div>
+</section>
+
+<section id="sec-tuner">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-tuner" aria-expanded="true" aria-controls="body-tuner"><span class="chev" id="chev-tuner" aria-hidden="true">▾</span>Tuner history</button></h2>
+    <div class="summary" id="sum-tuner" hidden></div>
+  </div>
+  <div class="body" id="body-tuner">
+    <div class="bar"><span class="muted" id="tune-range"></span></div>
+    <div class="chart" id="chart"><div id="chart-svg"></div><div class="tip" id="tip"></div></div>
+    <details>
+      <summary>Samples as a table</summary>
+      <div class="scroll" id="tune-table-box"><div id="tune-table"></div></div>
+    </details>
+  </div>
+</section>
+</main>
+
+<script>
+"use strict";
+const POLL_MS = 5000, STALE_S = 20;
+const $ = id => document.getElementById(id);
+let state = null, lastOk = 0, fetchError = null, pollTimer = null, tickTimer = null, chartKey = "";
+
+// ---- DOM helpers: every value goes in as a text node, never as HTML ----
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const k in attrs || {}) if (attrs[k] != null) el.setAttribute(k, attrs[k]);
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+function s(tag, attrs, text) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs || {}) el.setAttribute(k, attrs[k]);
+  if (text != null) el.textContent = text;
+  return el;
+}
+function fill(id, ...kids) { $(id).replaceChildren(...kids.flat().filter(k => k != null && k !== false)); }
+function table(heads, rows) {
+  return h("table", null,
+    h("thead", null, h("tr", null, heads.map(x => typeof x === "string" ? h("th", null, x) : h("th", {class: x.c}, x.t)))),
+    h("tbody", null, rows));
+}
+const empty = text => h("div", {class: "empty"}, text);
+
+// ---- formatting ----
+function dur(sec) {
+  if (sec == null || isNaN(sec)) return "–";
+  sec = Math.max(0, Math.floor(sec));
+  if (sec < 60) return sec + "s";
+  const m = Math.floor(sec / 60) % 60, hr = Math.floor(sec / 3600) % 24, d = Math.floor(sec / 86400);
+  if (d) return d + "d " + hr + "h";
+  if (hr) return hr + "h " + m + "m";
+  return m + "m";
+}
+const two = n => String(n).padStart(2, "0");
+function clock(epoch, withSeconds) {
+  if (epoch == null) return "–";
+  const d = new Date(epoch * 1000);
+  return two(d.getHours()) + ":" + two(d.getMinutes()) + (withSeconds ? ":" + two(d.getSeconds()) : "");
+}
+function eventTime(t) {
+  if (typeof t !== "string") return "–";
+  const [date, time] = t.split("T");
+  const now = new Date(), today = now.getFullYear() + "-" + two(now.getMonth() + 1) + "-" + two(now.getDate());
+  return date === today || !time ? (time || date) : date.slice(5) + " " + time;
+}
+const ago = sec => sec == null ? "–" : dur(sec) + " ago";
+
+// ---- sections ----
+function tile(label, value, note) {
+  return h("div", {class: "tile"}, h("div", {class: "label"}, label), h("div", {class: "value"}, value),
+    note ? h("div", {class: "note"}, note) : null);
+}
+function renderTiles(d) {
+  const x = d.header, t = x.tune_latest;
+  const unknown = x.builds_running == null;
+  const tuner = x.tuner_running == null ? "unknown" : x.tuner_running ? "running" : "NOT RUNNING";
+  fill("tiles",
+    tile("General build slots (running / limit)",
+      [unknown ? "?" : String(x.general_running), h("small", null, " / " + x.build_limit)],
+      (unknown ? "process list unavailable" : x.free_slots + " free") + (x.builds_starting ? " · " + x.builds_starting + " starting" : "")),
+    tile("Module-build lane (running / slots)",
+      [unknown ? "?" : String(x.lane_running), h("small", null, " / " + x.lane_slots)],
+      unknown ? "process list unavailable" : "its own slot, on top of the limit · " + x.lane_free + " free"),
+    tile("Waiting for a build", [String(x.build_queue), h("small", null, " + " + x.lane_queue)],
+      "general line + module-lane line"),
+    tile("CPU idle", t ? [String(Math.round(t.idle)), h("small", null, "%")] : "–",
+      t ? "sample " + t.t + (t.age_s > 180 ? " (" + dur(t.age_s) + " old)" : "") : "no tune.log samples"),
+    tile("Load (1 min)", t ? String(t.load1) : "–", t ? "sample " + t.t : ""),
+    tile("Tuner", [h("span", {style: x.tuner_running === false ? "color:var(--critical)" : null}, tuner)],
+      x.tuner_pids.length ? "pid " + x.tuner_pids.join(", ") : x.tuner_running === false ? "no tune.py process" : ""),
+    memoryTile(d),
+    tile("Live sessions", String(x.sessions_live), ""));
+}
+
+function queueText(queue) {
+  if (!queue.length) return h("span", {class: "muted"}, "–");
+  return queue.map((e, i) => h("div", null, (i + 1) + ". " + e.name + " ",
+    h("span", {class: "muted mono"}, e.ticket), h("span", {class: "muted"}, " · waiting " + dur(e.waiting_s) + (e.misses ? " · missed " + e.misses + " turn(s)" : ""))));
+}
+
+function renderBuilds(d) {
+  const x = d.header, lane = d.builds.filter(b => b.lane);
+  $("running-title").textContent = x.builds_running == null ? "Running" :
+    "Running: " + x.general_running + " general (limit " + x.build_limit + ") + " + x.lane_running + " module lane (of " + x.lane_slots + ")";
+  fill("running", d.builds.length ? table(["Worktree", "Slot", {t: "PID", c: "num"}, {t: "Elapsed", c: "num"}, "Lease holder"],
+    d.builds.map(b => h("tr", null,
+      h("td", {title: b.dir}, b.worktree),
+      h("td", null, b.lane ? h("span", {class: "badge"}, "module lane") : "general"),
+      h("td", {class: "num mono"}, b.pid == null ? "–" : b.pid),
+      h("td", {class: "num"}, b.pid == null ? "starting, granted " + dur(b.starting_s) + " ago" : b.elapsed_s != null ? dur(b.elapsed_s) : b.elapsed),
+      h("td", null, b.holder ? [b.holder, b.holder_active ? null : h("span", {class: "muted"}, " (lease not active)")]
+        : h("span", {class: "muted"}, "no lease"))))) : empty("No Gradle builds running."));
+  $("bq-title").textContent = "Waiting for a general build slot (" + d.build_queue.length + ")";
+  fill("build-queue", d.build_queue.length ? buildQueueTable(d.build_queue, true) : empty("General build queue is empty."));
+}
+function renderLane(d) {
+  const x = d.header, lane = d.builds.filter(b => b.lane);
+  $("lane-title").textContent = "Module-build lane (" + (x.lane_running == null ? "?" : x.lane_running) + " running of " + x.lane_slots + ", " + d.lane_queue.length + " waiting)";
+  $("lane-note").textContent = "Builds whose every task names a module (:module:task), none in " + (x.heavy_modules.join(", ") || "the heavy list") +
+    ". Its slot is separate from the general limit, so general + lane can exceed the limit." +
+    (lane.length ? " Running now: " + lane.map(b => b.worktree + (b.pid == null ? " (starting)" : "")).join(", ") + "." : " Nothing running in it now.");
+  fill("lane", d.lane_queue.length ? buildQueueTable(d.lane_queue, false) : empty("Module-lane queue is empty."));
+}
+function buildQueueTable(queue, general) {
+  return table([{t: "#", c: "num"}, "Session", "Ticket", {t: "Waiting", c: "num"}, "Slot"].concat(general ? [{t: "Overtaken", c: "num"}, "Emulator boost"] : []),
+    queue.map(e => h("tr", null,
+      h("td", {class: "num"}, String(e.position)),
+      h("td", null, e.name, e.emulators.length ? h("div", {class: "sub"}, "build names " + e.emulators.join(", ")) : null),
+      h("td", {class: "mono"}, e.ticket),
+      h("td", {class: "num"}, dur(e.waiting_s)),
+      h("td", null, e.reserved
+        ? h("span", {class: "state st-reserved"}, h("span", {class: "dot"}, "◐"), "reserved until " + clock(e.reserved_until))
+        : h("span", {class: "muted"}, "in line")),
+      general ? h("td", {class: "num", title: "Times a boosted build has moved ahead of this one"}, e.overtaken ? e.overtaken + "×" : "–") : null,
+      general ? h("td", null, e.boost
+        ? [h("span", {class: "badge"}, "↑ boosted " + clock(e.boost.t)), h("div", {class: "sub"}, boostText(e.boost))]
+        : h("span", {class: "muted"}, "–")) : null)));
+}
+function boostText(b) {
+  return (b.emulator || "its emulator") + (b.idle_minutes == null ? " had no lease" : " had sat unused " + dur(b.idle_minutes * 60)) +
+    (b.overtook && b.overtook.length ? "; moved ahead of " + b.overtook.join(", ") : "");
+}
+
+function stateCell(r, isEmulator) {
+  const head = r.queue[0];
+  let cls = r.state, dot = "○", text;
+  if (r.state === "held") { dot = "●"; text = isEmulator ? "IN USE" : "HELD"; }
+  else if (r.state === "reserved") { dot = "◐"; text = "RESERVED for " + head.name + " until " + clock(head.reserved_until); }
+  else if (r.state === "parked") text = "FREE: holder is waiting for a build slot";
+  else if (isEmulator) { cls = "free"; text = "FREE"; }
+  else text = {lapsed: "lapsed", gone: "holder gone", free: "free"}[r.state] || r.state;
+  return h("td", null, h("span", {class: "state st-" + cls}, h("span", {class: "dot"}, dot), text),
+    r.attached === false ? h("span", {class: "muted"}, " (not attached)") : null);
+}
+function holderCell(r) {
+  if (!r.holder) return h("td", {class: "muted"}, "–");
+  if (r.state === "held") return h("td", null, r.holder);
+  const why = r.state === "gone" ? "session gone" : r.state === "parked" ? "waiting for a build slot" : "lease lapsed";
+  return h("td", {class: "muted"}, "last: " + r.holder + " (" + why + ")");
+}
+const buildCell = r => h("td", null, r.build
+  ? ["pid ", h("span", {class: "mono"}, r.build.pid), " · " + (r.build.elapsed_s != null ? dur(r.build.elapsed_s) : r.build.elapsed)]
+  : h("span", {class: "muted"}, "–"));
+
+const gb = mb => (mb / 1024).toFixed(1) + " GB";
+function memoryTile(d) {
+  const ms = d.emulators.map(r => r.memory).filter(Boolean), limit = d.constants.recycle_footprint_mb;
+  const sized = ms.filter(m => m.mb != null), top = sized.length ? Math.max(...sized.map(m => m.mb)) : null;
+  const n = k => ms.filter(m => m.state === k).length;
+  const parts = [n("due") ? n("due") + " due a restart" : null, n("restarting") ? n("restarting") + " restarting" : null,
+                 n("failed") ? n("failed") + " failed to restart" : null].filter(Boolean);
+  return tile("Largest emulator (restart at " + gb(limit) + ")", top == null ? "–" : [(top / 1024).toFixed(1), h("small", null, " GB")],
+    parts.length ? parts.join(" · ") : sized.length ? "none due a restart" : "not measured yet");
+}
+function memoryCell(r, d) {
+  const m = r.memory, limit = d.constants.recycle_footprint_mb;
+  if (!m || m.mb == null) return h("td", {class: "muted"}, m && m.state === "restarting" ? "restarting" : "not measured");
+  const old = m.age_s > 900;  // the sweep runs every 5 min and the dashboard's probe every 2
+  return h("td", null, h("b", null, gb(m.mb)), h("span", {class: "muted"}, " of " + gb(limit)),
+    h("div", {class: "meter" + (m.mb >= limit ? " over" : ""), title: "Bar is full at 1.5× the restart threshold; the tick is the threshold"},
+      h("div", {class: "fill", style: "width:" + Math.min(100, m.mb / (limit * 1.5) * 100).toFixed(1) + "%"}), h("div", {class: "mark"})),
+    h("div", {class: "sub"}, (old ? "OLD READING: " : "") + "measured " + dur(m.age_s) + " ago by " + (m.source === "sweep" ? "ATC's sweep" : "this dashboard")));
+}
+function uptimeCell(r, d) {
+  const m = r.memory, limit = d.constants.recycle_uptime_s;
+  if (!m || m.uptime_s == null) return h("td", {class: "muted"}, "–");
+  return h("td", null, dur(m.uptime_s), m.uptime_s >= limit ? h("div", {class: "sub"}, "over the " + dur(limit) + " limit") : null);
+}
+function restartLine(x) {
+  if (!x) return null;
+  const when = clock(x.end != null ? x.end : x.start);
+  const why = x.why === "requested" ? "requested by a session" : x.why ? "automatic sweep" : "trigger not logged";
+  if (x.outcome === "running") return "restart started " + when + " (" + why + "), was " + (x.before_mb != null ? gb(x.before_mb) : "?");
+  if (x.outcome === "unknown") return "restart started " + when + ", no result logged";
+  return (x.outcome === "failed" ? "restart FAILED " : "last restarted ") + when + " (" + why + ")" +
+    (x.before_mb != null ? ": was " + gb(x.before_mb) : "") +
+    (x.after_mb != null && x.before_mb != null ? ", freed about " + gb(x.before_mb - x.after_mb) : "") +
+    (x.boot_seconds != null ? (x.outcome === "failed" ? ", not booted after " : ", booted in ") + dur(x.boot_seconds) : "");
+}
+function restartCell(r, d) {
+  const m = r.memory, c = d.constants;
+  if (!m) return h("td", {class: "muted"}, "unavailable");
+  let dot = "○", text, detail = null;
+  if (m.state === "ok") text = "ok";
+  else if (m.state === "unknown") text = "not measured yet";
+  else if (m.state === "restarting") {
+    dot = "◐"; text = "RESTARTING NOW";
+    detail = "back by about " + clock(m.restarting_until) + "; ATC refuses use of it until then";
+  } else if (m.state === "failed") {
+    dot = "✕"; text = "LAST RESTART FAILED";
+    detail = "it did not finish booting" + (r.attached === false ? " and is not attached" : "") + "; start it by hand (the command is in ATC's recycle log)";
+  } else {
+    dot = "●"; text = "RESTART DUE";
+    const why = m.reasons.map(k => k === "memory" ? "memory over " + gb(c.recycle_footprint_mb) : "up longer than " + dur(c.recycle_uptime_s)).join(" and ") || "flagged by ATC's sweep";
+    const wait = m.waiting === "in_use" ? "waiting: in use by " + r.holder + "; it restarts once free and untouched for " + dur(c.recycle_quiet_s)
+      : m.waiting === "sweep" ? "free: ATC's sweep will restart it on its next pass"
+      : "waiting: used in the last " + dur(c.recycle_quiet_s) + " or someone is queued for it";
+    detail = why + (m.due_since ? ", flagged " + clock(m.due_since) : "") + ". " + wait;
+  }
+  const last = restartLine(m.last_restart) || (m.restarted ? "last restarted " + clock(m.restarted) : "no restart by ATC in the log");
+  return h("td", null, h("span", {class: "state st-" + m.state}, h("span", {class: "dot"}, dot), text),
+    detail ? h("div", {class: "sub"}, detail) : null, h("div", {class: "sub"}, last));
+}
+function renderEmulators(d) {
+  fill("emulators", d.emulators.length ? table(["Serial", "State", "Holder", "Last activity", "Queue", "Memory", "Up", "Restart"],
+    d.emulators.map(r => h("tr", null,
+      h("td", {class: "mono"}, r.key, r.memory && r.memory.avd ? h("div", {class: "sub"}, r.memory.avd) : null),
+      stateCell(r, true), holderCell(r),
+      h("td", {class: r.state === "held" ? "" : "muted"}, ago(r.idle_s),
+        r.boosted && r.boosted >= r.last_seen ? h("div", {class: "sub"}, "its idleness moved a build up the line at " + clock(r.boosted)) : null),
+      h("td", null, queueText(r.queue)), memoryCell(r, d), uptimeCell(r, d), restartCell(r, d)))) : empty("No emulators attached (or adb is not answering)."));
+}
+function renderRestarts(d) {
+  const rows = d.restarts || [];
+  fill("restarts", rows.length ? table(["When", "Emulator", {t: "Before", c: "num"}, {t: "After", c: "num"}, {t: "Freed (est.)", c: "num"}, {t: "Boot", c: "num"}, "Trigger", "Result"],
+    rows.map(x => h("tr", {class: x.outcome === "failed" ? "ev-error" : null},
+      h("td", {class: "time"}, eventTime(isoLocal(x.end != null ? x.end : x.start))),
+      h("td", {class: "mono"}, x.serial, x.avd ? h("div", {class: "sub"}, x.avd) : null),
+      h("td", {class: "num"}, x.before_mb != null ? gb(x.before_mb) : "–"),
+      h("td", {class: "num"}, x.after_mb != null ? gb(x.after_mb) : "–"),
+      h("td", {class: "num"}, x.after_mb != null && x.before_mb != null ? gb(x.before_mb - x.after_mb) : "–"),
+      h("td", {class: "num"}, x.boot_seconds != null ? dur(x.boot_seconds) : "–"),
+      h("td", null, x.why === "requested" ? "requested by a session" : x.why ? "automatic sweep" : "not logged"),
+      h("td", {class: "evname"}, {recycled: "restarted", failed: "FAILED: did not finish booting", running: "in progress", unknown: "no result logged"}[x.outcome] || x.outcome))))
+    : empty("No emulator restarts in the event log."));
+  $("restart-def").textContent = "Before is the size ATC measured just before the restart (the log calls it freed_mb, but it is the whole size, not the net gain). " +
+    "After is this dashboard's first measurement within 30 min of the emulator coming back, when it has one; Freed is the difference.";
+}
+function isoLocal(epoch) {
+  const t = new Date(epoch * 1000);
+  return t.getFullYear() + "-" + two(t.getMonth() + 1) + "-" + two(t.getDate()) + "T" + two(t.getHours()) + ":" + two(t.getMinutes()) + ":" + two(t.getSeconds());
+}
+
+// ---- emulator memory: one small panel per emulator on a shared time axis and a shared y-scale ----
+function renderMemory(d) {
+  const m = d.memory, box = $("mem-svg"), tip = $("mem-tip"), W = Math.max(320, box.clientWidth || 800);
+  if (!m) { fill("mem-svg", empty("Memory history is unavailable (see the notice at the top).")); return; }
+  const serials = Object.keys(m.series), n = m.t.length, limit = m.threshold_mb, probe = dur(m.interval_s);
+  const restarts = (d.restarts || []).filter(x => x.end != null && x.outcome !== "unknown");
+  const key = W + "|" + n + "|" + (n ? m.t[n - 1] : "") + "|" + restarts.length;
+  $("mem-def").textContent =
+    "Host memory footprint of each emulator process, as Activity Monitor counts it, measured by this dashboard every " + probe +
+    " and kept for 24 h. " + (m.since != null ? "History starts " + clock(m.since, true) + ", when this measurement was added; there is no earlier record. "
+      : "History starts with the first measurement, about a minute after the server starts; there is no earlier record. ") +
+    "An emulator is due a restart at " + gb(limit) + " (dashed line) or after " + dur(d.constants.recycle_uptime_s) + " up. " +
+    "A break in a line means the emulator was not running or could not be measured, as during a restart; a restart also shows as a marked drop. " +
+    "All panels share one scale so emulators can be compared; anything above the top of the scale is drawn at the top edge, with the real number in the tooltip and table.";
+  if (chartKeys["mem-svg"] === key) return;
+  chartKeys["mem-svg"] = key;
+  tip.style.display = "none";
+  if (!n) { box.replaceChildren(empty("No memory measurements yet. The first one lands within about a minute of the server starting, then one every " + probe + ".")); $("mem-range").textContent = ""; fill("mem-table"); return; }
+
+  const x1 = d.generated_at, x0 = Math.min(m.t[0], x1 - 600);
+  const peak = Math.max(0, ...serials.flatMap(k => m.series[k].filter(v => v != null)));
+  const max = Math.min(limit * 4, niceMax(Math.max(peak, limit * 1.25) / 1024) * 1024);
+  const L = 56, R = 16, PH = 64, TITLE = 20, GAP = 8, AXIS = 22, H = serials.length * (TITLE + PH + GAP) + AXIS;
+  const x = t => L + ((t - x0) / (x1 - x0)) * (W - L - R);
+  const svg = s("svg", {viewBox: "0 0 " + W + " " + H, height: H, tabindex: 0, role: "img",
+    "aria-label": "Memory of each emulator over time against the restart threshold. The same numbers are in the table below."});
+  const step = [600, 900, 1800, 3600, 7200, 10800, 21600].find(t => (x1 - x0) / t <= 8) || 21600;
+  const ys = [];
+  serials.forEach((k, i) => {
+    const top = i * (TITLE + PH + GAP) + TITLE, bottom = top + PH, y = v => bottom - (Math.min(v, max) / max) * PH;
+    ys.push(y);
+    const vals = m.series[k], lastV = [...vals].reverse().find(v => v != null);
+    const row = d.emulators.find(r => r.key === k), avd = row && row.memory && row.memory.avd;
+    svg.append(s("text", {x: L, y: top - 7, class: "ptitle"}, k + (avd ? " · " + avd : "") + (vals[n - 1] != null ? " · " + gb(vals[n - 1]) + " at the last measurement" : lastV != null ? " · not measured at the last pass" : "")));
+    for (const v of [0, max]) {
+      svg.append(s("line", {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v ? "var(--grid)" : "var(--axis)", "stroke-width": 1}));
+      svg.append(s("text", {x: L - 6, y: y(v) + 4, "text-anchor": "end"}, v ? Math.round(v / 1024) + " GB" : "0"));
+    }
+    svg.append(s("line", {x1: L, x2: W - R, y1: y(limit), y2: y(limit), stroke: "var(--text2)", "stroke-width": 1.5, "stroke-dasharray": "5 4"}));
+    svg.append(s("text", {x: L - 6, y: y(limit) + 4, "text-anchor": "end"}, Math.round(limit / 1024) + " GB"));
+    for (let t = Math.ceil(x0 / step) * step; t <= x1; t += step) svg.append(s("line", {x1: x(t), x2: x(t), y1: bottom, y2: bottom + 3, stroke: "var(--axis)"}));
+    for (const r of restarts.filter(r => r.serial === k && r.end >= x0 && r.end <= x1)) {
+      svg.append(s("line", {x1: x(r.end), x2: x(r.end), y1: top, y2: bottom, stroke: r.outcome === "failed" ? "var(--critical)" : "var(--serious)", "stroke-width": 1.5, "stroke-dasharray": "2 3"}));
+      svg.append(s("text", {x: x(r.end) + 4, y: top + 10}, r.outcome === "failed" ? "restart failed" : "restarted"));
+    }
+    let path = "", pen = false, prev = null, ends = [];
+    vals.forEach((v, j) => {
+      if (v == null) { pen = false; return; }
+      if (pen && m.t[j] - prev > 3 * m.interval_s) pen = false;
+      path += (pen ? "L" : "M") + x(m.t[j]).toFixed(1) + " " + y(v).toFixed(1);
+      if (!pen) ends.push(j); else ends[ends.length - 1] = j;
+      pen = true; prev = m.t[j];
+    });
+    if (path) svg.append(s("path", {d: path, fill: "none", stroke: "var(--series-1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+    for (const j of ends) svg.append(s("circle", {cx: x(m.t[j]), cy: y(vals[j]), r: 3.5, fill: "var(--series-1)", stroke: "var(--surface)", "stroke-width": 2}));
+  });
+  for (let t = Math.ceil(x0 / step) * step; t <= x1; t += step) svg.append(s("text", {x: x(t), y: H - 6, "text-anchor": "middle"}, clock(t)));
+  const cross = s("line", {y1: TITLE, y2: H - AXIS, stroke: "var(--text2)", "stroke-width": 1, visibility: "hidden"});
+  const dots = serials.map(() => s("circle", {r: 4, fill: "var(--series-1)", stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden"}));
+  svg.append(cross, ...dots);
+
+  let index = -1;
+  function show(j) {
+    index = Math.max(0, Math.min(n - 1, j));
+    const px = x(m.t[index]);
+    cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("visibility", "visible");
+    serials.forEach((k, i) => {
+      const v = m.series[k][index];
+      dots[i].setAttribute("visibility", v == null ? "hidden" : "visible");
+      if (v != null) { dots[i].setAttribute("cx", px); dots[i].setAttribute("cy", ys[i](v)); }
+    });
+    tip.replaceChildren(h("div", {class: "t"}, clock(m.t[index], true)), ...serials.map(k => h("div", {class: "row"},
+      h("b", null, m.series[k][index] == null ? "–" : gb(m.series[k][index])), h("span", null, k + (m.series[k][index] >= limit ? " · over the threshold" : "")))));
+    tip.style.display = "block";
+    const left = px * (svg.getBoundingClientRect().width / W);
+    tip.style.left = (left + 14 + tip.offsetWidth > box.clientWidth ? left - 14 - tip.offsetWidth : left + 14) + "px";
+  }
+  function hide() { index = -1; cross.setAttribute("visibility", "hidden"); dots.forEach(o => o.setAttribute("visibility", "hidden")); tip.style.display = "none"; }
+  svg.addEventListener("pointermove", ev => {
+    const rect = svg.getBoundingClientRect(), px = (ev.clientX - rect.left) * (W / rect.width);
+    let best = 0;
+    m.t.forEach((t, j) => { if (Math.abs(x(t) - px) < Math.abs(x(m.t[best]) - px)) best = j; });
+    show(best);
+  });
+  svg.addEventListener("pointerleave", hide);
+  svg.addEventListener("focus", () => { if (index < 0) show(n - 1); });
+  svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", ev => {
+    if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { show((index < 0 ? n - 1 : index) + (ev.key === "ArrowLeft" ? -1 : 1)); ev.preventDefault(); }
+  });
+  const legend = h("div", {class: "legend"},
+    h("span", null, h("i", {style: "border-color:var(--series-1)"}), "memory footprint"),
+    h("span", null, h("i", {class: "dash", style: "border-color:var(--text2)"}), "restart threshold, " + gb(limit)),
+    h("span", null, h("i", {class: "dash", style: "border-color:var(--serious)"}), "restart (labelled on the panel)"),
+    peak > max ? h("span", {class: "none"}, "peak " + gb(peak) + " is above the scale and drawn at the top edge") : null);
+  box.replaceChildren(legend, svg);
+  $("mem-range").textContent = clock(m.t[0]) + " to " + clock(m.t[n - 1]) + " · " + count(n, "measurement", "measurements") + " · hover or use ← → for values";
+  const shown = m.t.map((t, j) => j).reverse().slice(0, 300);
+  fill("mem-table", table(["Time"].concat(serials.map(k => ({t: k, c: "num"}))),
+    shown.map(j => h("tr", null, h("td", {class: "time"}, clock(m.t[j], true)),
+      ...serials.map(k => h("td", {class: "num"}, m.series[k][j] == null ? "–" : gb(m.series[k][j])))))));
+}
+
+function renderWorktrees(d) {
+  const all = $("show-lapsed").checked, inactive = d.worktrees.filter(r => !r.active).length;
+  $("lapsed-label").textContent = "show lapsed / gone (" + inactive + ")";
+  const rows = d.worktrees.filter(r => all || r.active).sort((a, b) => (b.active - a.active) || a.key.localeCompare(b.key));
+  fill("worktrees", rows.length ? table(["Worktree", "State", "Holder", "Last activity", "Running build", "Queue"],
+    rows.map(r => h("tr", null,
+      h("td", {title: r.dir || ""}, r.key), stateCell(r, false), holderCell(r),
+      h("td", {class: r.state === "held" ? "" : "muted"}, ago(r.idle_s)),
+      buildCell(r), h("td", null, queueText(r.queue))))) : empty("No active worktree leases."));
+}
+
+const EVENT_CLASS = {"deny": "ev-deny", "deny-build": "ev-deny", "stop-blocked": "ev-stop", "error": "ev-error", "recycle-failed": "ev-error"};
+function renderEvents(d) {
+  const needle = $("filter").value.trim().toLowerCase();
+  const rows = d.events.filter(e => !needle || JSON.stringify(e).toLowerCase().includes(needle));
+  $("event-count").textContent = needle ? rows.length + " of " + d.events.length + " shown" : "last " + d.events.length;
+  fill("events", rows.length ? table(["Time", "Event", "Resource", "Session", "Details"],
+    rows.map(e => {
+      const rest = e.event === "boosted" ? "moved up the build line: " + boostText(e)
+        : Object.keys(e).filter(k => !["t", "event", "worktree", "session"].includes(k))
+        .map(k => k + "=" + (typeof e[k] === "string" ? e[k] : JSON.stringify(e[k]))).join(" · ");
+      return h("tr", {class: EVENT_CLASS[e.event] || null},
+        h("td", {class: "time"}, eventTime(e.t)),
+        h("td", {class: "evname"}, e.event || "?"),
+        h("td", null, e.worktree || ""),
+        h("td", null, e.session || ""),
+        h("td", {class: "muted"}, rest));
+    })) : empty(d.events.length ? "No events match the filter." : "No events logged."));
+}
+
+// ---- tuner chart: three small panels on one time axis, one y-scale each ----
+const PANELS = [
+  {title: "General builds against the limit, and module-lane builds (which have their own slot)", step: true, integer: true,
+   series: [{k: "general", label: "general builds running", color: "var(--series-1)"},
+            {k: "queued", label: "queued for a general slot", color: "var(--series-2)"},
+            {k: "limit", label: "general limit", color: "var(--text2)", dash: true},
+            {k: "lane", label: "module-lane builds running", color: "var(--series-1)", dash: true}]},
+  {title: "CPU idle %", max: 100, series: [{k: "idle", label: "CPU idle %", color: "var(--series-1)"}]},
+  {title: "Load (1 min)", series: [{k: "load1", label: "load", color: "var(--series-1)"}]},
+];
+function niceMax(v) {
+  if (v <= 4) return 4;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 4, 5, 10]) if (v <= m * p) return m * p;
+  return 10 * p;
+}
+function clockOfDay(sec) { sec = ((sec % 86400) + 86400) % 86400; return two(Math.floor(sec / 3600)) + ":" + two(Math.floor(sec / 60) % 60); }
+
+function renderChart(d, force) {
+  const data = d.tune, box = $("chart-svg"), W = Math.max(320, box.clientWidth || 800);
+  const key = W + "|" + data.length + "|" + (data.length ? data[data.length - 1].t : "");
+  if (!force && key === chartKey) return;
+  chartKey = key;
+  $("tip").style.display = "none";
+  if (!data.length) { box.replaceChildren(empty("No tune.log samples yet.")); $("tune-range").textContent = ""; fill("tune-table"); return; }
+
+  const last = data[data.length - 1];
+  const [hh, mm, ss] = last.t.split(":").map(Number), lastSec = hh * 3600 + mm * 60 + ss;
+  const span = Math.max(600, data[0].ago);
+  $("tune-range").textContent = data[0].t + " to " + last.t + " · " + data.length + " samples · hover or use ← → for values";
+  const L = 40, R = 14, PH = 84, TITLE = 20, GAP = 10, AXIS = 22;
+  const H = PANELS.length * (TITLE + PH + GAP) + AXIS;
+  const x = a => L + (1 - a / span) * (W - L - R);
+  const svg = s("svg", {viewBox: "0 0 " + W + " " + H, height: H, tabindex: 0, role: "img",
+    "aria-label": "Tuner history: builds running against the limit, CPU idle and load. The same numbers are in the table below."});
+
+  const tickStep = [300, 600, 900, 1800, 3600].find(t => span / t <= 8) || 3600;
+  const first = lastSec - span, startTick = Math.ceil(first / tickStep) * tickStep;
+  const xticks = [];
+  for (let t = startTick; t <= lastSec; t += tickStep) xticks.push(t);
+
+  const ys = [];
+  PANELS.forEach((p, i) => {
+    const top = i * (TITLE + PH + GAP) + TITLE, bottom = top + PH;
+    const peak = Math.max(...data.flatMap(r => p.series.map(q => Number(r[q.k]) || 0)));
+    const max = p.max || (p.integer ? Math.max(4, peak + 1) : niceMax(peak));
+    const y = v => bottom - (v / max) * PH;
+    ys.push(y);
+    svg.append(s("text", {x: L, y: top - 7, class: "ptitle"}, p.title));
+    const mid = p.integer ? Math.round(max / 2) : max / 2;
+    for (const v of [0, mid, max]) {
+      svg.append(s("line", {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v ? "var(--grid)" : "var(--axis)", "stroke-width": 1}));
+      svg.append(s("text", {x: L - 6, y: y(v) + 4, "text-anchor": "end"}, String(v)));
+    }
+    for (const t of xticks) svg.append(s("line", {x1: x(lastSec - t), x2: x(lastSec - t), y1: bottom, y2: bottom + 3, stroke: "var(--axis)"}));
+    for (const q of [...p.series].reverse()) {  // first series drawn last, on top
+      let path = "";
+      data.forEach((r, j) => {
+        const px = x(r.ago).toFixed(1), py = y(Math.min(max, Number(r[q.k]) || 0)).toFixed(1);
+        path += j === 0 ? "M" + px + " " + py : (p.step ? "H" + px + "V" + py : "L" + px + " " + py);
+      });
+      const attrs = {d: path, fill: "none", stroke: q.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"};
+      if (q.dash) { attrs["stroke-dasharray"] = "5 4"; attrs["stroke-width"] = 1.5; }
+      svg.append(s("path", attrs));
+    }
+  });
+  for (const t of xticks) svg.append(s("text", {x: x(lastSec - t), y: H - 6, "text-anchor": "middle"}, clockOfDay(t)));
+
+  const cross = s("line", {y1: TITLE, y2: H - AXIS, stroke: "var(--text2)", "stroke-width": 1, visibility: "hidden"});
+  const dots = PANELS.flatMap((p, i) => p.series.map(q => ({q, i, el: s("circle", {r: 4, fill: q.color, stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden"})})));
+  svg.append(cross, ...dots.map(o => o.el));
+
+  let index = -1;
+  const tip = $("tip");
+  function show(j) {
+    index = Math.max(0, Math.min(data.length - 1, j));
+    const r = data[index], px = x(r.ago);
+    cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("visibility", "visible");
+    for (const o of dots) {
+      o.el.setAttribute("cx", px); o.el.setAttribute("cy", ys[o.i](Number(r[o.q.k]) || 0)); o.el.setAttribute("visibility", "visible");
+    }
+    tip.replaceChildren(h("div", {class: "t"}, r.t), ...PANELS.flatMap(p => p.series.map(q =>
+      h("div", {class: "row"}, h("i", {class: q.dash ? "dash" : null, style: "border-color:" + q.color}),
+        h("b", null, String(r[q.k])), h("span", null, " " + q.label)))));
+    tip.style.display = "block";
+    const scale = svg.getBoundingClientRect().width / W, left = px * scale;
+    tip.style.left = (left + 14 + tip.offsetWidth > box.clientWidth ? left - 14 - tip.offsetWidth : left + 14) + "px";
+  }
+  function hide() { index = -1; cross.setAttribute("visibility", "hidden"); dots.forEach(o => o.el.setAttribute("visibility", "hidden")); tip.style.display = "none"; }
+  svg.addEventListener("pointermove", ev => {
+    const rect = svg.getBoundingClientRect(), px = (ev.clientX - rect.left) * (W / rect.width);
+    let best = 0;
+    data.forEach((r, j) => { if (Math.abs(x(r.ago) - px) < Math.abs(x(data[best].ago) - px)) best = j; });
+    show(best);
+  });
+  svg.addEventListener("pointerleave", hide);
+  svg.addEventListener("focus", () => { if (index < 0) show(data.length - 1); });
+  svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", ev => {
+    if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { show((index < 0 ? data.length - 1 : index) + (ev.key === "ArrowLeft" ? -1 : 1)); ev.preventDefault(); }
+  });
+
+  const legend = h("div", {class: "legend"}, PANELS[0].series.map(q =>
+    h("span", null, h("i", {class: q.dash ? "dash" : null, style: "border-color:" + q.color}), q.label + " (now " + last[q.k] + ")")));
+  box.replaceChildren(legend, svg);
+
+  fill("tune-table", table(["Time", {t: "General builds", c: "num"}, {t: "Limit", c: "num"}, {t: "Queued (general)", c: "num"}, {t: "Module-lane builds", c: "num"}, {t: "CPU idle %", c: "num"}, {t: "Load", c: "num"}],
+    [...data].reverse().map(r => h("tr", null, h("td", {class: "time"}, r.t),
+      ...["general", "limit", "queued", "lane", "idle", "load1"].map(k => h("td", {class: "num"}, String(r[k])))))));
+}
+
+// ---- duration charts: one panel, y in seconds, one point per time bucket ----
+// cfg: {points: [{x, title, v: {key: seconds|null}, note: {key: text}, ring: bool}], series: [{k, label, color}],
+//       x0, x1, joinGaps, extras: [{k, v, note}] (hollow marker at x1), ringColor, aria}
+const chartKeys = {};
+function durationChart(svgId, tipId, cfg) {
+  const box = $(svgId), tip = $(tipId), W = Math.max(320, box.clientWidth || 800);
+  const key = W + "|" + JSON.stringify([cfg.points, cfg.extras, cfg.x0, cfg.legendNotes]);
+  if (chartKeys[svgId] === key) return;
+  chartKeys[svgId] = key;
+  tip.style.display = "none";
+  if (!cfg.points.length) { box.replaceChildren(empty(cfg.emptyText)); return; }
+
+  const L = 56, R = 16, TOP = 10, PH = 150, AXIS = 22, H = TOP + PH + AXIS;
+  const x1 = cfg.x1, x0 = Math.min(cfg.x0, x1 - 600), bottom = TOP + PH;
+  const x = t => L + ((t - x0) / (x1 - x0)) * (W - L - R);
+  const values = cfg.points.flatMap(p => cfg.series.map(q => p.v[q.k])).concat((cfg.extras || []).map(e => e.v)).filter(v => v != null);
+  const max = niceMax(Math.max(0, ...values) / 60) * 60;
+  const y = v => bottom - (Math.min(v, max) / max) * PH;
+  const svg = s("svg", {viewBox: "0 0 " + W + " " + H, height: H, tabindex: 0, role: "img", "aria-label": cfg.aria});
+  for (const v of [0, max / 2, max]) {
+    svg.append(s("line", {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v ? "var(--grid)" : "var(--axis)", "stroke-width": 1}));
+    svg.append(s("text", {x: L - 6, y: y(v) + 4, "text-anchor": "end"}, v ? dur(v) : "0"));
+  }
+  const step = [600, 900, 1800, 3600, 7200, 10800, 21600].find(t => (x1 - x0) / t <= 8) || 21600;
+  for (let t = Math.ceil(x0 / step) * step; t <= x1; t += step) {
+    svg.append(s("line", {x1: x(t), x2: x(t), y1: bottom, y2: bottom + 3, stroke: "var(--axis)"}));
+    svg.append(s("text", {x: x(t), y: H - 6, "text-anchor": "middle"}, clock(t)));
+  }
+  for (const q of [...cfg.series].reverse()) {  // first series drawn last, on top
+    let path = "", pen = false;
+    for (const p of cfg.points) {
+      const v = p.v[q.k];
+      if (v == null) { if (!cfg.joinGaps) pen = false; continue; }
+      path += (pen ? "L" : "M") + x(p.x).toFixed(1) + " " + y(v).toFixed(1);
+      pen = true;
+    }
+    if (path) {
+      const attrs = {d: path, fill: "none", stroke: q.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"};
+      if (q.dash) attrs["stroke-dasharray"] = "5 4";
+      svg.append(s("path", attrs));
+    }
+    for (const p of cfg.points) {
+      if (p.v[q.k] == null) continue;
+      const cx = x(p.x), cy = y(p.v[q.k]);
+      if (p.ring && q.k === cfg.ringKey) svg.append(s("circle", {cx, cy, r: 8, fill: "none", stroke: cfg.ringColor, "stroke-width": 2}));
+      svg.append(q.diamond  // second encoding for a series that shares its hue with another
+        ? s("rect", {x: cx - 4, y: cy - 4, width: 8, height: 8, transform: "rotate(45 " + cx.toFixed(1) + " " + cy.toFixed(1) + ")", fill: q.color, stroke: "var(--surface)", "stroke-width": 2})
+        : s("circle", {cx, cy, r: 4, fill: q.color, stroke: "var(--surface)", "stroke-width": 2}));
+    }
+    for (const e of (cfg.extras || []).filter(e => e.k === q.k))
+      svg.append(s("circle", {cx: x(x1), cy: y(e.v), r: 5, fill: "var(--surface)", stroke: q.color, "stroke-width": 2}));
+  }
+  const cross = s("line", {y1: TOP, y2: bottom, stroke: "var(--text2)", "stroke-width": 1, visibility: "hidden"});
+  svg.append(cross);
+
+  let index = -1;
+  function show(j) {
+    index = Math.max(0, Math.min(cfg.points.length - 1, j));
+    const p = cfg.points[index], px = x(p.x);
+    cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("visibility", "visible");
+    tip.replaceChildren(...[h("div", {class: "t"}, p.title),
+      cfg.series.map(q => h("div", {class: "row"}, h("i", {class: q.dash ? "dash" : null, style: "border-color:" + q.color}),
+        h("b", null, p.v[q.k] == null ? "–" : dur(p.v[q.k])), h("span", null, q.label + (p.note[q.k] ? " · " + p.note[q.k] : "")))),
+      index === cfg.points.length - 1 ? (cfg.extras || []).map(e => h("div", {class: "row"},
+        h("i", {style: "border-color:" + cfg.series.find(q => q.k === e.k).color + ";border-top-style:dotted"}),
+        h("b", null, dur(e.v)), h("span", null, e.note))) : []].flat());
+    tip.style.display = "block";
+    const left = px * (svg.getBoundingClientRect().width / W);
+    tip.style.left = (left + 14 + tip.offsetWidth > box.clientWidth ? left - 14 - tip.offsetWidth : left + 14) + "px";
+  }
+  function hide() { index = -1; cross.setAttribute("visibility", "hidden"); tip.style.display = "none"; }
+  svg.addEventListener("pointermove", ev => {
+    const rect = svg.getBoundingClientRect(), px = (ev.clientX - rect.left) * (W / rect.width);
+    let best = 0;
+    cfg.points.forEach((p, j) => { if (Math.abs(x(p.x) - px) < Math.abs(x(cfg.points[best].x) - px)) best = j; });
+    show(best);
+  });
+  svg.addEventListener("pointerleave", hide);
+  svg.addEventListener("focus", () => { if (index < 0) show(cfg.points.length - 1); });
+  svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", ev => {
+    if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { show((index < 0 ? cfg.points.length - 1 : index) + (ev.key === "ArrowLeft" ? -1 : 1)); ev.preventDefault(); }
+  });
+  const legend = h("div", {class: "legend"},
+    cfg.series.map(q => h("span", null, h("i", {class: q.dash ? "dash" : null, style: "border-color:" + q.color}),
+      q.diamond ? h("i", {class: "diamond", style: "background:" + q.color}) : null, q.label)),
+    (cfg.legendNotes || []).map(n => h("span", {class: n.cls || null}, n.ring ? h("i", {class: "ring", style: "border-color:" + n.ring}) : null, n.text)));
+  box.replaceChildren(legend, svg);
+}
+const range = b => clock(b.t) + "–" + clock(b.end);
+const count = (n, one, many) => n + " " + (n === 1 ? one : many);
+
+function renderIdle(d) {
+  const a = d.idle;
+  if (!a) { fill("idle-svg", empty("Idle history is unavailable (see the notice at the top).")); return; }
+  const mins = a.bucket_s ? a.bucket_s / 60 : "–";
+  const points = a.buckets.filter(b => b.build || b.emu).map(b => ({
+    x: b.end, title: range(b), ring: !!(b.build && b.build.free_while_queued_s > 0),
+    v: {build: b.build ? b.build.avg_s : null, emu: b.emu ? b.emu.avg_s : null},
+    note: {build: b.build ? count(b.build.n, "stretch", "stretches") + (b.build.free_while_queued_s > 0 ? ", " + dur(b.build.free_while_queued_s) + " free while sessions queued" : "") : "no samples",
+           emu: b.emu ? count(b.emu.n, "stretch", "stretches") + " on " + count(b.emu.units, "emulator", "emulators") : "no samples"}}));
+  const notes = [{ring: "var(--serious)", text: "a general build slot was free while sessions were queued for one"}];
+  if (a.emu_since == null) notes.push({cls: "none", text: "emulators: no samples yet"});
+  if (a.build_since == null) notes.push({cls: "none", text: "build slots: no samples yet"});
+  durationChart("idle-svg", "idle-tip", {
+    points, x0: a.buckets.length ? a.buckets[0].t : a.now, x1: a.now, joinGaps: false, ringKey: "build", ringColor: "var(--serious)",
+    series: [{k: "build", label: "general build slots", color: "var(--series-1)"}, {k: "emu", label: "emulators", color: "var(--series-2)"}],
+    legendNotes: notes, aria: "Average idle stretch per time bucket for general build slots and emulators. The same numbers are in the table below.",
+    emptyText: "No samples yet. The sampler writes its first one within " + a.interval_s + "s of the server starting."});
+  $("idle-range").textContent = points.length ? count(points.length, "bucket", "buckets") + " of " + mins + " min · " + a.samples + " samples · hover or use ← → for values" : "";
+  const backfilled = a.build_since != null && (a.build_own_since == null || a.build_since < a.build_own_since - 1);
+  $("idle-def").textContent =
+    "An idle stretch is a continuous run of samples (one every " + a.interval_s + "s, taken by this dashboard) in which a unit sat free. " +
+    "Build slots: at least one general slot was free, that is the limit minus general builds running minus just-granted ones was above 0 (one stretch for the pool, not one per slot). " +
+    "This line covers general slots only: the module-build lane's own slot is left out, because it is expected to sit empty most of the time and would swamp the scale; its state is recorded in samples.jsonl. " +
+    "Emulators: per attached emulator, not held by a live session (free, lapsed, parked while its holder waits for a build, or reserved but not yet claimed), pooled over all emulators. " +
+    "Each point is the average length, as of the end of its " + mins + "-min bucket, of the stretches overlapping that bucket; a stretch still open counts at its length so far, " +
+    "and one already open at the first sample is counted from that sample. 0 means nothing was idle; a missing point means no samples. " +
+    (a.emu_since != null ? "Emulator history starts " + clock(a.emu_since, true) + ", when the sampler first ran; there is no earlier record. " : "Emulator history starts when the sampler takes its first sample; there is no earlier record. ") +
+    (backfilled ? "Build slots before " + (a.build_own_since != null ? clock(a.build_own_since, true) : "the sampler's first sample") + " come from tune.log (one sample a minute from " + clock(a.build_since, true) + ", limit minus running builds). " : "") +
+    "A ringed point means a slot was free while sessions were queued for one; that is normal for up to 10 min while the slot is reserved for the session at the head of the line.";
+  fill("idle-table", a.buckets.length ? table(["Bucket", {t: "General build slots: avg idle", c: "num"}, {t: "Stretches", c: "num"}, {t: "Free while queued", c: "num"},
+      {t: "Emulators: avg idle", c: "num"}, {t: "Stretches", c: "num"}, {t: "Emulators seen", c: "num"}],
+    [...a.buckets].reverse().map(b => h("tr", null, h("td", {class: "time"}, range(b)),
+      h("td", {class: "num"}, b.build ? dur(b.build.avg_s) : "no samples"), h("td", {class: "num"}, b.build ? String(b.build.n) : "–"),
+      h("td", {class: "num"}, b.build && b.build.free_while_queued_s > 0 ? dur(b.build.free_while_queued_s) : "–"),
+      h("td", {class: "num"}, b.emu ? dur(b.emu.avg_s) : "no samples"), h("td", {class: "num"}, b.emu ? String(b.emu.n) : "–"),
+      h("td", {class: "num"}, b.emu ? String(b.emu.units) : "–")))) : empty("No samples yet."));
+}
+
+const KINDS = [{k: "build", label: "general build slot", color: "var(--series-1)"},
+               {k: "lane", label: "module-build slot", color: "var(--series-1)", dash: true, diamond: true},
+               {k: "emu", label: "emulator", color: "var(--series-2)"},
+               {k: "wt", label: "worktree", color: "var(--series-3)"}];
+function renderWaits(d) {
+  const w = d.waits;
+  if (!w) { fill("wait-svg", empty("Wait history is unavailable (see the notice at the top).")); return; }
+  const sum = w.summary, mins = w.bucket_s / 60;
+  const series = KINDS.filter(q => sum[q.k].granted > 0);
+  const points = w.buckets.filter(b => KINDS.some(q => b[q.k])).map(b => ({
+    x: (b.t + b.end) / 2, title: range(b),
+    v: Object.fromEntries(KINDS.map(q => [q.k, b[q.k] ? b[q.k].avg_s : null])),
+    note: Object.fromEntries(KINDS.map(q => [q.k, b[q.k] ? count(b[q.k].n, "grant", "grants") : "no grant in this bucket"]))}));
+  const extras = series.filter(q => sum[q.k].waiting > 0).map(q => ({k: q.k, v: sum[q.k].waiting_avg_s,
+    note: q.label + " · " + count(sum[q.k].waiting, "session", "sessions") + " still in line now, average so far"}));
+  const notes = [];
+  if (extras.length) notes.push({ring: "var(--text2)", text: "hollow marker at the right edge: average wait so far of sessions still in line"});
+  for (const q of KINDS) if (!sum[q.k].granted)
+    notes.push({cls: "none", text: q.label + ": no line drawn, no granted wait in the last 24 h" +
+      (sum[q.k].waiting ? " (" + count(sum[q.k].waiting, "session", "sessions") + " in line now, " + dur(sum[q.k].waiting_avg_s) + " so far)" : "")});
+  durationChart("wait-svg", "wait-tip", {
+    points, extras, series, x0: w.buckets.length ? w.buckets[0].t : w.now, x1: w.now, joinGaps: true, legendNotes: notes,
+    aria: "Average wait in line per time bucket for general build slots, the module-build slot, emulators and worktrees. The same numbers are in the table below.",
+    emptyText: "No granted wait in the last 24 h of events.jsonl, so there is nothing to plot."});
+  $("wait-range").textContent = points.length ? count(points.length, "bucket", "buckets") + " with a grant, " + mins + " min each · hover or use ← → for values" : "";
+  $("wait-def").textContent =
+    "A wait runs from a session's `queued` event to its next `granted-from-queue` event for the same resource in events.jsonl (last 24 h). " +
+    "For a build slot (general or module-build) the grant is logged when the session starts its build, so the wait includes the time it took to act on its turn. " +
+    "A build that was moved up the general line by an idle emulator is an ordinary wait here, just a shorter one. " +
+    (w.bucket_s ? "Each point is the average wait of the grants that landed in that " + mins + "-min bucket; buckets with no grant have no point and the line simply joins the points. " : "") +
+    "Only granted waits are averaged. Waits that ended without a grant (the session left, its turn expired, or its place lapsed with no log line) are counted in the table but not plotted. " +
+    "A session that was bumped down an emulator's line is still waiting. Sessions still in line are not in the average either; their average wait so far is the hollow marker at the right edge.";
+  fill("wait-summary", table(["Resource", {t: "Granted", c: "num"}, {t: "Avg wait (granted)", c: "num"}, {t: "Left", c: "num"}, {t: "Expired", c: "num"},
+      {t: "Dropped, no log", c: "num"}, {t: "In line now", c: "num"}, {t: "Avg so far", c: "num"}],
+    KINDS.map(q => h("tr", null, h("td", null, q.label),
+      ...[sum[q.k].granted, sum[q.k].avg_s == null ? "–" : dur(sum[q.k].avg_s), sum[q.k].left, sum[q.k].expired, sum[q.k].dropped,
+          sum[q.k].waiting, sum[q.k].waiting_avg_s == null ? "–" : dur(sum[q.k].waiting_avg_s)].map(v => h("td", {class: "num"}, String(v)))))));
+  fill("wait-table", w.waits.length ? table(["Resource", "Session", "Queued", "Ended", {t: "Wait", c: "num"}, "Outcome"],
+    w.waits.map(r => h("tr", null, h("td", null, r.key), h("td", null, r.session), h("td", {class: "time"}, clock(r.queued, true)),
+      h("td", {class: "time"}, r.end == null ? "–" : clock(r.end, true)),
+      h("td", {class: "num"}, r.wait_s == null ? "–" : dur(r.wait_s)),
+      h("td", null, {granted: "granted", left: "left the line", expired: "turn expired", dropped: "dropped, no log line", waiting: "still waiting"}[r.outcome] || r.outcome)))) : null);
+}
+
+// ---- collapsed sections: one line each, abnormal states first so clipping never hides them ----
+const part = text => h("span", {class: "part"}, text);
+const alertPart = text => h("span", {class: "alert"}, "⚠ " + text);
+// A tiny line for a collapsed chart. `label` is its text equivalent; the current value is printed beside it as text.
+function spark(values, o) {
+  const w = o.w || 72, hgt = 18, pad = 2, known = values.filter(v => v != null);
+  if (!known.length) return h("span", {class: "muted"}, "(no data)");
+  const max = Math.max(o.max || 0, ...known, 1e-9), n = values.length;
+  const x = j => n === 1 ? w / 2 : pad + j / (n - 1) * (w - 2 * pad), y = v => hgt - pad - Math.min(v, max) / max * (hgt - 2 * pad);
+  const svg = s("svg", {width: w, height: hgt, viewBox: "0 0 " + w + " " + hgt, role: "img", "aria-label": o.label});
+  if (o.ref != null && o.ref <= max) svg.append(s("line", {x1: 0, x2: w, y1: y(o.ref), y2: y(o.ref), stroke: "var(--text2)", "stroke-width": 1, "stroke-dasharray": "2 2"}));
+  let path = "", pen = false, last = null;
+  values.forEach((v, j) => {
+    if (v == null) { if (!o.join) pen = false; return; }
+    path += (pen ? "L" : "M") + x(j).toFixed(1) + " " + y(v).toFixed(1); pen = true; last = j;
+  });
+  svg.append(s("path", {d: path, fill: "none", stroke: o.color || "var(--series-1)", "stroke-width": 1.5, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+  svg.append(s("circle", {cx: x(last), cy: y(values[last]), r: 2.2, fill: o.color || "var(--series-1)"}));
+  return svg;
+}
+const lastKnown = values => { for (let j = values.length - 1; j >= 0; j--) if (values[j] != null) return values[j]; return null; };
+function sparkItem(name, values, o, valueText) {
+  const known = values.filter(v => v != null), fmt = o.fmt || String;
+  const label = name + (known.length ? ": now " + valueText + ", lowest " + fmt(Math.min(...known)) + ", highest " + fmt(Math.max(...known)) + " over " + count(known.length, "point", "points") : ": no data");
+  return h("span", {class: "item"}, name + " ", spark(values, Object.assign({label}, o)), " ", h("b", null, valueText));
+}
+
+function sumBuilds(d) {
+  const x = d.header, out = [];
+  if (x.builds_running == null) return [alertPart("process list unavailable, builds unknown"), part(count(d.build_queue.length, "session", "sessions") + " queued")];
+  if (x.general_running > x.build_limit) out.push(alertPart(x.general_running + " general builds running, over the limit of " + x.build_limit));
+  const reserved = d.build_queue.filter(e => e.reserved).length, longest = Math.max(0, ...d.builds.map(b => b.elapsed_s || 0));
+  out.push(part(x.general_running + " of " + x.build_limit + " general slots running, " + x.free_slots + " free" +
+    (x.lane_running ? " · +" + x.lane_running + " in the module lane" : "") + (x.builds_starting ? " · " + x.builds_starting + " starting" : "")));
+  out.push(part(d.build_queue.length ? count(d.build_queue.length, "session", "sessions") + " queued" + (reserved ? " (" + reserved + " with a slot reserved)" : "") +
+    ", longest wait " + dur(Math.max(...d.build_queue.map(e => e.waiting_s || 0))) : "nobody queued"));
+  if (d.builds.length) out.push(part("longest build " + dur(longest)));
+  return out;
+}
+function sumLane(d) {
+  const x = d.header, lane = d.builds.filter(b => b.lane);
+  if (x.lane_running == null) return [alertPart("process list unavailable")];
+  return [part(x.lane_running + " of " + x.lane_slots + " running" + (lane.length ? ": " + lane.map(b => b.worktree + (b.pid == null ? " (starting)" : "")).join(", ") : "")),
+    part(d.lane_queue.length ? count(d.lane_queue.length, "session", "sessions") + " queued" + (d.lane_queue.some(e => e.reserved) ? " (slot reserved for " + d.lane_queue[0].name + ")" : "") : "nobody queued")];
+}
+function sumEmulators(d) {
+  const es = d.emulators, out = [], c = d.constants, short = r => r.key;
+  if (!es.length) return [part("none attached (or adb is not answering)")];
+  const by = k => es.filter(r => r.memory && r.memory.state === k);
+  for (const r of by("failed")) out.push(alertPart("restart FAILED: " + short(r) + (r.attached === false ? ", not attached" : "")));
+  for (const r of by("restarting")) out.push(alertPart("restarting now: " + short(r) + ", back by about " + clock(r.memory.restarting_until)));
+  for (const r of by("due")) out.push(alertPart("restart due: " + short(r) + (r.memory.mb != null ? " at " + gb(r.memory.mb) : "") +
+    (r.memory.waiting === "in_use" ? ", in use by " + r.holder : r.memory.waiting === "sweep" ? ", free, the sweep will restart it" : ", recently used or wanted")));
+  if (es.some(r => !r.memory)) out.push(alertPart("memory state unavailable for " + es.filter(r => !r.memory).map(short).join(", ")));
+  const attached = es.filter(r => r.attached !== false).length, held = es.filter(r => r.state === "held").length, reserved = es.filter(r => r.state === "reserved").length;
+  out.push(part(attached + " attached" + (es.length > attached ? ", " + (es.length - attached) + " not attached" : "") + " · " + held + " in use, " +
+    (reserved ? reserved + " reserved, " : "") + (es.length - held - reserved) + " free · " + by("due").length + " due a restart"));
+  const sized = es.filter(r => r.memory && r.memory.mb != null);
+  if (sized.length) {
+    const top = sized.reduce((a, b) => b.memory.mb > a.memory.mb ? b : a), oldest = Math.max(...sized.map(r => r.memory.age_s || 0));
+    out.push(part("largest " + gb(top.memory.mb) + " of " + gb(c.recycle_footprint_mb) + " (" + short(top) + ")" + (oldest > 900 ? " · readings up to " + dur(oldest) + " old" : "")));
+  } else out.push(part("memory not measured yet"));
+  return out;
+}
+function sumRestarts(d) {
+  const rows = d.restarts || [], out = [], today = isoLocal(d.generated_at).slice(0, 10);
+  if (!rows.length) return [part("none in the event log")];
+  const when = x => x.end != null ? x.end : x.start, todays = rows.filter(x => isoLocal(when(x)).slice(0, 10) === today);
+  const failed = todays.filter(x => x.outcome === "failed"), running = rows.filter(x => x.outcome === "running"), last = rows.find(x => x.outcome !== "running") || rows[0];
+  if (failed.length) out.push(alertPart(count(failed.length, "restart", "restarts") + " FAILED today, latest " + failed[0].serial + " at " + clock(when(failed[0]))));
+  for (const x of running) out.push(part("in progress: " + x.serial + ", started " + clock(x.start)));
+  out.push(part(todays.length + " today" + (rows.length > todays.length ? ", " + rows.length + " in the log" : "")));
+  out.push(part("last: " + last.serial + " " + eventTime(isoLocal(when(last))) + ", " + ({recycled: "restarted", failed: "FAILED", unknown: "no result logged"}[last.outcome] || last.outcome) +
+    (last.before_mb != null ? ", was " + gb(last.before_mb) : "") + (last.boot_seconds != null && last.outcome === "recycled" ? ", booted in " + dur(last.boot_seconds) : "")));
+  return out;
+}
+function sumMemory(d) {
+  const m = d.memory;
+  if (!m) return [alertPart("memory history unavailable")];
+  const serials = Object.keys(m.series), limit = m.threshold_mb;
+  if (!m.t.length) return [part("no measurements yet")];
+  const peak = Math.max(limit * 1.25, ...serials.flatMap(k => m.series[k].filter(v => v != null)));
+  const items = serials.map(k => {
+    const vals = m.series[k], now = vals[vals.length - 1], over = now != null && now >= limit;
+    const item = sparkItem(k.replace("emulator-", ""), vals, {max: peak, ref: limit, fmt: gb, w: 60}, now == null ? "not measured" : gb(now));
+    return {over, node: over ? h("span", {class: "alert"}, "⚠ over " + gb(limit) + ": ", item) : item};
+  });
+  return items.filter(i => i.over).map(i => i.node).concat(items.filter(i => !i.over).map(i => i.node), [part("dashed line = restart at " + gb(limit))]);
+}
+function sumWorktrees(d) {
+  const w = d.worktrees, n = k => w.filter(r => r.state === k).length;
+  const queued = w.filter(r => r.queue.length).length, building = w.filter(r => r.build).length;
+  return [part(n("held") + " held · " + n("reserved") + " reserved · " + queued + " with sessions queued · " + building + " running a build"),
+    part(w.filter(r => !r.active).length + " lapsed or gone")];
+}
+const NOTABLE = ["deny", "deny-build", "stop-blocked", "error", "recycle-failed", "recycle-due", "recycling", "recycled", "boosted", "bumped", "queue-expired", "limit"];
+function eventAge(e, d) { const t = new Date(e.t).getTime() / 1000; return isNaN(t) ? null : d.generated_at - t; }
+function eventBrief(e, d) {
+  const age = eventAge(e, d);
+  return (e.event || "?") + (e.worktree ? " " + e.worktree : "") + (e.session ? " (" + e.session + ")" : "") + (age == null ? "" : ", " + dur(age) + " ago");
+}
+function sumEvents(d) {
+  const ev = d.events, out = [];
+  if (!ev.length) return [part("no events logged")];
+  const hour = ev.filter(e => { const a = eventAge(e, d); return a != null && a <= 3600; });
+  const errors = hour.filter(e => e.event === "error"), failed = hour.filter(e => e.event === "recycle-failed");
+  if (errors.length) out.push(alertPart(count(errors.length, "hook error", "hook errors") + " in the last hour, latest " + dur(eventAge(errors[0], d)) + " ago: " + String(errors[0].error || "").slice(0, 70)));
+  if (failed.length) out.push(alertPart("emulator restart failed: " + eventBrief(failed[0], d)));
+  const notable = ev.find(e => NOTABLE.includes(e.event));
+  out.push(part(notable ? "last notable: " + eventBrief(notable, d) : "nothing notable in the last " + ev.length + " events"));
+  out.push(part("latest: " + eventBrief(ev[0], d)));
+  out.push(part(hour.filter(e => e.event === "deny" || e.event === "deny-build").length + " denials, " + hour.filter(e => e.event === "stop-blocked").length + " stop-blocks in the last hour"));
+  return out;
+}
+function sumIdle(d) {
+  const a = d.idle;
+  if (!a) return [alertPart("idle history unavailable")];
+  if (!a.buckets.length) return [part("no samples yet")];
+  const build = a.buckets.map(b => b.build ? b.build.avg_s : null), emu = a.buckets.map(b => b.emu ? b.emu.avg_s : null);
+  const peak = Math.max(60, ...build.concat(emu).filter(v => v != null)), lastB = a.buckets[a.buckets.length - 1], v = x => x == null ? "no samples" : dur(x);
+  return [sparkItem("general build slots", build, {max: peak, fmt: dur}, v(lastKnown(build))),
+    sparkItem("emulators", emu, {max: peak, fmt: dur, color: "var(--series-2)"}, v(lastKnown(emu))),
+    part("average idle stretch per " + a.bucket_s / 60 + " min" + (lastB.build && lastB.build.free_while_queued_s > 0 ? " · a slot was free while sessions queued in the latest bucket" : ""))];
+}
+function sumWaits(d) {
+  const w = d.waits;
+  if (!w) return [alertPart("wait history unavailable")];
+  const out = [], peak = Math.max(60, ...w.buckets.flatMap(b => KINDS.map(q => b[q.k] ? b[q.k].avg_s : null)).filter(v => v != null));
+  for (const q of KINDS) {
+    const sum = w.summary[q.k], vals = w.buckets.map(b => b[q.k] ? b[q.k].avg_s : null);
+    if (sum.granted) out.push(sparkItem(q.label, vals, {max: peak, fmt: dur, join: true, color: q.color}, dur(lastKnown(vals)) + " at the last grant"));
+    if (sum.waiting) out.push(part(q.label + ": " + sum.waiting + " in line now, " + dur(sum.waiting_avg_s) + " so far"));
+  }
+  return out.length ? out : [part("no granted waits in the last 24 h, nobody in line")];
+}
+function sumTuner(d) {
+  const x = d.header, t = d.tune, out = [];
+  if (x.tuner_running === false) out.push(alertPart("tuner NOT RUNNING"));
+  if (!t.length) return out.concat([part("no tune.log samples")]);
+  const last = t[t.length - 1], age = x.tune_latest && x.tune_latest.age_s;
+  if (age > 180) out.push(alertPart("last sample " + dur(age) + " old"));
+  const col = k => t.map(r => typeof r[k] === "number" ? r[k] : null);
+  return out.concat([
+    sparkItem("general builds", col("general"), {max: Math.max(last.limit || 0, ...col("general").filter(v => v != null)), ref: last.limit}, last.general + " of limit " + last.limit),
+    sparkItem("queued", col("queued"), {color: "var(--series-2)"}, String(last.queued)),
+    sparkItem("CPU idle", col("idle"), {max: 100, fmt: v => Math.round(v) + "%"}, Math.round(last.idle) + "%"),
+    sparkItem("load", col("load1"), {}, String(last.load1)),
+    x.tuner_running === false ? null : part(x.tuner_running ? "tuner running" : "tuner state unknown")]);
+}
+
+const SECTIONS = [
+  {id: "builds", render: renderBuilds, summary: sumBuilds},
+  {id: "lane", render: renderLane, summary: sumLane},
+  {id: "emulators", render: renderEmulators, summary: sumEmulators},
+  {id: "restarts", render: renderRestarts, summary: sumRestarts},
+  {id: "memory", render: renderMemory, summary: sumMemory, reset: () => { delete chartKeys["mem-svg"]; }},
+  {id: "worktrees", render: renderWorktrees, summary: sumWorktrees},
+  {id: "events", render: renderEvents, summary: sumEvents},
+  {id: "idle", render: renderIdle, summary: sumIdle, reset: () => { delete chartKeys["idle-svg"]; }},
+  {id: "waits", render: renderWaits, summary: sumWaits, reset: () => { delete chartKeys["wait-svg"]; }},
+  {id: "tuner", render: d => renderChart(d, false), summary: sumTuner, reset: () => { chartKey = ""; }},
+];
+const COLLAPSE_KEY = "atc-board-collapsed";
+let collapsed = new Set();
+try {
+  const saved = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "[]");
+  collapsed = new Set(Array.isArray(saved) ? saved.filter(id => SECTIONS.some(sec => sec.id === id)) : []);
+} catch (error) { /* private mode or bad value: start expanded */ }
+function applySection(sec) {
+  const shut = collapsed.has(sec.id);
+  $("tog-" + sec.id).setAttribute("aria-expanded", String(!shut));
+  $("chev-" + sec.id).textContent = shut ? "▸" : "▾";
+  $("body-" + sec.id).hidden = shut;
+  $("sum-" + sec.id).hidden = !shut;
+  $("sec-" + sec.id).classList.toggle("collapsed", shut);
+}
+// A collapsed section only builds its one-line summary; its tables and charts are not rendered until it is opened.
+function renderSection(sec, d, problems) {
+  try {
+    if (collapsed.has(sec.id)) {
+      const nodes = sec.summary(d).filter(Boolean);
+      fill("sum-" + sec.id, nodes);
+      $("sum-" + sec.id).setAttribute("title", nodes.map(n => n.textContent).join(" · "));
+    } else sec.render(d);
+  } catch (error) {
+    problems.push("The " + sec.id + " section could not be drawn: " + (error && error.message || error));
+    if (collapsed.has(sec.id)) fill("sum-" + sec.id, alertPart("summary unavailable: " + (error && error.message || error)));
+  }
+}
+function setCollapsed(ids, shut) {
+  for (const sec of SECTIONS.filter(sec => ids.includes(sec.id))) {
+    if (shut) collapsed.add(sec.id); else { collapsed.delete(sec.id); if (sec.reset) sec.reset(); }  // reopened charts redraw at their real width
+    applySection(sec);
+  }
+  try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...collapsed])); } catch (error) { /* state then lasts only for this page load */ }
+  if (state && state.header) renderAll();
+}
+for (const sec of SECTIONS) {
+  applySection(sec);
+  $("tog-" + sec.id).addEventListener("click", () => setCollapsed([sec.id], !collapsed.has(sec.id)));
+}
+$("expand-all").addEventListener("click", () => setCollapsed(SECTIONS.map(sec => sec.id), false));
+$("collapse-all").addEventListener("click", () => setCollapsed(SECTIONS.map(sec => sec.id), true));
+
+// ---- refresh loop ----
+function renderAll() {
+  const d = state;
+  if (!d || !d.header) return;
+  const problems = [];
+  renderTiles(d);
+  for (const sec of SECTIONS) renderSection(sec, d, problems);
+  const notes = problems.concat(d.warnings || []);
+  if (d.error) notes.unshift("Server could not rebuild the snapshot: " + d.error);
+  $("notices").classList.toggle("on", notes.length > 0);
+  fill("notices", notes.map(n => h("div", null, n)));
+}
+function tick() {
+  const now = Date.now() / 1000, gen = state && state.generated_at;
+  const age = gen ? now - gen : null;
+  $("refreshed").textContent = gen
+    ? "snapshot " + clock(gen, true) + " (" + dur(age) + " ago) · refreshes every " + POLL_MS / 1000 + "s while this tab is visible"
+    : "no snapshot yet";
+  const stale = age == null || age > STALE_S;
+  let text = "";
+  if (stale) {
+    text = age == null ? "NO DATA from the server yet." : "STALE: this board is " + dur(age) + " old (snapshot " + clock(gen, true) + ").";
+    if (fetchError) text += " The dashboard server is not answering: " + fetchError;
+    else if (state && state.error) text += " The server is failing to rebuild it: " + state.error;
+  }
+  $("stale").textContent = text;
+  $("stale").classList.toggle("on", stale);
+  $("main").classList.toggle("dim", stale);
+}
+async function poll() {
+  clearTimeout(pollTimer);
+  try {
+    const response = await fetch("api/state", {cache: "no-store"});
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    state = await response.json();
+    fetchError = null; lastOk = Date.now();
+    renderAll();
+  } catch (error) {
+    fetchError = String(error && error.message || error);
+  }
+  tick();
+  if (!document.hidden) pollTimer = setTimeout(poll, POLL_MS);
+}
+function start() { poll(); clearInterval(tickTimer); tickTimer = setInterval(tick, 1000); }
+function stop() { clearTimeout(pollTimer); clearInterval(tickTimer); }
+document.addEventListener("visibilitychange", () => document.hidden ? stop() : start());
+$("show-lapsed").addEventListener("change", () => state && renderWorktrees(state));
+$("filter").addEventListener("input", () => state && renderEvents(state));
+let resizeTimer = null;
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(renderAll, 150); });
+if (!document.hidden) start();
+</script>
+</body>
+</html>

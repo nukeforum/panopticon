@@ -865,8 +865,8 @@ func (m Model) handleMuxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	// Tab switching from LIST focus.
-	if (&m).tabSwitchKey(msg.String()) {
-		return m, nil
+	if cmd, ok := (&m).tabSwitchKey(msg.String()); ok {
+		return m, cmd
 	}
 	return m.handleMuxListKey(msg)
 }

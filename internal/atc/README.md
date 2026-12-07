@@ -1,0 +1,278 @@
+# internal/atc — air traffic control
+
+Several Claude Code sessions working on one machine get in each other's way:
+two edit the same worktree, six start Gradle builds at once, two drive the same
+emulator, and the disk fills up. ATC sits in every session's tool calls (a
+Claude Code hook) and keeps them apart. It runs no model and no server of its
+own: each tool call runs `panopticon atc hook`, which reads a few small state
+files, decides, and exits.
+
+macOS only. Android-specific in two places (Gradle builds, `adb` emulators);
+the worktree and build-limit rules apply to any repository.
+
+## Contents
+
+- [What it enforces](#what-it-enforces)
+- [Setting it up](#setting-it-up)
+- [Commands](#commands)
+- [Settings](#settings)
+- [Disk space](#disk-space)
+- [The services](#the-services)
+- [Seeing the board](#seeing-the-board)
+- [State files](#state-files)
+- [How it was ported, and how it is tested](#how-it-was-ported-and-how-it-is-tested)
+- [Files](#files)
+
+## What it enforces
+
+| Resource | Rule |
+|---|---|
+| Worktree | One session at a time. The first session to write in a worktree (an edit, a git state change, a build) holds it; the lease lapses 30 minutes after that session's last tool call there, or at once when the session exits. A running build keeps the lease alive. Reads are never restricted. |
+| Emulator | One session at a time may drive it (install, input, `am start`, UI automation). Reading from it (`logcat`, `dumpsys`) is not restricted. An emulator held by a session that is itself waiting for a build slot is given up after 5 minutes. |
+| Build slots | At most `builds.limit` Gradle builds run at once (default 4). One more slot is kept for builds that only name tasks in light modules (`:module:task`), so a quick module test does not wait behind full builds. |
+| Disk | Under `disk.critical_gb` free, no new build starts until a clean-up has run. See [Disk space](#disk-space). |
+
+A refused tool call is not an error to the session: the hook's answer says who
+holds the resource, puts the session in a first-come line, and gives it a
+ticket. `panopticon atc wait <ticket>` blocks until the resource is reserved
+for that session, which then has 10 minutes to use it (2 minutes for an
+emulator, where a missed turn moves the session down two places, and three
+misses drop it from the line). The build line is not strictly first come: a
+build whose emulator has sat idle for 10 minutes moves ahead of builds that are
+not holding an emulator, each of which is overtaken at most twice.
+
+A session never loses work to ATC: it only ever refuses a call before it runs.
+And ATC fails open. If the hook itself hits an error, it logs an `error` event
+and lets the call through.
+
+What counts as a build is decided from the command text: a `gradlew` or
+`gradle` invocation in command position (not inside a quoted string or a
+heredoc, and not a query: `--status`, `--stop`, `--version`, `-v` or `help`
+as its first argument), directly or through a wrapper (`timeout`, `nohup`,
+`env`, `bash`, …), or inside a shell script the command runs, up to three
+scripts deep.
+
+## Setting it up
+
+1. Tell ATC where worktrees live and which modules are heavy, in
+   `~/.claude/atc/atc.json` (see [Settings](#settings)). Without it, only
+   `~/.claude/worktrees/*` is watched.
+2. Add the hooks to `~/.claude/settings.json`:
+
+   ```json
+   {
+     "hooks": {
+       "PreToolUse": [
+         {"matcher": "Edit|Write|NotebookEdit|Bash",
+          "hooks": [{"type": "command", "command": "/path/to/panopticon atc hook", "timeout": 5}]}
+       ],
+       "Stop": [
+         {"hooks": [{"type": "command", "command": "/path/to/panopticon atc stop-hook", "timeout": 5}]}
+       ]
+     }
+   }
+   ```
+
+   The Stop hook stops a session that is in a line from ending its turn and
+   being forgotten there: if its turn has come it is told to use it, and
+   otherwise to leave a `wait` running (so it is woken) or give up its place.
+3. Start the services: `panopticon atc service install`
+   (see [The services](#the-services)).
+
+Sessions are told how to behave by the hook's own messages; nothing needs to go
+in `CLAUDE.md`.
+
+## Commands
+
+```
+panopticon atc [status]                    the board: builds, leases and queues
+panopticon atc emulators                   which emulators are free
+panopticon atc wait <ticket>               block until the ticket's turn comes
+panopticon atc leave <ticket>              give up a place in line
+panopticon atc release <key>               give up a worktree or emulator
+panopticon atc seed <key> <session-name>   record a lease for a live session
+panopticon atc limit [N]                   show or set the build limit
+panopticon atc emulator-memory             each emulator's host memory and uptime
+panopticon atc recycle <serial> [--auto]   restart an emulator to free its memory
+panopticon atc recycle-sweep               measure emulators; restart one that is due and free
+panopticon atc disk                        free disk space, and whether builds are held back
+panopticon atc cleanup [--apply]           show what the disk clean-up would remove; --apply removes it
+panopticon atc serve                       run the tuner, emulator recycler and disk monitor
+panopticon atc service [install|uninstall] the launchd job that keeps 'serve' running; bare: its status
+panopticon atc dashboard [--port N]        the web dashboard, on 127.0.0.1
+panopticon atc hook | stop-hook            called by Claude Code, with the tool call on stdin
+```
+
+`release` takes a lease away from whoever holds it. Use it on your own
+session's leases, or with the holder's agreement.
+
+## Settings
+
+`~/.claude/atc/atc.json` (or the file `$ATC_CONFIG` names). Everything is
+optional; a missing file means the defaults. A key that is not a setting is an
+error, not ignored.
+
+```json
+{
+  "workspaces": {"roots": ["~/projs/worktrees", "~/.claude/worktrees/*"]},
+  "builds":     {"limit": 4, "heavy_modules": ["core", "app"]},
+  "devices":    {"run_directory": "device-runs",
+                 "tool_patterns": ["\\bua2[\"']?\\s+(?:-d|--device)\\b"]},
+  "disk":       {"critical_gb": 20}
+}
+```
+
+| Key | Default | |
+|---|---|---|
+| `workspaces.roots` | `["~/.claude/worktrees/*"]` | Folders whose children are worktrees. A trailing `/*` means one level further down (one folder per repository). |
+| `workspaces.lease_seconds` | 1800 | How long a worktree or emulator stays held after its holder's last activity. |
+| `queues.ttl_seconds` | 1200 | A place in line lapses if its session neither retries nor has a `wait` running for this long. |
+| `queues.offer_seconds` | 600 | How long a freed worktree or build slot is kept for the session first in line. |
+| `builds.limit` | 4 | Concurrent builds. `panopticon atc limit N` and the tuner change the limit in force (`config.json`); this is only its starting value. |
+| `builds.command_pattern` | `^(gradlew\|gradle\|build\w*\.sh)$` | Basenames that are a build command. |
+| `builds.lane_slots` | 1 | Slots kept for module builds. |
+| `builds.heavy_modules` | `[]` | Modules whose tasks do not qualify for the module-build slot. |
+| `devices.run_directory` | — | A folder under a root holding one sub-folder per emulator serial; working in `…/<run_directory>/emulator-5554` counts as using that emulator. |
+| `devices.tool_patterns` | `[]` | Regular expressions for commands, other than `adb`, that drive the emulator they name. |
+| `devices.parked_lease_seconds` | 300 | Lease length for an emulator whose holder is waiting for a build slot. |
+| `devices.claim_seconds`, `bump_places`, `max_misses` | 120, 2, 3 | The emulator line: time to take a turn, places lost for missing it, misses allowed. |
+| `devices.idle_boost_seconds`, `boost_max_overtakes` | 600, 2 | When a build waiting with an idle emulator moves up the build line, and how often any one build can be overtaken. |
+| `recycle.footprint_mb`, `uptime_seconds` | 16384, 86400 | An emulator over either is due a restart. |
+| `recycle.quiet_seconds` | 600 | A due emulator is restarted only once nobody has used or queued for it for this long. |
+| `recycle.sweep_seconds` | 300 | How often the service measures emulators. |
+| `tuner.window`, `idle_to_raise`, `max_limit` | 5, 30, 10 | Raise the limit by one after this many one-minute samples at the limit with builds waiting and mean CPU idle above this percentage, never past the maximum. |
+| `disk.critical_gb` | 20 | Free space under which builds are held. 0 turns the check off. |
+| `disk.check_seconds` | 60 | How often the service checks, to warn. (The hook checks on every build regardless.) |
+| `disk.cleanup` | `panopticon worktrees --gc` | The clean-up's steps; each has a `name`, a `preview` command and an `apply` command. |
+| `dashboard.port` | 8765 | The web dashboard's port. |
+
+`$ATC_DIR` moves the state folder (default `~/.claude/atc`).
+
+## Disk space
+
+A build that runs out of disk fails in ways that look like anything but that,
+and many worktrees each with a build folder fill a disk quickly.
+
+- **Warning.** When free space on the home volume drops under
+  `disk.critical_gb`, the service logs `disk-critical`, prints a `DISK critical`
+  line and sends one desktop notification. The ATC tab and the dashboard show
+  `BUILDS HELD`.
+- **Hold.** From then on the hook refuses every new build (builds already
+  running are left alone). The session is told why, told not to delete
+  anything itself, and told to tell you. Such a build is refused, not queued:
+  there is no telling when space will return.
+- **Clean-up.** `panopticon atc cleanup` prints what the clean-up would remove
+  and removes nothing. `panopticon atc cleanup --apply` runs it. **ATC never
+  starts a clean-up on its own**: what is deleted is your decision. While a
+  clean-up runs, builds stay held even if space has already returned, so a
+  build does not start in a worktree that is being removed.
+- **Release.** Builds start again when the clean-up has finished and free
+  space is back over the threshold. If the clean-up did not free enough, it
+  says so and exits 1, and the hold stays. Freeing space any other way lifts
+  the hold too: the hook measures the disk itself on every build.
+
+The default clean-up is `panopticon worktrees --gc --apply`, which removes
+worktrees whose work is merged, dead or dangling
+([wtstatus](../wtstatus/README.md)). Add steps for whatever else is large on
+your machine (Gradle caches, emulator snapshots) in `disk.cleanup`.
+
+## The services
+
+`panopticon atc serve` runs three loops in one process:
+
+| Loop | Every | Does |
+|---|---|---|
+| Tuner | minute | Samples builds, queue length and CPU idle into `tune.log`; raises the build limit by one when the machine has spent a full window at the limit with builds waiting and CPU to spare. Up only. |
+| Recycler | `recycle.sweep_seconds` | Measures each emulator's host memory and uptime; restarts one that is due and that nobody is using or waiting for, and notes the others so their holders are told. |
+| Disk monitor | `disk.check_seconds` | Warns once when free space goes under the threshold, and once when it recovers. |
+
+One failed pass is printed (`TUNER error`, `RECYCLER error`, `DISK error`) and
+does not stop the loop. `panopticon atc service install` writes a launchd job
+(`~/Library/LaunchAgents/com.panopticon.atc.plist`) that starts `serve` at
+login and restarts it if it dies, with output in `~/.claude/atc/serve.log`.
+The hook works without the services; you only lose tuning, automatic emulator
+restarts and the disk warning (the disk hold itself is in the hook).
+
+## Seeing the board
+
+- `panopticon atc status`, in a terminal.
+- The **ATC tab** in `panopticon watch` (`3` or `a`): see
+  [the TUI README](../tui/README.md#atc-tab).
+- `panopticon atc dashboard`: a web page on `http://127.0.0.1:8765/` with the
+  same board plus history charts (waits, emulator memory, idle time). Optional;
+  nothing else depends on it.
+
+All three only read ATC's state. `Env.Snapshot` is the read the first two use:
+it takes ATC's lock, works out the queues as a writer would, and saves and logs
+nothing. The dashboard takes no lock and keeps a history file of its own. `watch` also uses the
+snapshot to decide whether a PR's worktree is free before starting a job
+session in it ([jobs.md](../core/jobs.md)).
+
+## State files
+
+In `~/.claude/atc/` (`$ATC_DIR`). JSON, written whole through a temp file and a
+rename, under an exclusive `flock` on `lock`.
+
+| File | Holds |
+|---|---|
+| `leases.json` | worktree or emulator → holding session, its name, last activity, the worktree's path |
+| `queues.json` | resource → the sessions in line, in order, with tickets and offers |
+| `build-grants.json` | builds let through in the last minute that `ps` may not show yet |
+| `module-builds.json` | builds running in the module-build slot |
+| `config.json` | the build limit in force |
+| `emulator-health.json` | each emulator's last measured memory and uptime, and restart state |
+| `disk.json`, `cleanup.json` | the disk monitor's last state; the running clean-up's PID |
+| `events.jsonl` | one line per decision (`deny`, `queued`, `granted-from-queue`, `release`, `limit`, `recycled`, `disk-critical`, `error`, …) |
+| `tune.log` | the tuner's samples |
+| `dashboard-samples.jsonl` | the web dashboard's own history (free slots, emulator states and memory, one line every 30 s, kept for 24 h); written only while the dashboard runs |
+| `atc.json` | the settings |
+
+Which sessions are alive comes from Claude Code's own `~/.claude/sessions/`.
+
+## How it was ported, and how it is tested
+
+ATC began as a Python script. This package is a port, and behaves as that
+script did, file formats included, so the two can be swapped without clearing
+state. The port was checked two ways against the original, using a binary
+built with `-tags atcsim`:
+
+- **Simulation.** `world_sim.go` replaces the machine (clock, process table,
+  `adb`, random tickets) with one a harness controls. The harness drives the
+  original and the port through the same seeded sequence of hook calls,
+  commands and changes in the world, and compares every state file, event and
+  printed message after every step.
+- **Corpus.** `classify_sim.go` adds `panopticon atc classify`, which says how
+  the hook reads each of a list of commands (build? which worktree? which
+  emulator?). The harness feeds it every Bash command found in recent Claude
+  Code transcripts and compares the answers with the original's.
+
+Neither file is compiled into a normal build. Everything reaches the machine
+through the `World` interface (`world.go`), which is also how the unit tests
+(`atc_test.go`) run against a fake machine with a clock that only moves when
+told.
+
+One known oddity is kept from the original: a session that
+`~/.claude/sessions/` does not list is dropped from a line as soon as it joins,
+which surfaces as an `error` event, and its call is let through.
+
+## Files
+
+```
+env.go           Settings (atc.json) and their defaults; Env: settings + machine + paths
+world.go         World: the seam to the clock, processes, signals, disk
+shell.go         reading a shell command: heredocs, quoting, command position, wrappers, scripts
+detect.go        what a command is: a build (and which kind), a git write, an emulator drive; running builds
+state.go         the state files, the event log, the lock
+board.go         Board: leases and queues loaded under the lock; who holds what; the lines and their rules
+messages.go      what a session is told
+hook.go          the PreToolUse and Stop hooks
+recycle.go       emulator memory, restart, sweep
+disk.go          the disk hold, the monitor's check, the clean-up
+serve.go         the services: tuner, recycler loop, disk monitor
+service.go       the launchd job
+snapshot.go      the read-only board for the TUI and the dispatcher
+dashboard*.go    the web dashboard: server, board views, histories; dashboard/index.html is the page
+cli.go           panopticon atc …
+world_sim.go     (atcsim) the simulated machine
+classify_sim.go  (atcsim) the classify command
+```

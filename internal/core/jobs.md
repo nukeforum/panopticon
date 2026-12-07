@@ -36,9 +36,16 @@ hold. A held or draft SELF row is marked **✋**.
 
 **A PR whose worktree is leased waits.** Before dispatching, `watch` checks
 the PR's worktree (its branch's entry in `git worktree list` in the clone).
-It is *leased* when a process other than `watch` itself has its cwd inside it
-(one `lsof -d cwd` read per refresh, the same signal as the worktree status
-`in-use` state), or when it is locked with `git worktree lock`. A leased PR
+It is *leased* when someone is working in it, or when it is locked with
+`git worktree lock`. Who is working in it comes from [ATC](../atc/README.md)
+where that is in use on the machine: another Claude Code session holds an ATC
+lease on the worktree, or a Gradle build is running in it. The PR's own job
+session does not count, so a finished job whose `claude` is still open does
+not block the PR's next job. An idle Gradle daemon, a shell parked in the
+worktree or an emulator helper process does not lease it either. Where ATC is
+not in use, the test is cruder: a process other than `watch` itself has its
+cwd inside the worktree (one `lsof -d cwd` read per refresh, the same signal as
+the worktree status `in-use` state). A leased PR
 gets no job of any kind that tick, and takes no `MaxJobs` slot. Nothing is
 recorded, so it is considered again on the next tick and starts once the
 worktree is free. Its SELF row's worktree line reads `· busy, job waits:

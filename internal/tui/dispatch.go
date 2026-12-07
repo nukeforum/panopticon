@@ -49,12 +49,26 @@ func (m *Model) dispatchJobs() []tea.Cmd {
 // leasedPRs returns the PRs (SELF rows and re-review candidates) whose worktree is
 // leased, and each one's lease reason.
 func (m *Model) leasedPRs() (map[int]bool, map[int]string) {
-	if len(m.leases) == 0 {
+	if len(m.leases) == 0 && !m.atcBoard {
 		return nil, nil
 	}
 	leased, why := map[int]bool{}, map[int]string{}
 	check := func(n int, branch string) {
-		if r := m.leases[m.worktrees[branch]]; r != "" {
+		path := m.worktrees[branch]
+		if path == "" {
+			return
+		}
+		r := m.leases[path]
+		if r == "" && m.atcBoard {
+			// The PR's own job session does not hold the worktree against its next job:
+			// a finished job whose claude is still open would otherwise block it.
+			own := map[string]bool{}
+			if j, ok := m.jobs.Get(n); ok && j.SessionID != "" {
+				own[j.SessionID] = true
+			}
+			r = m.atcSnap.HolderOf(path, own)
+		}
+		if r != "" {
 			leased[n], why[n] = true, r
 		}
 	}

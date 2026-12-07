@@ -1,0 +1,611 @@
+package atc
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// machine is a World for tests: a clock that only moves when told, a process table and
+// an adb that hold what the test put there.
+type machine struct {
+	home    string
+	now     float64
+	builds  map[string]int // worktree dir -> pid
+	devices []string
+	dead    map[int]bool
+	tickets int
+	free    uint64   // bytes free on the disk
+	idle    float64  // CPU idle %, as iostat reports it
+	ran     []string // commands other than ps and adb, as run
+}
+
+func (w *machine) DiskSpace(string) (free, total uint64) { return w.free, 1000 << 30 }
+
+func (w *machine) HomeDir() string       { return w.home }
+func (w *machine) Now() float64          { return w.now }
+func (w *machine) Sleep(seconds float64) { w.now += seconds }
+func (w *machine) Alive(pid int) bool    { return !w.dead[pid] }
+func (w *machine) Signal(pid, _ int)     { w.dead[pid] = true }
+func (w *machine) Start([]string, string) error {
+	return nil
+}
+func (w *machine) Random(n int) []byte {
+	w.tickets++
+	b := make([]byte, n)
+	b[n-1] = byte(w.tickets)
+	return b
+}
+func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
+	switch strings.Join(argv, " ") {
+	case "ps -axo pid=,etime=,command=", "ps -axo command=":
+		out := ""
+		for dir, pid := range w.builds {
+			line := "/usr/bin/java -Xmx64m -jar " + dir + "/gradle/wrapper/gradle-wrapper.jar assembleDebug\n"
+			if argv[2] != "command=" {
+				line = fmt.Sprintf("%d 01:00 %s", pid, line)
+			}
+			out += line
+		}
+		return out, nil
+	case "adb devices":
+		out := "List of devices attached\n"
+		for _, serial := range w.devices {
+			out += serial + "\tdevice\n"
+		}
+		return out, nil
+	}
+	switch argv[0] {
+	case "iostat":
+		return fmt.Sprintf("    cpu\n us sy id\n  1  2 97\n 10 20 %v\n", w.idle), nil
+	case "sysctl":
+		return "{ 3.50 2.00 1.00 }\n", nil
+	}
+	w.ran = append(w.ran, strings.Join(argv, " "))
+	if argv[0] == "free-space" { // a clean-up step in a test: frees what it is told to
+		var gb uint64
+		fmt.Sscan(argv[1], &gb)
+		w.free += gb << 30
+		return "freed " + argv[1] + " GB\n", nil
+	}
+	return "", nil
+}
+
+// fixture is ATC on an empty machine with sessions s1..s3 alive and worktrees under the
+// default root.
+func fixture(t *testing.T) (*Env, *machine) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("ATC_DIR", "")
+	t.Setenv("ATC_CONFIG", "")
+	w := &machine{home: home, now: 1_800_000_000, builds: map[string]int{}, dead: map[int]bool{}, free: 500 << 30}
+	for i := 1; i <= 3; i++ {
+		record := fmt.Sprintf(`{"pid": %d, "sessionId": "sess-%d", "name": "s%d"}`, 1000+i, i, i)
+		write(t, filepath.Join(home, ".claude", "sessions", fmt.Sprintf("%d.json", 1000+i)), record)
+	}
+	e, err := NewEnv(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e, w
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// worktree is a worktree folder under the default root; ATC only knows ones that exist.
+func worktree(e *Env, name string) string {
+	dir := filepath.Join(e.Home, ".claude", "worktrees", "android", name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		panic(err)
+	}
+	return dir
+}
+
+// call runs the PreToolUse hook and returns the refusal reason ("" when allowed) and any
+// note passed to the session.
+func call(t *testing.T, e *Env, session, tool string, input map[string]any, cwd string) (reason, note string) {
+	t.Helper()
+	payload, _ := json.Marshal(map[string]any{"session_id": session, "tool_name": tool, "tool_input": input, "cwd": cwd})
+	out, err := e.PreToolUse(strings.NewReader(string(payload)))
+	if err != nil {
+		t.Fatalf("hook failed: %v", err)
+	}
+	if out == "" {
+		return "", ""
+	}
+	var parsed struct {
+		Out struct {
+			Decision string `json:"permissionDecision"`
+			Reason   string `json:"permissionDecisionReason"`
+			Note     string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("hook printed %q: %v", out, err)
+	}
+	if (parsed.Out.Decision == "deny") != (parsed.Out.Reason != "") {
+		t.Fatalf("a refusal carries a reason and nothing else does: %q", out)
+	}
+	return parsed.Out.Reason, parsed.Out.Note
+}
+
+func edit(t *testing.T, e *Env, session, dir string) string {
+	reason, _ := call(t, e, session, "Edit", map[string]any{"file_path": dir + "/a.kt"}, e.Home)
+	return reason
+}
+
+func bash(t *testing.T, e *Env, session, command, cwd string) string {
+	reason, _ := call(t, e, session, "Bash", map[string]any{"command": command}, cwd)
+	return reason
+}
+
+func TestWorktreeGoesToOneSessionAtATime(t *testing.T) {
+	e, w := fixture(t)
+	alpha := worktree(e, "alpha")
+	if reason := edit(t, e, "sess-1", alpha); reason != "" {
+		t.Fatalf("the first session into a free worktree is let in: %s", reason)
+	}
+	reason := edit(t, e, "sess-2", alpha)
+	if !strings.Contains(reason, "held by 's1'") || !strings.Contains(reason, "ticket t-") {
+		t.Fatalf("a second session is refused, told who holds it and given a ticket: %q", reason)
+	}
+	if reason, _ := call(t, e, "sess-2", "Read", map[string]any{"file_path": alpha + "/a.kt"}, e.Home); reason != "" {
+		t.Errorf("reads are never restricted: %s", reason)
+	}
+	if reason := edit(t, e, "sess-2", worktree(e, "beta")); reason != "" {
+		t.Errorf("another worktree is unaffected: %s", reason)
+	}
+	// Just short of the lease's end the holder still has it; at the end it is free.
+	w.now += e.Workspaces.LeaseSeconds - 1
+	if reason := edit(t, e, "sess-2", alpha); reason == "" {
+		t.Error("the lease holds for its full length")
+	}
+	w.now += 1
+	if reason := edit(t, e, "sess-2", alpha); reason != "" {
+		t.Errorf("the first in line gets a lapsed worktree: %s", reason)
+	}
+	if reason := edit(t, e, "sess-1", alpha); !strings.Contains(reason, "held by 's2'") {
+		t.Errorf("the previous holder now waits like anyone else: %q", reason)
+	}
+}
+
+func TestHolderThatExitedHoldsNothing(t *testing.T) {
+	e, w := fixture(t)
+	alpha := worktree(e, "alpha")
+	edit(t, e, "sess-1", alpha)
+	w.dead[1001] = true
+	if reason := edit(t, e, "sess-2", alpha); reason != "" {
+		t.Errorf("a worktree whose holder has exited is free: %s", reason)
+	}
+}
+
+func TestBuildLimit(t *testing.T) {
+	e, w := fixture(t)
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+	const build = "./gradlew assembleDebug"
+	if reason := bash(t, e, "sess-1", build, alpha); reason != "" {
+		t.Fatalf("a build under the limit starts: %s", reason)
+	}
+	w.builds[alpha] = 5001
+	w.now += e.Builds.GrantPendingSeconds
+	reason := bash(t, e, "sess-2", build, beta)
+	if !strings.Contains(reason, "build limit reached") || !strings.Contains(reason, "#1 of 1") {
+		t.Fatalf("a build over the limit is refused and queued: %q", reason)
+	}
+	for _, harmless := range []string{"./gradlew --status", "echo ./gradlew assembleDebug", "cat > notes <<'EOF'\n./gradlew assembleDebug\nEOF"} {
+		if reason := bash(t, e, "sess-3", harmless, worktree(e, "gamma")); reason != "" {
+			t.Errorf("%q is not a build and is not limited: %s", harmless, reason)
+		}
+	}
+	delete(w.builds, alpha)
+	if reason := bash(t, e, "sess-3", build, worktree(e, "gamma")); !strings.Contains(reason, "build limit reached") {
+		t.Errorf("a freed slot is kept for the session first in line, not a newcomer: %q", reason)
+	}
+	if reason := bash(t, e, "sess-2", build, beta); reason != "" {
+		t.Errorf("the session first in line gets the freed slot: %s", reason)
+	}
+}
+
+func TestScriptThatRunsABuildIsABuild(t *testing.T) {
+	e, w := fixture(t)
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	alpha := worktree(e, "alpha")
+	w.builds[alpha] = 5001
+	scripts := filepath.Join(e.Home, "scripts")
+	write(t, filepath.Join(scripts, "inner.sh"), "cd "+worktree(e, "beta")+"\n./gradlew :app:test\n")
+	write(t, filepath.Join(scripts, "outer.sh"), "zsh "+scripts+"/inner.sh\n")
+	write(t, filepath.Join(scripts, "plain.sh"), "echo hello\n")
+	if reason := bash(t, e, "sess-2", "zsh "+scripts+"/outer.sh", e.Home); !strings.Contains(reason, "build limit reached") {
+		t.Errorf("a script that runs a script that runs Gradle counts against the limit: %q", reason)
+	}
+	if reason := bash(t, e, "sess-3", "zsh "+scripts+"/plain.sh", e.Home); reason != "" {
+		t.Errorf("a script that runs no build is not limited: %s", reason)
+	}
+}
+
+func TestEmulatorGoesToOneSessionAtATime(t *testing.T) {
+	e, w := fixture(t)
+	w.devices = []string{"emulator-5554", "emulator-5556"}
+	if reason := bash(t, e, "sess-1", "adb -s emulator-5554 shell input tap 1 2", e.Home); reason != "" {
+		t.Fatalf("driving a free emulator is allowed: %s", reason)
+	}
+	if reason := bash(t, e, "sess-2", "adb -s emulator-5554 install app.apk", e.Home); !strings.Contains(reason, "emulator-5554") {
+		t.Errorf("a second session may not drive an emulator in use: %q", reason)
+	}
+	if reason := bash(t, e, "sess-2", "adb -s emulator-5554 logcat -d", e.Home); reason != "" {
+		t.Errorf("reading from an emulator in use is allowed: %s", reason)
+	}
+	if reason := bash(t, e, "sess-2", "adb -s emulator-5556 shell input tap 1 2", e.Home); reason != "" {
+		t.Errorf("the other emulator is free: %s", reason)
+	}
+}
+
+func TestSnapshotChangesNothing(t *testing.T) {
+	e, w := fixture(t)
+	e.Queues.OfferSeconds = 60
+	alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+	edit(t, e, "sess-1", alpha)
+	edit(t, e, "sess-2", alpha) // queued behind s1
+	edit(t, e, "sess-3", beta)
+	w.builds[beta] = 5002
+	w.devices = []string{"emulator-5554"}
+	// Let alpha's lease lapse while s2 keeps its place in line by asking again.
+	w.now += e.Workspaces.LeaseSeconds / 2
+	edit(t, e, "sess-2", alpha)
+	w.now += e.Workspaces.LeaseSeconds / 2
+	before := stateFiles(t, e)
+
+	// A writer would now record that alpha is reserved for s2. A snapshot works that
+	// out, shows it, and leaves the files alone.
+	snap, err := e.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := stateFiles(t, e); after != before {
+		t.Errorf("a snapshot must not write state:\nbefore %s\nafter  %s", before, after)
+	}
+
+	// Once the reservation is on record and has run out, a writer would log that s2's
+	// place expired. A snapshot must not.
+	if err := e.Status(io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	w.now += e.Queues.OfferSeconds
+	before = stateFiles(t, e)
+	later, err := e.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := stateFiles(t, e); after != before {
+		t.Errorf("a snapshot must not log events:\nbefore %s\nafter  %s", before, after)
+	}
+	for _, v := range later.Worktrees {
+		if v.Key == "alpha" && (len(v.Queue) != 0 || v.State != "free (lapsed)") {
+			t.Errorf("s2's turn ran out, so nobody waits for alpha: %+v", v)
+		}
+	}
+	if err := e.Status(io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if after := stateFiles(t, e); !strings.Contains(after, `"event": "queue-expired", "worktree": "alpha", "session": "s2"`) {
+		t.Errorf("the same moment, seen by a writer, is logged (so the check above can fail):\n%s", after)
+	}
+
+	if len(snap.Builds) != 1 || snap.Builds[0].Name != "beta" || snap.Builds[0].PID != "5002" {
+		t.Errorf("builds: %+v", snap.Builds)
+	}
+	views := map[string]ResourceView{}
+	for _, v := range snap.Worktrees {
+		views[v.Key] = v
+	}
+	if a := views["alpha"]; a.Held || a.State != "RESERVED for s2" || len(a.Queue) != 1 || !a.Queue[0].Reserved {
+		t.Errorf("alpha lapsed and is reserved for the session in line: %+v", a)
+	}
+	if b := views["beta"]; !b.Held || b.Holder != "s3" {
+		t.Errorf("beta is held past its lease because its holder's build is running: %+v", b)
+	}
+	if len(snap.Emulators) != 1 || snap.Emulators[0].Key != "emulator-5554" || snap.Emulators[0].Held {
+		t.Errorf("emulators: %+v", snap.Emulators)
+	}
+	if snap.Disk.TotalBytes == 0 || snap.Disk.FreeBytes > snap.Disk.TotalBytes {
+		t.Errorf("disk: %+v", snap.Disk)
+	}
+
+	// HolderOf: a lease in force, a session's own lease, a bare build, and a free worktree.
+	if got := snap.HolderOf(beta+"/", nil); got != "in use by session s3" {
+		t.Errorf("held worktree: %q", got)
+	}
+	if got := snap.HolderOf(beta, map[string]bool{"sess-3": true}); !strings.Contains(got, "a build is running") {
+		t.Errorf("its own lease does not count, the running build still does: %q", got)
+	}
+	if got := snap.HolderOf(alpha, nil); got != "" {
+		t.Errorf("a lapsed lease holds nothing: %q", got)
+	}
+	if got := snap.HolderOf(worktree(e, "gamma"), nil); got != "" {
+		t.Errorf("an unknown worktree is free: %q", got)
+	}
+}
+
+func stateFiles(t *testing.T, e *Env) string {
+	t.Helper()
+	entries, err := os.ReadDir(e.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all strings.Builder
+	for _, entry := range entries {
+		if entry.Name() == "lock" {
+			continue
+		}
+		data, _ := os.ReadFile(filepath.Join(e.Dir, entry.Name()))
+		fmt.Fprintf(&all, "%s:%s\n", entry.Name(), data)
+	}
+	return all.String()
+}
+
+func TestSettings(t *testing.T) {
+	dir := t.TempDir()
+	if s, err := LoadSettings(filepath.Join(dir, "missing.json")); err != nil || s.Builds.Limit != 4 {
+		t.Errorf("no settings file means the defaults: %+v, %v", s.Builds, err)
+	}
+	path := filepath.Join(dir, "atc.json")
+	write(t, path, `{"builds": {"heavy_modules": ["big"]}}`)
+	s, err := LoadSettings(path)
+	if err != nil || len(s.Builds.HeavyModules) != 1 || s.Builds.Limit != 4 || s.Workspaces.LeaseSeconds != 1800 {
+		t.Errorf("a file overrides only what it names: %+v, %v", s, err)
+	}
+	write(t, path, `{"builds": {"heavy_module": ["big"]}}`)
+	if _, err := LoadSettings(path); err == nil {
+		t.Error("a misspelt setting is an error, not a silently ignored one")
+	}
+}
+
+func TestInstalled(t *testing.T) {
+	e, _ := fixture(t)
+	if e.Installed() {
+		t.Error("ATC with no lease on record is not in use")
+	}
+	edit(t, e, "sess-1", worktree(e, "alpha"))
+	if !e.Installed() {
+		t.Error("ATC that has recorded a lease is in use")
+	}
+}
+
+func events(t *testing.T, e *Env) string {
+	t.Helper()
+	data, _ := os.ReadFile(e.eventsPath())
+	return string(data)
+}
+
+func TestLowDiskHoldsBuildsUntilCleanedUp(t *testing.T) {
+	e, w := fixture(t)
+	e.Disk.Cleanup = []CleanupStep{{Name: "old things", Preview: []string{"show-plan"}, Apply: []string{"free-space", "30"}}}
+	alpha := worktree(e, "alpha")
+	const build = "./gradlew assembleDebug"
+	critical := uint64(e.Disk.CriticalGB * gigabyte)
+
+	w.free = critical // exactly at the threshold is still enough
+	if reason := bash(t, e, "sess-1", build, alpha); reason != "" {
+		t.Fatalf("a build starts with the threshold's worth of space free: %s", reason)
+	}
+	w.free = critical - 1
+	reason := bash(t, e, "sess-1", build, alpha)
+	if !strings.Contains(reason, "critically low") || !strings.Contains(reason, "panopticon atc cleanup") || strings.Contains(reason, "ticket") {
+		t.Fatalf("under the threshold a build is refused, pointed at the clean-up, and not queued: %q", reason)
+	}
+	if !strings.Contains(events(t, e), `"event": "deny-build", "worktree": "disk"`) {
+		t.Errorf("the refusal is logged:\n%s", events(t, e))
+	}
+	if reason := edit(t, e, "sess-1", alpha); reason != "" {
+		t.Errorf("only builds are held back: %s", reason)
+	}
+
+	// The preview removes nothing and runs only the preview commands.
+	var out strings.Builder
+	if status, err := e.Cleanup(&out, false); status != 0 || err != nil || w.free != critical-1 {
+		t.Errorf("preview: status %d, err %v, free %d\n%s", status, err, w.free, out.String())
+	}
+	if len(w.ran) != 1 || w.ran[0] != "show-plan" || !strings.Contains(out.String(), "nothing has been removed") {
+		t.Errorf("the preview ran %q and printed:\n%s", w.ran, out.String())
+	}
+	if reason := bash(t, e, "sess-1", build, alpha); reason == "" {
+		t.Error("a preview does not lift the hold")
+	}
+
+	// The clean-up frees space, and builds start again.
+	out.Reset()
+	if status, err := e.Cleanup(&out, true); status != 0 || err != nil {
+		t.Fatalf("clean-up: status %d, err %v\n%s", status, err, out.String())
+	}
+	if !strings.Contains(out.String(), "30.0 GB freed") {
+		t.Errorf("the clean-up reports what it freed:\n%s", out.String())
+	}
+	log := events(t, e)
+	if !strings.Contains(log, `"event": "cleanup-started"`) || !strings.Contains(log, `"freed_gb": 30.0, "still_critical": false`) {
+		t.Errorf("the clean-up is logged:\n%s", log)
+	}
+	if _, err := os.Stat(e.cleanupPath()); err == nil {
+		t.Error("the clean-up's marker is removed when it ends")
+	}
+	if reason := bash(t, e, "sess-1", build, alpha); reason != "" {
+		t.Errorf("builds start again after the clean-up: %s", reason)
+	}
+
+	// A clean-up that does not free enough leaves builds held, and says so.
+	w.free = 1 << 30
+	e.Disk.Cleanup[0].Apply = []string{"free-space", "2"}
+	out.Reset()
+	if status, _ := e.Cleanup(&out, true); status != 1 || !strings.Contains(out.String(), "builds stay held") {
+		t.Errorf("an insufficient clean-up: status %d\n%s", status, out.String())
+	}
+	if reason := bash(t, e, "sess-1", build, alpha); reason == "" {
+		t.Error("builds stay held while space is still short")
+	}
+}
+
+func TestBuildsWaitForARunningCleanup(t *testing.T) {
+	e, w := fixture(t)
+	alpha := worktree(e, "alpha")
+	write(t, e.cleanupPath(), `{"pid": 4242, "started": 1}`)
+	if reason := bash(t, e, "sess-1", "./gradlew assembleDebug", alpha); !strings.Contains(reason, "clean-up is running") {
+		t.Errorf("with plenty of space, a build still waits for a running clean-up: %q", reason)
+	}
+	var out strings.Builder
+	if status, _ := e.Cleanup(&out, true); status != 1 || !strings.Contains(out.String(), "already running (pid 4242)") {
+		t.Errorf("a second clean-up does not start: %d %s", status, out.String())
+	}
+	w.dead[4242] = true // a clean-up that died leaves its marker behind; that is not a hold
+	if reason := bash(t, e, "sess-1", "./gradlew assembleDebug", alpha); reason != "" {
+		t.Errorf("a dead clean-up holds nothing: %s", reason)
+	}
+}
+
+func TestDiskCheckOff(t *testing.T) {
+	e, w := fixture(t)
+	e.Disk.CriticalGB, w.free = 0, 1
+	if reason := bash(t, e, "sess-1", "./gradlew assembleDebug", worktree(e, "alpha")); reason != "" {
+		t.Errorf("a threshold of 0 turns the check off: %s", reason)
+	}
+}
+
+func TestDiskMonitorReportsEachChangeOnce(t *testing.T) {
+	e, w := fixture(t)
+	var out strings.Builder
+	check := func() {
+		t.Helper()
+		if err := e.DiskCheck(&out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	if out.Len() != 0 || events(t, e) != "" || len(w.ran) != 0 {
+		t.Errorf("a disk with room is not news: %q %q %q", out.String(), events(t, e), w.ran)
+	}
+	w.free = 5 << 30
+	check()
+	check()
+	if strings.Count(events(t, e), `"event": "disk-critical", "free_gb": 5.0, "critical_gb": 20`) != 1 ||
+		strings.Count(out.String(), "DISK critical") != 1 || len(w.ran) != 1 || !strings.HasPrefix(w.ran[0], "osascript -e display notification") {
+		t.Errorf("going critical is logged, printed and notified once:\n%s\n%s\n%q", events(t, e), out.String(), w.ran)
+	}
+	w.free = 100 << 30
+	check()
+	check()
+	if strings.Count(events(t, e), `"event": "disk-ok"`) != 1 || strings.Count(out.String(), "DISK ok") != 1 || len(w.ran) != 1 {
+		t.Errorf("recovering is logged and printed once, with no notification:\n%s\n%s", events(t, e), out.String())
+	}
+}
+
+func TestTunerRaisesTheLimitOnlyWhenBuildsWaitAndCPUIsIdle(t *testing.T) {
+	e, w := fixture(t)
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+	const build = "./gradlew assembleDebug"
+	bash(t, e, "sess-1", build, alpha)
+	w.builds[alpha] = 5001
+	w.now += e.Builds.GrantPendingSeconds
+	tuner := &Tuner{e: e}
+	var out strings.Builder
+	steps := func(n int) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			if err := tuner.Step(&out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	w.idle = 90
+	steps(2 * e.Tuner.Window)
+	if e.buildLimit() != 1 || out.Len() != 0 {
+		t.Errorf("at the cap with nobody waiting, the limit stays: %d %q", e.buildLimit(), out.String())
+	}
+	if reason := bash(t, e, "sess-2", build, beta); reason == "" {
+		t.Fatal("the second build should be queued")
+	}
+	steps(e.Tuner.Window - 1)
+	if e.buildLimit() != 1 {
+		t.Error("the limit is not raised before a full window has agreed")
+	}
+	steps(1)
+	if e.buildLimit() != 2 || !strings.Contains(out.String(), "LIMIT raised 1 -> 2") || !strings.Contains(events(t, e), `"event": "limit", "value": 2`) {
+		t.Errorf("a full window at the cap with a build waiting and CPU idle raises the limit by one: %d %q", e.buildLimit(), out.String())
+	}
+
+	// Busy CPU: the limit holds, and says so once, not every window.
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	w.idle = e.Tuner.IdleToRaise // not more than the threshold
+	steps(2 * e.Tuner.Window)
+	if e.buildLimit() != 1 || strings.Count(out.String(), "LIMIT holding at 1") != 1 {
+		t.Errorf("without CPU to spare the limit holds: %d %q", e.buildLimit(), out.String())
+	}
+
+	// Idle CPU but already at the cap on the limit itself.
+	w.idle, e.Tuner.MaxLimit = 90, 1
+	steps(e.Tuner.Window)
+	if e.buildLimit() != 1 {
+		t.Errorf("the limit never goes past its maximum: %d", e.buildLimit())
+	}
+	if data, _ := os.ReadFile(e.tunePath()); !strings.Contains(string(data), `"builds": 1, "limit": 1, "queued": 1, "idle": 90, "load1": 3.5}`) {
+		t.Errorf("each sample is recorded:\n%s", data)
+	}
+}
+
+func TestServicePlist(t *testing.T) {
+	e, w := fixture(t)
+	t.Setenv("PATH", "/opt/sdk/platform-tools:/usr/bin")
+	t.Setenv("ATC_CONFIG", "/tmp/a&b.json")
+	plist := e.servicePlist("/Users/me/tools/panopticon")
+	for _, want := range []string{
+		"<string>com.panopticon.atc</string>",
+		"<string>/Users/me/tools/panopticon</string>\n\t\t<string>atc</string>\n\t\t<string>serve</string>",
+		"<key>PATH</key>\n\t\t<string>/opt/sdk/platform-tools:/usr/bin</string>",
+		"<key>ATC_CONFIG</key>\n\t\t<string>/tmp/a&amp;b.json</string>", // escaped, or the plist does not parse
+		"<key>KeepAlive</key>\n\t<true/>",
+		"<string>" + e.path("serve.log") + "</string>",
+	} {
+		if !strings.Contains(plist, want) {
+			t.Errorf("the launchd job lacks %q:\n%s", want, plist)
+		}
+	}
+	if strings.Contains(plist, "ATC_DIR") {
+		t.Errorf("a variable that is not set is not passed on:\n%s", plist)
+	}
+
+	var out strings.Builder
+	if status, err := e.Service(&out, "status"); status != 1 || err != nil || !strings.Contains(out.String(), "not installed") {
+		t.Errorf("status before installing: %d %v %q", status, err, out.String())
+	}
+	if _, err := e.Service(&out, "restart"); err == nil {
+		t.Error("an unknown action is an error")
+	}
+	if status, err := e.Service(&out, "uninstall"); status != 0 || err != nil {
+		t.Errorf("uninstalling what is not installed is not an error: %d %v", status, err)
+	}
+	if len(w.ran) != 1 || !strings.HasPrefix(w.ran[0], "launchctl bootout gui/") {
+		t.Errorf("uninstall stops the job: %q", w.ran)
+	}
+}

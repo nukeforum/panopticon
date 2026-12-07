@@ -9,28 +9,31 @@ this package; `main.go` calls `tui.RunWatch` for `watch`.
 
 ## Contents
 
-- [Two tabs](#two-tabs)
+- [Tabs](#tabs)
 - [Tracker tab: pinned SELF + accordion + two-level cursor](#tracker-tab-pinned-self--accordion--two-level-cursor)
 - [Help overlay (`h` / `?`)](#help-overlay-h--)
 - [Settings screen (`s`)](#settings-screen-s)
 - [Jobs tab (terminal multiplexer)](#jobs-tab-terminal-multiplexer)
+- [ATC tab](#atc-tab)
 - [Hosting job sessions in Rex](#hosting-job-sessions-in-rex)
 - [Files](#files)
 
 The beg-review panel (`d`) and Jira panel (`J`) are described with their
 features in [../core/beg.md](../core/beg.md) and [../core/jira.md](../core/jira.md).
 
-## Two tabs
+## Tabs
 
-The top rendered line is a **tab bar**: **Tracker** (the PR dashboard) and
-**Jobs** (the [mux terminal-multiplexer](#jobs-tab-terminal-multiplexer)).
-Switch with **`1`** (Tracker), **`2`** (Jobs), **`tab`/`shift+tab`** (cycle),
-or **`t`** (Jobs, back-compat). The active tab is bold+reversed, and **both**
-labels carry an amber **`●N`** attention badge = the number of jobs that are
-`running` / `needs_input` / `ready_review` / `failed`. The global overlays
-(`h`/`?` help, `s` settings, `e` error) open from either tab; switching tabs
-never tears mux sessions down. (Under [Rex](#hosting-job-sessions-in-rex)
-there is no tab bar.)
+The top rendered line is a **tab bar**: **Tracker** (the PR dashboard),
+**Jobs** (the [mux terminal-multiplexer](#jobs-tab-terminal-multiplexer)) and
+**ATC** (the [air traffic control board](#atc-tab)). Switch with **`1`**
+(Tracker), **`2`** (Jobs), **`3`** or **`a`** (ATC), **`tab`/`shift+tab`**
+(cycle), or **`t`** (Jobs, back-compat). The active tab is bold+reversed, and
+the Tracker and Jobs labels carry an amber **`●N`** attention badge = the
+number of jobs that are `running` / `needs_input` / `ready_review` / `failed`.
+The global overlays (`h`/`?` help, `s` settings) open from any tab; switching
+tabs never tears mux sessions down. Under [Rex](#hosting-job-sessions-in-rex)
+there is no Jobs tab: the bar shows Tracker and ATC, `2` and `t` do nothing,
+and `tab` goes between the two.
 
 ## Tracker tab: pinned SELF + accordion + two-level cursor
 
@@ -57,7 +60,8 @@ the `gh` lookup) and appends the state: `· in-use: process cwd: 812:claude`,
 `· wip: 3 uncommitted file(s)`, or a bare `· parked`. Until the first result
 arrives, the line shows the path alone. When the PR's job is waiting because
 another process is working in its worktree ([leased](../core/jobs.md)), the
-state is replaced by `· busy, job waits: process cwd: 812:claude`. The
+state is replaced by `· busy, job waits: in use by session android-c9` (or,
+where ATC is not in use, `process cwd: 812:claude`). The
 classification runs separately because `git status` in a large repo's
 worktrees takes seconds, and the PR refresh shouldn't wait for it.
 
@@ -295,6 +299,33 @@ Any other value is an error.
   -run AgainstRealRex` drives a real Rex server in a throwaway session
   (launch, push, exit event, close).
 
+## ATC tab
+
+What [ATC](../atc/README.md) knows about the Claude Code sessions on this
+machine, read-only:
+
+- a pinned summary: builds running against the limit, the module-build slot,
+  free disk space, and when the board was read. When low disk space is holding
+  builds back, a red `BUILDS HELD` line says why
+- **BUILDS**: each running Gradle build, how long it has run, and the session
+  holding its worktree; then who is waiting for a build slot and for how long
+- **WORKTREES IN USE**: each worktree a session holds, when that session was
+  last active, and who is waiting for it. Leases that have lapsed are not
+  listed
+- **EMULATORS**: each attached emulator with its AVD, host memory and uptime
+  as last measured, who is using it, and `restart due` when it is over the
+  recycling thresholds
+
+The board is read when the tab opens, every three seconds while it is shown
+(`atcRefreshSeconds`), and on `r`. `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End` scroll
+it. Reading it takes ATC's lock briefly and writes nothing
+(`atc.Env.Snapshot`).
+
+The same snapshot, taken on every collect, decides whether a PR's worktree is
+[leased](../core/jobs.md) before a job is started in it. If ATC cannot be
+opened, `watch` says so once at startup, the tab says it is not available, and
+the lease check falls back to the process test.
+
 ## Files
 
 ```
@@ -311,4 +342,5 @@ frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and jira he
 mux.go        the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
 host.go       jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
 rexjobs.go    rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling
+atctab.go     the ATC tab: board read (atcCmd/atcSnapshotMsg), keys, scrolling, and atcLines (snapshot -> lines)
 ```

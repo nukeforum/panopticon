@@ -366,7 +366,7 @@ const (
 type frameInput struct {
 	rm        core.RenderModel
 	activeTab int  // top-of-screen tab (tabTracker/tabJobs) — drives the pinned tab bar
-	noJobsTab bool // the host has no Jobs tab (rex): no tab bar at all
+	noJobsTab bool // the host has no Jobs tab (rex): the tab bar leaves it out
 	attention int  // amber Jobs-tab badge count (needs_input/ready_review/failed jobs)
 	status    string
 	countdown int
@@ -443,17 +443,24 @@ func sectionStyles(s int) (lipgloss.Style, lipgloss.Style) {
 	return selfTitleStyle, selfBorderStyle
 }
 
-// tabBar renders the pinned top-of-screen tab strip: "[ Tracker ●N ]  [ Jobs ●N ]".
+// tabBar renders the pinned top-of-screen tab strip: "[ Tracker ●N ]  [ Jobs ●N ]  [ ATC ]"
+// (no Jobs label when the host has no Jobs tab; the ATC label carries no badge).
 // The active tab is bold+reversed (the collapsed-section-cursor idiom); an inactive
 // tab's "●N" attention badge is amber. The badge (count of jobs needing attention) is
 // shown on BOTH labels so it stays visible from the Tracker tab. Width-safe (clampLine
 // to budget) and color-gated — zero SGR when color is off. Documented visual choice: the
 // active label carries the badge inside its reverse run (no nested amber, to avoid an SGR
 // reset breaking the reversed span); the reverse already draws the eye.
-func tabBar(color bool, active, attention, budget int) string {
+func tabBar(color bool, active, attention, budget int, jobsTab bool) string {
 	badge := ""
 	if attention > 0 {
 		badge = fmt.Sprintf(" ●%d", attention)
+	}
+	plain := func(name string, isActive bool) string {
+		if color && isActive {
+			return lipgloss.NewStyle().Bold(true).Reverse(true).Render("[ " + name + " ]")
+		}
+		return "[ " + name + " ]"
 	}
 	label := func(name string, isActive bool) string {
 		if !color {
@@ -464,7 +471,11 @@ func tabBar(color bool, active, attention, budget int) string {
 		}
 		return "[ " + name + sgr(color, "1;33", badge) + " ]"
 	}
-	bar := " " + label("Tracker", active == tabTracker) + "  " + label("Jobs", active == tabJobs)
+	bar := " " + label("Tracker", active == tabTracker)
+	if jobsTab {
+		bar += "  " + label("Jobs", active == tabJobs)
+	}
+	bar += "  " + plain("ATC", active == tabATC)
 	return clampLine(bar, budget)
 }
 
@@ -499,9 +510,7 @@ func RenderFrame(a *core.App, in frameInput) (header, body []string, cursorRows 
 	// Pinned header / status bar (never scrolls). The tab bar is the first pinned line,
 	// above the title/status — visible on the Tracker tab (the Jobs tab renders it too,
 	// in render()).
-	if !in.noJobsTab {
-		header = append(header, tabBar(color, in.activeTab, in.attention, cols))
-	}
+	header = append(header, tabBar(color, in.activeTab, in.attention, cols, !in.noJobsTab))
 	header = append(header, styled(color, headerTitleStyle, fmt.Sprintf(" PANOPTICON    repo %s    @%s", a.RepoDisp, a.MeDisp)))
 	header = append(header, fmt.Sprintf(" updated %s    collector: %s    next tick in %ds    interval %ds    autofix %s    sessions: %d live",
 		orDash(rm.GeneratedAt), colorStatus(color, in.status), in.countdown, in.interval, a.AutoFix, in.liveSessions))

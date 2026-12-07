@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	zone "github.com/lrstanley/bubblezone/v2"
 
+	"panopticon/internal/atc"
 	"panopticon/internal/core"
 	"panopticon/internal/wtstatus"
 )
@@ -29,6 +30,7 @@ const transientTTLTicks = 4
 const (
 	tabTracker = iota
 	tabJobs
+	tabATC
 )
 
 type secondMsg struct{}
@@ -42,6 +44,7 @@ type collectDoneMsg struct {
 	mergedSelf   []core.DispRec    // SELF PRs that merged this tick — the Jira-update trigger set
 	worktrees    map[string]string // branch -> worktree path (from the configured clone)
 	leases       map[string]string // worktree path -> why it is leased (core.WorktreeLeases)
+	atcSnap      *atc.Snapshot     // the ATC board, when ATC is in use on this machine
 	err          error
 	reason       string
 }
@@ -100,6 +103,19 @@ type Model struct {
 	// leases maps each leased worktree path to why (core.WorktreeLeases), refreshed with
 	// worktrees. dispatchJobs starts no job for a PR whose worktree is leased.
 	leases map[string]string
+	// atc is air traffic control for this machine (internal/atc); nil when it could not
+	// be opened, and in tests. atcSnap is the board as last read (atcRead: at least once;
+	// atcErr: why the last read failed) and feeds both the ATC tab and the lease check.
+	// atcBoard says the board is authoritative for leases: ATC is in use here and the
+	// last collect read it, so leases holds only git-worktree locks.
+	atc        *atc.Env
+	atcSnap    atc.Snapshot
+	atcRead    bool
+	atcBoard   bool
+	atcErr     string
+	atcLoading bool
+	atcScroll  int
+	atcTick    int
 	// leaseWaits maps a PR that would have started a job this cycle, but whose worktree
 	// is leased, to the lease reason; its SELF row's worktree line says the job waits.
 	leaseWaits map[int]string
@@ -347,6 +363,7 @@ func tick1s() tea.Cmd {
 func (m Model) collectCmd() tea.Cmd {
 	app := m.app
 	st := m.stored
+	env := m.atc
 	return func() tea.Msg {
 		facts, err := app.Gather()
 		if err != nil {
@@ -354,9 +371,20 @@ func (m Model) collectCmd() tea.Cmd {
 		}
 		mc := app.ComputeMergedClosed(facts.PRs, st)
 		rm := core.Derive(facts, st, mc)
-		return collectDoneMsg{rm: rm, newStored: core.StateToPrior(rm.State), approvedSelf: core.ApprovedSelfPRs(facts),
-			mergedSelf: core.MergedSelf(mc, st), worktrees: core.WorktreeMap(app.ClonePath),
-			leases: core.WorktreeLeases(app.ClonePath, wtstatus.ProcessCwds, strconv.Itoa(os.Getpid()))}
+		done := collectDoneMsg{rm: rm, newStored: core.StateToPrior(rm.State), approvedSelf: core.ApprovedSelfPRs(facts),
+			mergedSelf: core.MergedSelf(mc, st), worktrees: core.WorktreeMap(app.ClonePath)}
+		// Who is working in a worktree: ATC knows, where it is in use, and it is not
+		// fooled by an idle Gradle daemon, a parked shell or an emulator helper. Without
+		// it, fall back to any process whose cwd is inside the worktree.
+		procs := wtstatus.ProcessCwds
+		if env != nil && env.Installed() {
+			if snap, err := env.Snapshot(); err == nil {
+				done.atcSnap = &snap
+				procs = func() []wtstatus.Proc { return nil } // git-worktree locks only
+			}
+		}
+		done.leases = core.WorktreeLeases(app.ClonePath, procs, strconv.Itoa(os.Getpid()))
+		return done
 	}
 }
 
@@ -423,29 +451,49 @@ func (m *Model) switchToTracker() {
 	m.muxTermFocus = false
 }
 
-// tabSwitchKey applies a tab-switch key (`1`→Tracker, `2`/`t`→Jobs, tab/shift+tab cycle)
-// and reports whether the key was a tab-switch key. Shared by the Tracker base handler
-// and the mux LIST-focus handler so the keys behave identically from either tab.
-func (m *Model) tabSwitchKey(s string) bool {
-	if !m.host.hasJobsTab() {
-		return false // rex: there is only the Tracker
+// tabSwitchKey applies a tab-switch key (`1`→Tracker, `2`/`t`→Jobs, `3`/`a`→ATC,
+// tab/shift+tab cycle) and reports whether the key was one, with the command the switch
+// starts (the ATC tab reads the board as it opens). Shared by every tab's key handler so
+// the keys behave identically from each. Under Rex there is no Jobs tab: its keys do
+// nothing and the cycle skips it.
+func (m *Model) tabSwitchKey(s string) (tea.Cmd, bool) {
+	tabs := []int{tabTracker, tabATC}
+	if m.host.hasJobsTab() {
+		tabs = []int{tabTracker, tabJobs, tabATC}
 	}
+	to := -1
 	switch s {
 	case "1":
-		m.switchToTracker()
-		return true
+		to = tabTracker
 	case "2", "t":
-		m.switchToJobs()
-		return true
-	case "tab", "shift+tab":
-		if m.activeTab == tabTracker {
-			m.switchToJobs()
-		} else {
-			m.switchToTracker()
+		if !m.host.hasJobsTab() {
+			return nil, false
 		}
-		return true
+		to = tabJobs
+	case "3", "a":
+		to = tabATC
+	case "tab", "shift+tab":
+		step := 1
+		if s == "shift+tab" {
+			step = len(tabs) - 1
+		}
+		for i, tab := range tabs {
+			if tab == m.activeTab {
+				to = tabs[(i+step)%len(tabs)]
+			}
+		}
 	}
-	return false
+	switch to {
+	case tabTracker:
+		m.switchToTracker()
+	case tabJobs:
+		m.switchToJobs()
+	case tabATC:
+		return m.switchToATC(), true
+	default:
+		return nil, false
+	}
+	return nil, true
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -539,7 +587,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeTab == tabJobs {
 			return m.handleMuxKey(msg)
 		}
+		if m.activeTab == tabATC {
+			return m.handleATCKey(msg)
+		}
 		return m.handleKey(msg)
+	case atcSnapshotMsg:
+		m.atcLoading = false
+		if msg.err != nil {
+			m.atcErr = msg.err.Error()
+		} else {
+			m.atcSnap, m.atcRead, m.atcErr = msg.snap, true, ""
+		}
+		return m, nil
 	case muxOutputMsg:
 		// A session produced a new frame (primary snapshot changed) or background output
 		// (unread dot). Re-issue that session's waiter to keep the stream alive — even
@@ -588,16 +647,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// collects by folding any status artifacts the watched sessions wrote.
 		(&m).applyCancelRequests()
 		(&m).sweepArtifacts()
+		// Keep the board current while it is on screen.
+		var board tea.Cmd
+		if m.atcTick++; m.activeTab == tabATC && m.atcTick%atcRefreshSeconds == 0 {
+			board = (&m).refreshATC()
+		}
 		if m.collecting {
-			return m, tick1s()
+			return m, tea.Batch(tick1s(), board)
 		}
 		if m.countdown > 0 {
 			m.countdown--
-			return m, tick1s()
+			return m, tea.Batch(tick1s(), board)
 		}
 		m.collecting = true
 		m.status = "running…"
-		return m, tea.Batch(tick1s(), m.collectCmd())
+		return m, tea.Batch(tick1s(), m.collectCmd(), board)
 	case worktreeStatusMsg:
 		m.wtStatus = msg.status
 		return m, nil
@@ -621,6 +685,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, (&m).recordMerged(msg.mergedSelf)...)
 			m.worktrees = msg.worktrees
 			m.leases = msg.leases
+			if m.atcBoard = msg.atcSnap != nil; m.atcBoard {
+				m.atcSnap, m.atcRead, m.atcErr = *msg.atcSnap, true, ""
+			}
 			if c := worktreeStatusCmd(m.app.ClonePath, msg.worktrees, msg.rm.Table1); c != nil {
 				cmds = append(cmds, c)
 			}
@@ -809,6 +876,11 @@ func RunWatch(a *core.App, args []string) int {
 		return 1
 	}
 	m := newModelWithHost(a, ticks, interval, host)
+	if env, err := atc.Open(); err == nil {
+		m.atc = env
+	} else {
+		note = strings.TrimPrefix(note+" · ATC: "+err.Error(), " · ")
+	}
 	if note != "" { // why job sessions are not in Rex; keep any startup message too
 		if m.transientMsg != "" {
 			note = m.transientMsg + " · " + note

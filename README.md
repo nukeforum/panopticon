@@ -60,6 +60,7 @@ panopticon jobs
 panopticon cancel <n>
 panopticon worktrees [--repo PATH]... [--state STATE]... [--json] [--no-gh]
 panopticon worktrees --gc [--gc-states merged,dead,dangling] [--apply]
+panopticon atc [status | emulators | disk | cleanup [--apply] | serve | ...]
 ```
 
 | Command | Does |
@@ -70,6 +71,7 @@ panopticon worktrees --gc [--gc-states merged,dead,dangling] [--apply]
 | `stop` | Removes the cron entry. |
 | `jobs` / `cancel <n>` | Lists remediation jobs, or cancels one (through a running `watch` if there is one). |
 | `worktrees` | Sorts every git worktree into a state and cleans up the finished ones. |
+| `atc` | Air traffic control for the Claude Code sessions on this machine. `panopticon atc help` lists its commands. |
 
 The full reference, including repo resolution, locking and the
 corrupt-file rules, is in [internal/core/README.md](internal/core/README.md#commands).
@@ -86,6 +88,7 @@ corrupt-file rules, is in [internal/core/README.md](internal/core/README.md#comm
 | Jira on merge | Moves the PR's `[KEY]` ticket to Done and fills in an empty Fix Version | [internal/core/jira.md](internal/core/jira.md) |
 | Merge queue | Adds approved, clean PRs that target `develop` to the merge queue | [internal/core/mergequeue.md](internal/core/mergequeue.md) |
 | Worktree status | Sorts worktrees into dangling, in-use, wip, merged, dead or parked, and removes the finished ones | [internal/wtstatus](internal/wtstatus/README.md) |
+| ATC | Keeps concurrent Claude Code sessions out of each other's way: one session per worktree and per emulator, a limit on concurrent Gradle builds, emulator recycling, and a hold on builds when the disk is nearly full | [internal/atc](internal/atc/README.md) |
 
 You can pause the automated parts. Press `h` on a PR to hold it, which
 stops jobs and merge-queue adds for that PR. Drafts are held automatically.
@@ -137,6 +140,7 @@ gofmt -l .             # should print nothing
 | [`internal/tui/`](internal/tui/README.md) | The Bubble Tea `watch` dashboard, the PTY job multiplexer, Rex hosting |
 | [`internal/wtstatus/`](internal/wtstatus/README.md) | Worktree classification and cleanup |
 | [`internal/wtcli/`](internal/wtcli/README.md) | The `worktrees` / `worktree-status` command line |
+| [`internal/atc/`](internal/atc/README.md) | Air traffic control: the Claude Code hooks, the board, the services |
 | `cmd/worktree-status/` | The standalone `worktree-status` binary |
 | `panopticon.sh` | The original bash version, kept as a fallback (not on PATH) |
 

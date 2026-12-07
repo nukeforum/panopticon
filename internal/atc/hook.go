@@ -1,0 +1,364 @@
+package atc
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// The Claude Code hooks. PreToolUse grants, refuses or queues a tool call; Stop keeps a
+// queued session from ending its turn with nothing set to wake it. Both fail open: an
+// error here is logged and the session carries on.
+
+type hookCall struct {
+	Session   string `json:"session_id"`
+	Tool      string `json:"tool_name"`
+	Cwd       string `json:"cwd"`
+	ToolInput struct {
+		Command      string `json:"command"`
+		FilePath     string `json:"file_path"`
+		NotebookPath string `json:"notebook_path"`
+	} `json:"tool_input"`
+}
+
+func readCall(in io.Reader) hookCall {
+	var call hookCall
+	data, err := io.ReadAll(in)
+	must(err)
+	// A field of an unexpected type is treated as absent, as the original's loose reads did.
+	var loose Dict
+	must(json.Unmarshal(data, &loose))
+	call.Session, call.Tool, call.Cwd = str(loose, "session_id"), str(loose, "tool_name"), str(loose, "cwd")
+	if input, ok := loose["tool_input"].(map[string]any); ok {
+		call.ToolInput.Command = str(input, "command")
+		call.ToolInput.FilePath = str(input, "file_path")
+		call.ToolInput.NotebookPath = str(input, "notebook_path")
+	}
+	return call
+}
+
+func (e *Env) queuedAnywhere(session string) bool {
+	for _, line := range e.loadQueues().lines {
+		for _, entry := range line {
+			if str(entry, "session") == session {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// PreToolUse decides one tool call and returns what to print for Claude Code.
+func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
+	defer catch(&err)
+	call := readCall(in)
+	session := call.Session
+	if session == "" {
+		return "", nil
+	}
+
+	isGradle, watching := false, false
+	var targets keyed
+	serials := map[string]bool{}
+	var what, command, cwd string
+	switch call.Tool {
+	case "Edit", "Write", "NotebookEdit":
+		path := call.ToolInput.FilePath
+		if path == "" {
+			path = call.ToolInput.NotebookPath
+		}
+		targets = e.worktreeKeys(path)
+		what = call.Tool
+	case "Bash":
+		command = stripHeredocs(call.ToolInput.Command)
+		cwd = call.Cwd + "/"
+		var wrapper string
+		isGradle, wrapper = e.runsGradle(command, cwd)
+		gitWrite := gitWriteRE.MatchString(command)
+		// A wrapper script usually names its worktree itself (`cd <worktree>`), not on the command line.
+		if isGradle || gitWrite {
+			if targets = e.worktreeKeys(command); targets.empty() {
+				if targets = e.worktreeKeys(wrapper); targets.empty() {
+					targets = e.worktreeKeys(cwd)
+				}
+			}
+		}
+		var driving, unscoped bool
+		serials, driving, unscoped = e.deviceTargets(command, cwd)
+		watching = adbRE.MatchString(command)
+		if unscoped {
+			devices, err := e.attachedDevices()
+			must(err)
+			if len(devices) > 1 {
+				name := session[:min(8, len(session))]
+				if live, ok := e.liveSessions()[session]; ok {
+					name = live.name
+				}
+				must(e.logEvent("deny", F("worktree", "all-devices"), F("session", name), F("holder", "-"), F("what", "an unscoped Gradle install")))
+				return hookOutput(fmt.Sprintf("ATC: this Gradle install/connected-test task names no device, and %d are "+
+					"attached (%s), so it would run on all of them, including ones other sessions are using. Prefix the "+
+					"command with ANDROID_SERIAL=<serial> for one emulator. `%s emulators` shows which are free.",
+					len(devices), strings.Join(devices, ", "), e.Command), nil), nil
+			}
+		}
+		if driving {
+			for _, serial := range sortedKeys(serials) {
+				if !targets.has(serial) {
+					targets.set(serial, "")
+				}
+			}
+		}
+		switch {
+		case isGradle:
+			what = "a Gradle build"
+		case gitWrite:
+			what = "a git state change"
+		default:
+			what = "driving the emulator"
+		}
+	default:
+		return "", nil
+	}
+
+	if targets.empty() && !(len(serials) > 0 && watching) && !e.queuedAnywhere(session) && !isGradle {
+		return "", nil
+	}
+
+	err = e.locked(func() error {
+		b := e.newBoard()
+		me := b.name(session)
+		var denials, notes []string
+
+		health := e.loadHealth()
+		for _, key := range targets.keys {
+			directory := targets.dirs[key]
+			if restarting := num(health[key], "restarting_until"); restarting > b.now {
+				b.log("deny", F("worktree", key), F("session", me), F("holder", "restarting"), F("what", what))
+				denials = append(denials, fmt.Sprintf("ATC: %s is being restarted to free host memory and should be back by "+
+					"about %s. Its apps and sign-in are kept; anything that was running in it is not. Retry then, or use "+
+					"another emulator (`%s emulators` lists free ones).", key, clock(restarting), e.Command))
+				continue
+			}
+			holder := b.held(key)
+			queue := b.queue(key)
+			switch {
+			case holder != nil && str(holder, "session") != session:
+				b.log("deny", F("worktree", key), F("session", me), F("holder", str(holder, "name")), F("what", what))
+				denials = append(denials, b.queuedDenial(key, session, what))
+			case holder == nil && len(queue) > 0 && has(queue[0], "offered") && str(queue[0], "session") != session:
+				b.log("deny", F("worktree", key), F("session", me), F("holder", "reserved:"+str(queue[0], "name")), F("what", what))
+				denials = append(denials, b.queuedDenial(key, session, what))
+			case isGradle && b.building(directory):
+				running := b.running()[b.buildAt[directory]]
+				holderName := "unknown session"
+				if holder != nil {
+					holderName = str(holder, "name")
+				}
+				b.log("deny-build", F("worktree", key), F("session", me), F("holder", holderName), F("pid", running.pid))
+				denials = append(denials, fmt.Sprintf("ATC: a Gradle build is already running in worktree '%s' (pid %s, "+
+					"running %s). Two builds in one worktree corrupt each other. Wait for it to finish, then retry; do not "+
+					"kill it unless it is your own.", key, running.pid, running.elapsed))
+			}
+		}
+
+		if len(denials) == 0 {
+			for _, key := range targets.keys {
+				directory := targets.dirs[key]
+				previous, hadPrevious := b.leases[key]
+				hadPrevious = hadPrevious && len(previous) > 0
+				if !hadPrevious {
+					b.log("acquire", F("worktree", key), F("session", me))
+				} else if str(previous, "session") != session {
+					b.log("takeover", F("worktree", key), F("session", me), F("previous", str(previous, "name")))
+				}
+				wasQueued := b.inLine(key, session) != nil
+				b.dequeue(key, session)
+				if wasQueued {
+					b.log("granted-from-queue", F("worktree", key), F("session", me))
+				}
+				// An emulator taken by a Gradle install/connected test stays held while that build runs.
+				dir := directory
+				if dir == "" && isGradle {
+					dir = targets.firstDir()
+				}
+				lease := Dict{"session": session, "name": me, "last_seen": b.now, "dir": nil}
+				if dir != "" {
+					lease["dir"] = dir
+				}
+				waiting := b.queue(key)
+				var noted any = 0
+				if hadPrevious && str(previous, "session") == session && has(previous, "noted") {
+					noted = previous["noted"]
+				}
+				if len(waiting) > 0 && b.now-num(Dict{"noted": noted}, "noted") >= e.Queues.HolderNoteSeconds {
+					noted = b.now
+					notes = append(notes, fmt.Sprintf("ATC: %d session(s) are waiting in line for %s '%s' (%s). Carry on, but "+
+						"when you are done with it run `%s release %s` so the next one can start instead of waiting out the %s lapse.",
+						len(waiting), kind(key), key, names(waiting), e.Command, key, minutes(e.Workspaces.LeaseSeconds)))
+				}
+				lease["noted"] = noted
+				b.leases[key] = lease
+			}
+			if watching {
+				for serial := range serials {
+					// Watching your own emulator (logcat, dumpsys, screenshots) keeps its lease alive.
+					if lease := b.leases[serial]; !targets.has(serial) && str(lease, "session") == session {
+						lease["last_seen"] = b.now
+					}
+				}
+			}
+
+			noted := false
+			for _, serial := range sortedKeys(serials) {
+				state, lease := health[serial], b.leases[serial]
+				if truthy(state["due"]) && len(lease) > 0 && str(lease, "session") == session &&
+					b.now-num(state, "noted") >= e.Recycle.NoteSeconds && !recycleSelfRE.MatchString(command) {
+					state["noted"] = b.now
+					noted = true
+					notes = append(notes, fmt.Sprintf("ATC: %s is using %.0f GB of host memory after %.0f h up and is due a "+
+						"restart; emulator memory only comes back when its process restarts. At your next safe point (no test "+
+						"or install running on it) run `%s recycle %s`. It takes a few minutes and keeps installed apps and "+
+						"sign-in, but not what is running; re-launch the app and any simulation afterwards. Do not leave this "+
+						"for long: the machine is short of memory.",
+						serial, num(state, "footprint_mb")/1024, num(state, "uptime")/3600, e.Command, serial))
+				}
+			}
+			if noted {
+				must(e.saveHealth(health))
+			}
+
+			if hold := e.disk().Hold; isGradle && hold != "" {
+				b.log("deny-build", F("worktree", "disk"), F("session", me), F("why", "disk"), F("what", what))
+				denials = append(denials, "ATC: "+hold+" Your build was not started. Do not delete anything yourself to make "+
+					"room, and do not retry in a loop: tell the user, who decides what is removed "+
+					"(`"+e.Command+" cleanup` shows what the clean-up would remove). Work that needs no build can go on.")
+			} else if isGradle {
+				waiting := b.queue(BuildSlot)
+				mine := entryOf(waiting, session)
+				buildDir := targets.firstDir()
+				if buildDir == "" {
+					buildDir = strings.TrimRight(cwd, "/")
+				}
+				small := e.moduleBuild(command, cwd)
+				laneLine := b.queue(LaneSlot)
+				laneMine := entryOf(laneLine, session)
+				switch {
+				case small && ((laneMine != nil && has(laneMine, "offered")) || (laneMine == nil && b.laneFree() > len(laneLine))):
+					// The module lane's own slot. A general ticket this session holds is for another build.
+					if laneMine != nil {
+						b.log("granted-from-queue", F("worktree", LaneSlot), F("session", me))
+					} else {
+						b.log("lane-build", F("worktree", LaneSlot), F("session", me), F("dir", pyBase(buildDir)))
+					}
+					b.dequeue(LaneSlot, session)
+					b.laneBuilds().set(buildDir, b.now)
+				case (mine != nil && has(mine, "offered")) || (mine == nil && b.freeSlots() > len(waiting)):
+					if mine != nil {
+						b.log("granted-from-queue", F("worktree", BuildSlot), F("session", me))
+					}
+					b.dequeue(BuildSlot, session)
+					if small && laneMine != nil {
+						b.log("granted-from-queue", F("worktree", LaneSlot), F("session", me))
+						b.dequeue(LaneSlot, session)
+					}
+					b.laneBuilds().remove(buildDir)
+					b.grants = append(b.grants, Dict{"session": session, "t": b.now, "dir": buildDir})
+				case small:
+					b.log("deny", F("worktree", LaneSlot), F("session", me),
+						F("holder", fmt.Sprintf("%d module builds", len(b.laneBuilds().dirs))), F("what", what))
+					denials = append(denials, b.laneDenial(session))
+				default:
+					b.log("deny", F("worktree", BuildSlot), F("session", me),
+						F("holder", fmt.Sprintf("%d builds", len(b.running()))), F("what", what))
+					denials = append(denials, b.slotDenial(session, sortedKeys(serials)))
+				}
+			}
+		}
+
+		granted := isGradle && len(denials) == 0
+		for _, note := range b.turnNotes(session) {
+			aboutTarget := false
+			for _, key := range targets.keys {
+				if strings.Contains(note, "'"+key+"'") {
+					aboutTarget = true
+				}
+			}
+			if !aboutTarget && !(granted && strings.Contains(note, "build slot")) {
+				notes = append(notes, note)
+			}
+		}
+		b.save()
+		output = hookOutput(strings.Join(denials, " "), notes)
+		return nil
+	})
+	return output, err
+}
+
+func entryOf(queue []Dict, session string) Dict {
+	for _, entry := range queue {
+		if str(entry, "session") == session {
+			return entry
+		}
+	}
+	return nil
+}
+
+// Stop keeps a queued session from ending its turn with nothing set to wake it, and
+// returns what to print for Claude Code.
+func (e *Env) Stop(in io.Reader) (output string, err error) {
+	defer catch(&err)
+	call := readCall(in)
+	session := call.Session
+	if session == "" || !e.queuedAnywhere(session) {
+		return "", nil
+	}
+	var reasons []string
+	var name string
+	err = e.locked(func() error {
+		b := e.newBoard()
+		processes, err := e.Run(4*time.Second, "ps", "-axo", "command=")
+		must(err)
+		for _, key := range b.queues.order() {
+			for _, entry := range b.queue(key) {
+				if str(entry, "session") != session {
+					continue
+				}
+				ticket := str(entry, "ticket")
+				if has(entry, "offered") {
+					reasons = append(reasons, e.turnMessage(key, entry, "this session")+" Do that before stopping. "+
+						"Only if the queued work is no longer needed at all, give the place up with `"+e.Command+" leave "+ticket+
+						"`; leaving and asking again later puts you at the back of the line.")
+				} else if !waiterRunning(processes, ticket) {
+					what := kind(key) + " '" + key + "'"
+					if key == BuildSlot || key == LaneSlot {
+						what = "a build slot"
+					}
+					reasons = append(reasons, fmt.Sprintf("ATC: this session is still in line for %s (ticket %s; it may have "+
+						"been queued by one of your subagents) and nothing is set to wake it. Before stopping, either run "+
+						"`%s wait %s` with run_in_background: true, so you are woken when it is your turn and can finish the "+
+						"queued work (with that wait running you may end your turn and keep your place), or, only if the "+
+						"queued work is no longer needed at all, give the place up with `%s leave %s`. Do not leave just to "+
+						"end your turn: asking again later puts you at the back of the line.",
+						what, ticket, e.Command, ticket, e.Command, ticket))
+				}
+			}
+		}
+		b.save()
+		name = b.name(session)
+		return nil
+	})
+	if err != nil || len(reasons) == 0 {
+		return "", err
+	}
+	must(e.logEvent("stop-blocked", F("session", name), F("tickets", len(reasons))))
+	return string(encode(Dict{"decision": "block", "reason": strings.Join(reasons, " ")}, false)) + "\n", nil
+}
+
+// waiterRunning reports whether a `wait <ticket>` is running, from this program or the
+// Python one it replaces.
+func waiterRunning(processes, ticket string) bool {
+	return regexp.MustCompile(`atc(?:\.py)? wait ` + regexp.QuoteMeta(ticket)).MatchString(processes)
+}

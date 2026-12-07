@@ -622,13 +622,23 @@ func TestRexTrackerKeys(t *testing.T) {
 	if len(f.callsTo("send", "-b", "block:1")) != 1 {
 		t.Errorf("p on the SELF row pushes into the job's pane: %q", f.calls())
 	}
-	key("tab")
 	key("2")
 	if m.activeTab != tabTracker {
 		t.Errorf("there is no Jobs tab to switch to under rex, activeTab=%d", m.activeTab)
 	}
-	if out := m.render(); strings.Contains(out, "[ Jobs") {
-		t.Errorf("the tab bar must not be drawn under rex:\n%s", out)
+	key("tab")
+	if m.activeTab != tabATC {
+		t.Errorf("under rex, tab goes from the Tracker straight to ATC, activeTab=%d", m.activeTab)
+	}
+	if out := m.render(); strings.Contains(out, "[ Jobs") || !strings.Contains(out, "[ ATC ]") {
+		t.Errorf("under rex the tab bar offers ATC and no Jobs tab:\n%s", out)
+	}
+	key("tab")
+	if m.activeTab != tabTracker {
+		t.Errorf("tab cycles back to the Tracker, activeTab=%d", m.activeTab)
+	}
+	if out := m.render(); strings.Contains(out, "[ Jobs") || !strings.Contains(out, "[ Tracker") { // the label carries the job badge
+		t.Errorf("the Tracker's tab bar has no Jobs tab under rex:\n%s", out)
 	}
 	key("x")
 	if _, ok := m.jobs.Get(37); ok || len(f.callsTo("block", "close", "block:1")) != 1 {

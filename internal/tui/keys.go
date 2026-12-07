@@ -46,13 +46,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.settingsOpen = true
 		m.settingsSel = 0
 		return m, nil
-	case "1", "2", "tab", "shift+tab", "t":
-		// Top-of-screen tab switching (Tracker ⇄ Jobs). `1`→Tracker, `2`→Jobs,
-		// tab/shift+tab cycle, and `t` goes to the Jobs (mux) tab (back-compat). Switching
-		// to Jobs mirrors the old `t` open: LIST focus, and a primary session is derived if
-		// the registry is non-empty (the empty registry shows the empty-state).
-		(&m).tabSwitchKey(msg.String())
-		return m, nil
+	case "1", "2", "3", "a", "tab", "shift+tab", "t":
+		// Top-of-screen tab switching. `1`→Tracker, `2`→Jobs, `3`/`a`→ATC, tab/shift+tab
+		// cycle, and `t` goes to the Jobs (mux) tab (back-compat). Switching to Jobs
+		// mirrors the old `t` open: LIST focus, and a primary session is derived if the
+		// registry is non-empty (the empty registry shows the empty-state).
+		cmd, _ := (&m).tabSwitchKey(msg.String())
+		return m, cmd
 	case "e":
 		// Open the collector-error panel (full gather diagnostics, off the header).
 		m.errOpen = true

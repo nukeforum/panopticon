@@ -70,20 +70,20 @@ func TestTabSwitchKeys(t *testing.T) {
 // no badge; attention → the badge on BOTH labels; and the strip is width-safe (clamped
 // to the budget) and color-gated.
 func TestTabBarAttentionBadge(t *testing.T) {
-	if strings.Contains(strippedOut(tabBar(false, tabTracker, 0, 80)), "●") {
+	if strings.Contains(strippedOut(tabBar(false, tabTracker, 0, 80, true)), "●") {
 		t.Errorf("no attention jobs must render no badge")
 	}
-	bar := strippedOut(tabBar(false, tabTracker, 2, 80))
+	bar := strippedOut(tabBar(false, tabTracker, 2, 80, true))
 	if n := strings.Count(bar, "●2"); n != 2 {
 		t.Errorf("badge ●2 should appear on BOTH labels, got %d in %q", n, bar)
 	}
 	// Width-safe: never exceed the budget even when narrow.
-	narrow := tabBar(true, tabJobs, 3, 12)
+	narrow := tabBar(true, tabJobs, 3, 12, true)
 	if w := visibleWidth(narrow); w > 12 {
 		t.Errorf("tab bar must not exceed budget 12, got width %d: %q", w, narrow)
 	}
 	// Color off → zero SGR.
-	if strings.Contains(tabBar(false, tabTracker, 4, 80), "\x1b") {
+	if strings.Contains(tabBar(false, tabTracker, 4, 80, true), "\x1b") {
 		t.Errorf("color off must emit zero SGR")
 	}
 }

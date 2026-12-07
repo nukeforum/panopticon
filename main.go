@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 
+	"panopticon/internal/atc"
 	"panopticon/internal/core"
 	"panopticon/internal/tui"
 	"panopticon/internal/wtcli"
@@ -40,6 +41,10 @@ Usage:
                                   classify every worktree (in-use, wip, merged, dead,
                                   dangling, parked) and clean up finished ones; also
                                   built standalone as worktree-status. -h for flags
+  panopticon atc [command]        air traffic control for the machine's Claude Code
+                                  sessions: one session per worktree and emulator, a
+                                  limit on concurrent builds, a disk-space hold.
+                                  'panopticon atc help' lists the commands
   panopticon --help
 
 Data is gathered natively from 'gh' each tick (no model, no per-tick cost).
@@ -195,8 +200,10 @@ A HELD PR (h in the SELF panel) and a DRAFT PR are skipped entirely — no rebas
 or feedback job is ever dispatched for them regardless of updates, and they are not
 added to the merge queue (beg and notifications still work). Explicit holds persist in
 $PANOPTICON_DIR/holds.json; drafts are auto-held without an entry. A PR whose worktree
-is leased (another process has its cwd inside it, or it is git-worktree-locked) gets no
-job until the worktree is free; its row says the job waits.
+is leased gets no job until the worktree is free; its row says the job waits. Leased
+means: another Claude Code session holds it or a build is running in it (as 'panopticon
+atc' sees it), or it is git-worktree-locked. Where ATC is not in use, any process with
+its cwd inside the worktree leases it instead.
 A job is an INTERACTIVE watched session (claude --session-id <uuid> "<seed>"), so there
 is NO unattended auto-push in the default mode: PANOPTICON_AUTOFIX = off (no auto-create)
 | confirm (default; the seed tells the session to PREPARE the change and STOP before
@@ -256,6 +263,12 @@ func main() {
 		os.Exit(core.RunJiraGuard(os.Stdin, os.Stdout))
 	}
 
+	// atc is air traffic control for the machine's Claude Code sessions (see internal/atc).
+	// Its hook runs on every tool call of every session, so it too skips the setup below.
+	if mode == "atc" {
+		os.Exit(atc.Main(rest, os.Stdin, os.Stdout, os.Stderr))
+	}
+
 	// worktrees needs none of the PR-watcher setup (gh check, App, notifier).
 	if mode == "worktrees" {
 		os.Exit(wtcli.Run("panopticon worktrees", rest, os.Stdout, os.Stderr))
@@ -294,7 +307,7 @@ func main() {
 	case "cancel":
 		code = a.RunCancel(rest)
 	default:
-		fmt.Fprintf(os.Stderr, "panopticon: unknown mode '%s' (expected: start | watch | poll | stop | jobs | cancel <n> | worktrees)\n", mode)
+		fmt.Fprintf(os.Stderr, "panopticon: unknown mode '%s' (expected: start | watch | poll | stop | jobs | cancel <n> | worktrees | atc)\n", mode)
 		code = 1
 	}
 	os.Exit(code)

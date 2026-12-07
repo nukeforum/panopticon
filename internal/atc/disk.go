@@ -1,0 +1,171 @@
+package atc
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+)
+
+// Disk space. A machine running many builds fills its disk, and a build that runs out
+// of space fails in ways that look like anything but that. Under the critical threshold
+// the user is warned and no new build starts; builds resume once a clean-up has run and
+// there is room again. ATC never removes anything on its own: the clean-up is started by
+// the user, who is shown first what it would remove.
+
+const gigabyte = 1 << 30
+
+// cleaning returns the PID of a clean-up now running, or 0.
+func (e *Env) cleaning() int {
+	var marker Dict
+	if !readJSON(e.cleanupPath(), &marker) {
+		return 0
+	}
+	if pid := int(num(marker, "pid")); pid > 0 && e.Alive(pid) {
+		return pid
+	}
+	return 0
+}
+
+// disk is the space on the home volume and whether it holds builds back.
+func (e *Env) disk() DiskView {
+	free, total := e.DiskSpace(e.Home)
+	view := DiskView{FreeBytes: free, TotalBytes: total, CriticalBytes: uint64(e.Disk.CriticalGB * gigabyte)}
+	if view.CriticalBytes == 0 || total == 0 {
+		return view // the check is off, or the disk could not be read: hold nothing back
+	}
+	view.Critical, view.Cleaning = free < view.CriticalBytes, e.cleaning() != 0
+	switch {
+	case view.Cleaning:
+		// Builds and a clean-up that is removing worktrees must not run into each other.
+		view.Hold = "The disk clean-up is running; builds start again when it has finished."
+	case view.Critical:
+		view.Hold = fmt.Sprintf("Disk space is critically low: %.1f GB free, and builds need at least %.0f GB. "+
+			"No build starts until the clean-up has run and there is room again.",
+			float64(free)/gigabyte, e.Disk.CriticalGB)
+	}
+	return view
+}
+
+// DiskReport prints the disk's state.
+func (e *Env) DiskReport(out io.Writer) error {
+	view := e.disk()
+	fmt.Fprintf(out, "disk: %.1f GB free of %.1f GB", float64(view.FreeBytes)/gigabyte, float64(view.TotalBytes)/gigabyte)
+	if view.CriticalBytes > 0 {
+		fmt.Fprintf(out, " (builds are held back under %.0f GB)", e.Disk.CriticalGB)
+	}
+	fmt.Fprintln(out)
+	if view.Hold != "" {
+		fmt.Fprintf(out, "BUILDS HELD: %s\n", view.Hold)
+		if !view.Cleaning {
+			fmt.Fprintf(out, "`%s cleanup` shows what the clean-up would remove; `%s cleanup --apply` removes it.\n", e.Command, e.Command)
+		}
+	}
+	return nil
+}
+
+// DiskCheck is the monitor's step: it records the disk's state and reports a change in
+// it once (to the event log, to out, and to the user as a notification).
+func (e *Env) DiskCheck(out io.Writer) error {
+	view := e.disk()
+	state := "ok"
+	if view.Critical {
+		state = "critical"
+	}
+	var last Dict
+	readJSON(e.diskPath(), &last)
+	if str(last, "state") != state {
+		freeGB := round1(float64(view.FreeBytes) / gigabyte)
+		if state == "critical" {
+			if err := e.logEvent("disk-critical", F("free_gb", freeGB), F("critical_gb", e.Disk.CriticalGB)); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "DISK critical: %s\n", view.Hold)
+			e.notify("Disk space is critically low", fmt.Sprintf("%.1f GB free. Builds are paused. Run: %s cleanup", float64(freeGB), e.Command))
+		} else if has(last, "state") {
+			if err := e.logEvent("disk-ok", F("free_gb", freeGB)); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "DISK ok: %.1f GB free; builds may start again\n", float64(freeGB))
+		}
+	}
+	return writeFile(e.diskPath(), encode(Dict{"state": state, "free_bytes": view.FreeBytes, "checked": e.Now()}, false))
+}
+
+// notify shows the user a desktop notification; best effort.
+func (e *Env) notify(title, text string) {
+	quote := func(s string) string { return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"` }
+	_, _ = e.Run(10*time.Second, "osascript", "-e", "display notification "+quote(text)+" with title "+quote("ATC: "+title))
+}
+
+// Cleanup shows what the clean-up would remove or, with apply, removes it. While it
+// runs no build starts. It returns the exit status: 0 done, 1 a step failed or another
+// clean-up is already running.
+func (e *Env) Cleanup(out io.Writer, apply bool) (status int, err error) {
+	steps := e.Disk.Cleanup
+	if len(steps) == 0 {
+		fmt.Fprintln(out, "No clean-up steps are configured (disk.cleanup in the settings).")
+		return 1, nil
+	}
+	command := func(argv []string) []string {
+		if len(argv) > 0 && argv[0] == "panopticon" {
+			if self, err := os.Executable(); err == nil {
+				return append([]string{self}, argv[1:]...)
+			}
+		}
+		return argv
+	}
+	before := e.disk()
+	if !apply {
+		fmt.Fprintf(out, "%.1f GB free. The clean-up would do this (nothing has been removed):\n", float64(before.FreeBytes)/gigabyte)
+		for _, step := range steps {
+			fmt.Fprintf(out, "\n== %s ==\n", step.Name)
+			if len(step.Preview) == 0 {
+				fmt.Fprintf(out, "(no preview) would run: %s\n", strings.Join(step.Apply, " "))
+				continue
+			}
+			text, err := e.Run(30*time.Minute, command(step.Preview)...)
+			if err != nil {
+				fmt.Fprintf(out, "could not preview: %v\n", err)
+				status = 1
+			}
+			fmt.Fprint(out, text)
+		}
+		fmt.Fprintf(out, "\nTo remove it: %s cleanup --apply\n", e.Command)
+		return status, nil
+	}
+
+	if pid := e.cleaning(); pid != 0 {
+		fmt.Fprintf(out, "A clean-up is already running (pid %d).\n", pid)
+		return 1, nil
+	}
+	if err := writeFile(e.cleanupPath(), encode(Dict{"pid": os.Getpid(), "started": e.Now()}, false)); err != nil {
+		return 1, err
+	}
+	defer os.Remove(e.cleanupPath())
+	if err := e.logEvent("cleanup-started", F("free_gb", round1(float64(before.FreeBytes)/gigabyte))); err != nil {
+		return 1, err
+	}
+	for _, step := range steps {
+		fmt.Fprintf(out, "== %s ==\n", step.Name)
+		text, err := e.Run(2*time.Hour, command(step.Apply)...)
+		fmt.Fprint(out, text)
+		if err != nil {
+			fmt.Fprintf(out, "failed: %v\n", err)
+			status = 1
+		}
+	}
+	after := e.disk()
+	freed := (float64(after.FreeBytes) - float64(before.FreeBytes)) / gigabyte
+	if err := e.logEvent("cleanup-finished", F("free_gb", round1(float64(after.FreeBytes)/gigabyte)), F("freed_gb", round1(freed)),
+		F("still_critical", after.Critical)); err != nil {
+		return 1, err
+	}
+	fmt.Fprintf(out, "Clean-up finished: %.1f GB freed, %.1f GB free now.\n", freed, float64(after.FreeBytes)/gigabyte)
+	if after.Critical {
+		fmt.Fprintf(out, "That is still under the %.0f GB that builds need, so builds stay held. More has to go.\n", e.Disk.CriticalGB)
+		status = 1
+	}
+	return status, nil
+}
