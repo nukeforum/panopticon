@@ -117,6 +117,9 @@ type Scanner struct {
 	PRs func(repo string, branches []string) map[string]PR
 	// Parallel bounds concurrent per-worktree git calls.
 	Parallel int
+	// Progress, when set, is told after each worktree of a repo is examined; calls
+	// do not overlap.
+	Progress func(repo string, done, total int)
 }
 
 // NewScanner returns a Scanner reading the live process table and Claude
@@ -175,8 +178,16 @@ func (s *Scanner) Repo(dir string, only map[string]bool) ([]Facts, error) {
 	}
 
 	out := make([]Facts, len(linked))
+	var mu sync.Mutex
+	done := 0
 	parallel(len(linked), s.Parallel, func(i int) {
 		out[i] = s.one(primary, base, linked[i], admins, subagents, prs)
+		if s.Progress != nil {
+			mu.Lock()
+			done++
+			s.Progress(primary, done, len(linked))
+			mu.Unlock()
+		}
 	})
 	return out, nil
 }

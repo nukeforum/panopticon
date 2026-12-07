@@ -591,6 +591,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleATCKey(msg)
 		}
 		return m.handleKey(msg)
+	case atcMergedMsg:
+		m.setTransient("ATC could not record the merged worktree: " + msg.err.Error())
+		return m, nil
 	case atcSnapshotMsg:
 		m.atcLoading = false
 		if msg.err != nil {
@@ -683,6 +686,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			(&m).syncDropped()
 			cmds = append(cmds, (&m).recordMerged(msg.mergedSelf)...)
+			if c := noteMergedCmd(m.atc, mergedWorktrees(m.app.ClonePath, msg.mergedSelf, msg.worktrees)); c != nil {
+				cmds = append(cmds, c)
+			}
 			m.worktrees = msg.worktrees
 			m.leases = msg.leases
 			if m.atcBoard = msg.atcSnap != nil; m.atcBoard {

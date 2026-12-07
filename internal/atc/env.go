@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Settings are one machine's choices. Every field has a default (DefaultSettings); the
@@ -99,6 +100,11 @@ type Settings struct {
 		// Cleanup: the clean-up, as steps run in order. A step whose command starts with
 		// "panopticon" runs this binary.
 		Cleanup []CleanupStep `json:"cleanup"`
+		// CleanupMerged: remove the worktree of a pull request that has merged, once
+		// nothing uses it, instead of leaving it for the next full clean-up.
+		CleanupMerged bool `json:"cleanup_merged"`
+		// MergedSeconds: how often the service tries the merged worktrees still waiting.
+		MergedSeconds float64 `json:"merged_seconds"`
 	} `json:"disk"`
 }
 
@@ -141,10 +147,12 @@ func DefaultSettings() Settings {
 	s.Dashboard.Port = 8765
 	s.Disk.CriticalGB = 20
 	s.Disk.CheckSeconds = 60
+	s.Disk.CleanupMerged = true
+	s.Disk.MergedSeconds = 300
 	s.Disk.Cleanup = []CleanupStep{{
 		Name:    "worktrees whose work is merged, dead or dangling",
-		Preview: []string{"panopticon", "worktrees", "--gc"},
-		Apply:   []string{"panopticon", "worktrees", "--gc", "--apply"},
+		Preview: []string{"panopticon", "worktrees", "--gc", "--progress"},
+		Apply:   []string{"panopticon", "worktrees", "--gc", "--apply", "--progress"},
 	}}
 	return s
 }
@@ -192,6 +200,10 @@ type Env struct {
 	// state logs expiries and bumps, and only the process that saves them may log them.
 	Quiet bool
 
+	// removeMerged judges one merged worktree and removes it if that is safe; a seam,
+	// so tests of the sweep need no git.
+	removeMerged func(MergedWorktree) (mergedOutcome, string)
+
 	patterns *patterns
 }
 
@@ -211,6 +223,7 @@ func NewEnv(world World) (*Env, error) {
 		return nil, err
 	}
 	e := &Env{Settings: settings, World: world, Home: home, Dir: dir, Command: "panopticon atc"}
+	e.removeMerged = gitRemover{now: func() time.Time { return localTime(e.Now()) }}.remove
 	if e.patterns, err = compilePatterns(e); err != nil {
 		return nil, err
 	}
@@ -229,6 +242,7 @@ func (e *Env) lanePath() string    { return e.path("module-builds.json") }
 func (e *Env) healthPath() string  { return e.path("emulator-health.json") }
 func (e *Env) diskPath() string    { return e.path("disk.json") }
 func (e *Env) cleanupPath() string { return e.path("cleanup.json") }
+func (e *Env) mergedPath() string  { return e.path("merged.json") }
 func (e *Env) tunePath() string    { return e.path("tune.log") }
 func (e *Env) sessionsDir() string { return filepath.Join(e.Home, ".claude", "sessions") }
 

@@ -367,3 +367,28 @@ func TestCancelWaitsOutShortLivedHolderThenTimesOut(t *testing.T) {
 		t.Errorf("direct cancel must not leave a request behind")
 	}
 }
+
+// A merged PR's record names its head branch and last commit: the merged-worktree
+// clean-up needs both to know which worktree is finished.
+func TestComputeMergedClosedCarriesTheHeadBranchAndCommit(t *testing.T) {
+	bin := t.TempDir()
+	fake := filepath.Join(bin, "gh")
+	// Answers only when asked for the head fields, so a lookup that omits them fails.
+	script := `#!/bin/bash
+case "$*" in
+  *headRefName*headRefOid*) echo '{"state":"MERGED","mergedAt":"2026-12-01T00:00:00Z","title":"t","url":"u","baseRefName":"develop","headRefName":"feature","headRefOid":"abc123"}' ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PANOPTICON_GH", fake)
+	t.Setenv("PANOPTICON_DISPOSITION_CMD", "")
+	a := newTestApp(t.TempDir())
+	a.Repo = "acme/widgets"
+	mc := a.ComputeMergedClosed(nil, PriorState{"42": {}})
+	if len(mc) != 1 || mc[0].Branch != "feature" || mc[0].Head != "abc123" || mc[0].Base != "develop" {
+		t.Errorf("want branch feature at abc123 into develop, got %+v", mc)
+	}
+}

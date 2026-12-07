@@ -23,6 +23,7 @@ type machine struct {
 	free    uint64   // bytes free on the disk
 	idle    float64  // CPU idle %, as iostat reports it
 	ran     []string // commands other than ps and adb, as run
+	onLine  func()   // called after each line a streamed command prints
 }
 
 func (w *machine) DiskSpace(string) (free, total uint64) { return w.free, 1000 << 30 }
@@ -41,6 +42,17 @@ func (w *machine) Random(n int) []byte {
 	b[n-1] = byte(w.tickets)
 	return b
 }
+func (w *machine) Stream(timeout time.Duration, line func(string), argv ...string) error {
+	out, err := w.Run(timeout, argv...)
+	for _, text := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		line(text)
+		if w.onLine != nil {
+			w.onLine()
+		}
+	}
+	return err
+}
+
 func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
 	switch strings.Join(argv, " ") {
 	case "ps -axo pid=,etime=,command=", "ps -axo command=":
@@ -67,6 +79,15 @@ func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
 		return "{ 3.50 2.00 1.00 }\n", nil
 	}
 	w.ran = append(w.ran, strings.Join(argv, " "))
+	if argv[0] == "remove" { // a clean-up step in a test: prints a line for each thing it removes
+		var n int
+		fmt.Sscan(argv[1], &n)
+		out := ""
+		for i := 1; i <= n; i++ {
+			out += fmt.Sprintf("[%d/%d] git worktree remove /w/%d\n", i, n, i)
+		}
+		return out, nil
+	}
 	if argv[0] == "free-space" { // a clean-up step in a test: frees what it is told to
 		var gb uint64
 		fmt.Sscan(argv[1], &gb)
@@ -465,10 +486,18 @@ func TestBuildsWaitForARunningCleanup(t *testing.T) {
 	e, w := fixture(t)
 	alpha := worktree(e, "alpha")
 	write(t, e.cleanupPath(), `{"pid": 4242, "started": 1}`)
-	if reason := bash(t, e, "sess-1", "./gradlew assembleDebug", alpha); !strings.Contains(reason, "clean-up is running") {
+	reason := bash(t, e, "sess-1", "./gradlew assembleDebug", alpha)
+	if !strings.Contains(reason, "clean-up is running") {
 		t.Errorf("with plenty of space, a build still waits for a running clean-up: %q", reason)
 	}
+	if strings.Contains(reason, "atc cleanup") || !strings.Contains(reason, "wait for the clean-up to finish") {
+		t.Errorf("a session is told to wait, not pointed at the preview: %q", reason)
+	}
 	var out strings.Builder
+	if status, _ := e.Cleanup(&out, false); status != 1 || !strings.Contains(out.String(), "already running (pid 4242)") || len(w.ran) != 0 {
+		t.Errorf("a preview beside a running clean-up scans nothing: %d %s %q", status, out.String(), w.ran)
+	}
+	out.Reset()
 	if status, _ := e.Cleanup(&out, true); status != 1 || !strings.Contains(out.String(), "already running (pid 4242)") {
 		t.Errorf("a second clean-up does not start: %d %s", status, out.String())
 	}
@@ -610,5 +639,80 @@ func TestServicePlist(t *testing.T) {
 	}
 	if len(w.ran) != 1 || !strings.HasPrefix(w.ran[0], "launchctl bootout gui/") {
 		t.Errorf("uninstall stops the job: %q", w.ran)
+	}
+}
+
+func TestCleanupReportsProgressWhileItRuns(t *testing.T) {
+	e, w := fixture(t)
+	e.Disk.Cleanup = []CleanupStep{{Name: "old worktrees", Apply: []string{"remove", "3"}}}
+	var out strings.Builder
+	var seen, shown []string
+	w.onLine = func() {
+		w.now += 60 // each removal takes a minute
+		seen = append(seen, e.disk().Progress)
+		shown = append(shown, out.String())
+	}
+	if status, err := e.Cleanup(&out, true); status != 0 || err != nil {
+		t.Fatalf("clean-up: %d %v\n%s", status, err, out.String())
+	}
+	want := []string{
+		"running for 1m, on old worktrees: [1/3] git worktree remove /w/1",
+		"running for 2m, on old worktrees: [2/3] git worktree remove /w/2",
+		"running for 3m, on old worktrees: [3/3] git worktree remove /w/3",
+	}
+	if strings.Join(seen, "|") != strings.Join(want, "|") {
+		t.Errorf("progress as the step ran:\n%s\nwant:\n%s", strings.Join(seen, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(shown[0], "[1/3]") || strings.Contains(shown[0], "[2/3]") {
+		t.Errorf("each line is printed as it comes, not at the end: %q", shown[0])
+	}
+	if e.disk().Progress != "" || e.disk().Cleaning {
+		t.Errorf("a finished clean-up reports nothing: %+v", e.disk())
+	}
+}
+
+func TestCleanupProgressIsNotWrittenForEveryLine(t *testing.T) {
+	e, w := fixture(t)
+	e.Disk.Cleanup = []CleanupStep{{Name: "old worktrees", Apply: []string{"remove", "3"}}}
+	var seen []string
+	w.onLine = func() { seen = append(seen, e.disk().Progress) } // no time passes between lines
+	var out strings.Builder
+	if _, err := e.Cleanup(&out, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, progress := range seen {
+		if progress != "running for 0m, on old worktrees: [1/3] git worktree remove /w/1" {
+			t.Errorf("a step's first line is recorded, and those within %vs of it are not: %q", progressSeconds, progress)
+		}
+	}
+	if !strings.Contains(out.String(), "[3/3]") {
+		t.Errorf("every line is still printed: %q", out.String())
+	}
+}
+
+func TestDiskReportShowsCleanupProgress(t *testing.T) {
+	e, w := fixture(t)
+	write(t, e.cleanupPath(), fmt.Sprintf(`{"pid": 4242, "started": %v, "step": "old worktrees", "last": "[7/9] git worktree remove /w/7"}`, w.now-600))
+	var out strings.Builder
+	e.DiskReport(&out)
+	if !strings.Contains(out.String(), "Clean-up: running for 10m, on old worktrees: [7/9] git worktree remove /w/7") ||
+		strings.Contains(out.String(), "cleanup --apply") {
+		t.Errorf("the report says how far the clean-up is, and does not offer to start one: %q", out.String())
+	}
+}
+
+func TestStreamPassesLinesAsTheyArePrinted(t *testing.T) {
+	var lines []string
+	err := realWorld{}.Stream(10*time.Second, func(line string) { lines = append(lines, line) },
+		"sh", "-c", "echo one; echo two >&2; exit 3")
+	if err != nil || strings.Join(lines, ",") != "one,two" {
+		t.Errorf("stdout and stderr lines, and a non-zero exit is not an error: %q, %v", lines, err)
+	}
+	if err := (realWorld{}).Stream(10*time.Second, func(string) {}, "/no/such/command"); err == nil {
+		t.Error("a command that cannot be started is an error")
+	}
+	err = realWorld{}.Stream(200*time.Millisecond, func(string) {}, "sleep", "5")
+	if err == nil || !strings.Contains(err.Error(), "sleep 5 did not finish within") {
+		t.Errorf("a command that outlives its time is stopped and named: %v", err)
 	}
 }

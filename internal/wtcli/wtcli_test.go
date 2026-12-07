@@ -106,6 +106,13 @@ func TestEndToEnd(t *testing.T) {
 	if _, err := os.Stat(done); err != nil {
 		t.Fatal("dry run removed the worktree")
 	}
+	if strings.Contains(out, "scanned") {
+		t.Errorf("no progress lines unless asked for:\n%s", out)
+	}
+	if _, out, _ = run(append(base, "--gc", "--progress")...); !strings.HasPrefix(out, "scanned 2 of 2 worktrees of ") ||
+		!strings.Contains(out, "would run: git -C "+repo+" worktree remove "+done) {
+		t.Errorf("--progress reports the scan before the plan:\n%s", out)
+	}
 
 	if code, out, e = run(append(base, "--gc", "--apply")...); code != 0 {
 		t.Fatalf("--apply: code %d\n%s%s", code, out, e)

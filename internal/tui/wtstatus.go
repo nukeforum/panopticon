@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -20,6 +21,11 @@ type worktreeStatusMsg struct {
 // worktreeStatusCmd classifies the worktrees of the given SELF rows in clone.
 func worktreeStatusCmd(clone string, worktrees map[string]string, rows []core.Row) tea.Cmd {
 	if clone == "" || len(worktrees) == 0 {
+		return nil
+	}
+	// With no SELF row in a worktree there is nothing to classify, and making the
+	// scanner reads the whole process table.
+	if !slices.ContainsFunc(rows, func(r core.Row) bool { return worktrees[r.Branch] != "" }) {
 		return nil
 	}
 	return func() tea.Msg {

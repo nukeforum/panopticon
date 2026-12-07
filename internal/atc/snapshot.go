@@ -57,6 +57,7 @@ type DiskView struct {
 	CriticalBytes uint64 // the threshold; 0 when the check is off
 	Critical      bool   // free space is under the threshold
 	Cleaning      bool   // a clean-up is running
+	Progress      string // how far that clean-up has got
 	Hold          string // why no build may start now, or ""
 }
 
@@ -72,6 +73,7 @@ type Snapshot struct {
 	Worktrees  []ResourceView // every lease on record, held or not, sorted by key
 	Emulators  []EmulatorView // attached emulators, sorted by serial
 	Disk       DiskView
+	Merged     []MergedWorktree // merged pull requests' worktrees waiting to be removed
 }
 
 func (b *Board) waiters(key string) []Waiter {
@@ -165,7 +167,7 @@ func (e *Env) Snapshot() (snap Snapshot, err error) {
 		return nil
 	})
 	sort.SliceStable(snap.Builds, func(i, j int) bool { return snap.Builds[i].Name < snap.Builds[j].Name })
-	snap.Disk = e.disk()
+	snap.Disk, snap.Merged = e.disk(), e.loadMerged()
 	return snap, err
 }
 

@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -106,6 +108,12 @@ func TestATCLines(t *testing.T) {
 		t.Errorf("a disk hold is pinned in the header: %q", header)
 	}
 
+	low.Disk.Hold, low.Disk.Cleaning, low.Disk.Progress = "The disk clean-up is running.", true, "running for 12m, on old worktrees: [7/9] x"
+	header, _ = atcLines(low, false)
+	if text := strings.Join(header, "\n"); !strings.Contains(text, "clean-up running for 12m, on old worktrees: [7/9] x") || strings.Contains(text, "(panopticon atc cleanup)") {
+		t.Errorf("a running clean-up shows its progress and is not offered again: %q", header)
+	}
+
 	_, empty := atcLines(atc.Snapshot{Limit: 4, FreeSlots: 4, LaneSlots: 1}, false)
 	text = strings.Join(empty, "\n")
 	for _, want := range []string{"none running", "WORKTREES IN USE (0)", "none attached"} {
@@ -182,5 +190,109 @@ func TestLeasedPRsFromATCBoard(t *testing.T) {
 	m.jobs.Put(core.Job{Number: 2, Kind: "ci", State: core.JobReadyReview, SessionID: "another"})
 	if leased, _ := m.leasedPRs(); !leased[2] {
 		t.Error("a worktree held by a session other than the PR's own job is leased")
+	}
+}
+
+func TestMergedWorktrees(t *testing.T) {
+	merged := []core.DispRec{
+		{Number: 1, Branch: "done", Head: "abc"},
+		{Number: 2, Branch: "no-worktree", Head: "def"},
+		{Number: 3, Head: "123"}, // a stored record from before the branch was kept
+	}
+	worktrees := map[string]string{"done": "/w/done", "other": "/w/other"}
+	got := mergedWorktrees("/clone", merged, worktrees)
+	want := atc.MergedWorktree{PR: 1, Repo: "/clone", Path: "/w/done", Branch: "done", Head: "abc"}
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("only a merged PR with a worktree is reported, got %+v", got)
+	}
+	if got := mergedWorktrees("", merged, worktrees); len(got) != 0 {
+		t.Errorf("no clone, nothing to report: %+v", got)
+	}
+}
+
+func TestNoteMergedCmd(t *testing.T) {
+	t.Setenv("ATC_DIR", t.TempDir())
+	t.Setenv("ATC_CONFIG", "")
+	env, err := atc.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := []atc.MergedWorktree{{PR: 1, Repo: "/clone", Path: "/w/done", Branch: "done", Head: "abc"}}
+	if noteMergedCmd(nil, one) != nil || noteMergedCmd(env, nil) != nil {
+		t.Error("no ATC, or nothing merged: no command")
+	}
+	if noteMergedCmd(env, one) != nil {
+		t.Error("ATC that is not in use on this machine is not told")
+	}
+	if err := os.WriteFile(filepath.Join(env.Dir, "leases.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := noteMergedCmd(env, one)
+	if cmd == nil {
+		t.Fatal("ATC in use is told about the merge")
+	}
+	if msg := cmd(); msg != nil {
+		t.Fatalf("recording the merge failed: %+v", msg)
+	}
+	line, err := os.ReadFile(filepath.Join(env.Dir, "merged.json"))
+	if err != nil || !strings.Contains(string(line), `"path": "/w/done"`) {
+		t.Errorf("the worktree is in ATC's line: %s, %v", line, err)
+	}
+}
+
+func TestATCLinesMerged(t *testing.T) {
+	s := atcFixture()
+	if _, body := atcLines(s, false); strings.Contains(strings.Join(body, "\n"), "MERGED") {
+		t.Error("no section while nothing is in line")
+	}
+	s.Merged = []atc.MergedWorktree{
+		{PR: 41, Path: "/w/rigel", Since: s.Now - 900, Waiting: "in use by session android-c9"},
+		{PR: 42, Path: "/w/deneb", Since: s.Now - 30},
+	}
+	_, body := atcLines(s, false)
+	text := strings.Join(body, "\n")
+	for _, want := range []string{"MERGED, TO BE REMOVED (2)",
+		"rigel                              PR #41     merged 15m ago  in use by session android-c9",
+		"deneb                              PR #42     merged 30s ago  not tried yet"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+}
+
+// TestCollectReportsMergedWorktreeToATC: the tick that sees a SELF PR merge puts its
+// worktree in ATC's line.
+func TestCollectReportsMergedWorktreeToATC(t *testing.T) {
+	t.Setenv("ATC_DIR", t.TempDir())
+	t.Setenv("ATC_CONFIG", "")
+	env, err := atc.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(env.Dir, "leases.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(styleApp(t, false), 0, 600)
+	m.app.ClonePath = "/clone"
+	m.atc = env
+	_, cmd := m.Update(collectDoneMsg{
+		mergedSelf: []core.DispRec{{Number: 9, Title: "no ticket", Disposition: "merged", Branch: "done", Head: "abc"}},
+		worktrees:  map[string]string{"done": "/w/done"},
+	})
+	var run func(tea.Cmd)
+	run = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		if batch, ok := c().(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				run(sub)
+			}
+		}
+	}
+	run(cmd)
+	line, err := os.ReadFile(filepath.Join(env.Dir, "merged.json"))
+	if err != nil || !strings.Contains(string(line), `"path": "/w/done"`) || !strings.Contains(string(line), `"pr": 9`) {
+		t.Errorf("the merged PR's worktree is in ATC's line: %s, %v", line, err)
 	}
 }

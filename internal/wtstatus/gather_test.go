@@ -2,6 +2,7 @@ package wtstatus
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -434,5 +435,23 @@ func TestLiveRecheck(t *testing.T) {
 	}
 	if reads != 2 {
 		t.Errorf("process table read %d times, want 2 (once per refresh window)", reads)
+	}
+}
+
+func TestRepoReportsProgress(t *testing.T) {
+	fx := newFixture(t)
+	fx.add("one", "one")
+	fx.add("two", "two")
+	fx.add("three", "three")
+	sc := fx.scanner()
+	var got []string
+	sc.Progress = func(repo string, done, total int) {
+		got = append(got, fmt.Sprintf("%s %d/%d", filepath.Base(repo), done, total))
+	}
+	if _, err := sc.Repo(fx.repo, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "repo 1/3,repo 2/3,repo 3/3" {
+		t.Errorf("one call per worktree, counting up: %v", got)
 	}
 }

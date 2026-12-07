@@ -306,7 +306,8 @@ machine, read-only:
 
 - a pinned summary: builds running against the limit, the module-build slot,
   free disk space, and when the board was read. When low disk space is holding
-  builds back, a red `BUILDS HELD` line says why
+  builds back, a red `BUILDS HELD` line says why, and while a clean-up runs
+  the line under it says how far that has got
 - **BUILDS**: each running Gradle build, how long it has run, and the session
   holding its worktree; then who is waiting for a build slot and for how long
 - **WORKTREES IN USE**: each worktree a session holds, when that session was
@@ -315,6 +316,8 @@ machine, read-only:
 - **EMULATORS**: each attached emulator with its AVD, host memory and uptime
   as last measured, who is using it, and `restart due` when it is over the
   recycling thresholds
+- **MERGED, TO BE REMOVED**: worktrees of merged PRs that ATC has not removed
+  yet, and why each is still waiting. Shown only when there are some
 
 The board is read when the tab opens, every three seconds while it is shown
 (`atcRefreshSeconds`), and on `r`. `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End` scroll
@@ -325,6 +328,12 @@ The same snapshot, taken on every collect, decides whether a PR's worktree is
 [leased](../core/jobs.md) before a job is started in it. If ATC cannot be
 opened, `watch` says so once at startup, the tab says it is not available, and
 the lease check falls back to the process test.
+
+When a SELF PR merges, `watch` also tells ATC which worktree has its branch
+checked out (`mergedWorktrees`, `noteMergedCmd`), on the same tick that starts
+the [Jira update](../core/jira.md). ATC removes that worktree once nothing
+uses it: see [Merged worktrees](../atc/README.md#merged-worktrees). `watch`
+itself removes nothing.
 
 ## Files
 
@@ -342,5 +351,5 @@ frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and jira he
 mux.go        the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
 host.go       jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
 rexjobs.go    rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling
-atctab.go     the ATC tab: board read (atcCmd/atcSnapshotMsg), keys, scrolling, and atcLines (snapshot -> lines)
+atctab.go     the ATC tab: board read (atcCmd/atcSnapshotMsg), keys, scrolling, and atcLines (snapshot -> lines); reporting merged PRs' worktrees to ATC
 ```

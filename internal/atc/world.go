@@ -1,10 +1,12 @@
 package atc
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -23,6 +25,9 @@ type World interface {
 	// Run returns what a command printed. A command that could not be started, or that
 	// outlived timeout, is an error; one that merely exited non-zero is not.
 	Run(timeout time.Duration, argv ...string) (string, error)
+	// Stream runs a command like Run, passing each line it prints (stdout and stderr)
+	// to line as it appears, for a command that runs long enough to want watching.
+	Stream(timeout time.Duration, line func(string), argv ...string) error
 	// Start launches a long-lived process detached from this one, its output appended to logPath.
 	Start(argv []string, logPath string) error
 	Alive(pid int) bool
@@ -79,6 +84,38 @@ func (realWorld) Run(timeout time.Duration, argv ...string) (string, error) {
 		return "", err
 	}
 	return string(out), nil
+}
+
+func (realWorld) Stream(timeout time.Duration, line func(string), argv ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	read, write := io.Pipe()
+	cmd.Stdout, cmd.Stderr = write, write
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lines := bufio.NewScanner(read)
+		lines.Buffer(make([]byte, 64<<10), 1<<20)
+		for lines.Scan() {
+			line(lines.Text())
+		}
+		_, _ = io.Copy(io.Discard, read) // a line too long to scan must not block the command
+	}()
+	err := cmd.Wait()
+	write.Close()
+	<-done
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s did not finish within %s", strings.Join(argv, " "), timeout)
+	}
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return err
+	}
+	return nil
 }
 
 func (realWorld) Start(argv []string, logPath string) error {

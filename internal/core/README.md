@@ -327,7 +327,7 @@ The settings-screen preferences this applies to are `PANOPTICON_AUTOFIX`,
 | `PANOPTICON_GH` | Path to the `gh` binary (override / injection point for a fake gh in tests). |
 | `PANOPTICON_BOT_LOGINS` | Comma-separated logins to add to the bot denylist. |
 | `PANOPTICON_COLLECT_CMD` | Optional override whose stdout is the facts JSON (`{prs:[…]}`), bypassing native gh entirely. The hermetic test seam. |
-| `PANOPTICON_DISPOSITION_CMD` | Stub for the merged/closed disposition check (PR number in `$PANOPTICON_PR_NUMBER`; emits `{number,title,url,disposition,base}`). |
+| `PANOPTICON_DISPOSITION_CMD` | Stub for the merged/closed disposition check (PR number in `$PANOPTICON_PR_NUMBER`; emits `{number,title,url,disposition,base}`, and `branch` and `head` (the head branch and commit) for the merged-worktree clean-up). |
 | `PANOPTICON_WORKTREE_CMD` | Stub for the SELF-row worktree lookup (test seam): its stdout replaces `git worktree list --porcelain`. |
 | `PANOPTICON_AUTOFIX` | Remediation mode: `off` \| `confirm` (default) \| `auto`. See [jobs.md](jobs.md#autofix-modes--panopticon_autofix). |
 | `PANOPTICON_CLONE` | Optional local-clone hint (also `--clone`) — remediation-prompt hint / session cwd, and the source for `git worktree list` (the only git panopticon itself runs). Not required. |

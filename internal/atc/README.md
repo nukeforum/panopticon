@@ -30,7 +30,7 @@ the worktree and build-limit rules apply to any repository.
 | Worktree | One session at a time. The first session to write in a worktree (an edit, a git state change, a build) holds it; the lease lapses 30 minutes after that session's last tool call there, or at once when the session exits. A running build keeps the lease alive. Reads are never restricted. |
 | Emulator | One session at a time may drive it (install, input, `am start`, UI automation). Reading from it (`logcat`, `dumpsys`) is not restricted. An emulator held by a session that is itself waiting for a build slot is given up after 5 minutes. |
 | Build slots | At most `builds.limit` Gradle builds run at once (default 4). One more slot is kept for builds that only name tasks in light modules (`:module:task`), so a quick module test does not wait behind full builds. |
-| Disk | Under `disk.critical_gb` free, no new build starts until a clean-up has run. See [Disk space](#disk-space). |
+| Disk | Under `disk.critical_gb` free, no new build starts until a clean-up has run. The worktree of a merged pull request is removed once nothing uses it. See [Disk space](#disk-space). |
 
 A refused tool call is not an error to the session: the hook's answer says who
 holds the resource, puts the session in a first-come line, and gives it a
@@ -97,7 +97,9 @@ panopticon atc recycle <serial> [--auto]   restart an emulator to free its memor
 panopticon atc recycle-sweep               measure emulators; restart one that is due and free
 panopticon atc disk                        free disk space, and whether builds are held back
 panopticon atc cleanup [--apply]           show what the disk clean-up would remove; --apply removes it
-panopticon atc serve                       run the tuner, emulator recycler and disk monitor
+panopticon atc merged                      merged pull requests' worktrees waiting to be removed
+panopticon atc merged-sweep                remove those that nothing uses any more
+panopticon atc serve                       run the tuner, recycler, disk monitor and merged clean-up
 panopticon atc service [install|uninstall] the launchd job that keeps 'serve' running; bare: its status
 panopticon atc dashboard [--port N]        the web dashboard, on 127.0.0.1
 panopticon atc hook | stop-hook            called by Claude Code, with the tool call on stdin
@@ -143,7 +145,9 @@ error, not ignored.
 | `tuner.window`, `idle_to_raise`, `max_limit` | 5, 30, 10 | Raise the limit by one after this many one-minute samples at the limit with builds waiting and mean CPU idle above this percentage, never past the maximum. |
 | `disk.critical_gb` | 20 | Free space under which builds are held. 0 turns the check off. |
 | `disk.check_seconds` | 60 | How often the service checks, to warn. (The hook checks on every build regardless.) |
-| `disk.cleanup` | `panopticon worktrees --gc` | The clean-up's steps; each has a `name`, a `preview` command and an `apply` command. |
+| `disk.cleanup` | `panopticon worktrees --gc --progress` | The clean-up's steps; each has a `name`, a `preview` command and an `apply` command. |
+| `disk.cleanup_merged` | true | Remove the worktree of a pull request that has merged once nothing uses it. See [Merged worktrees](#merged-worktrees). |
+| `disk.merged_seconds` | 300 | How often the service tries the merged worktrees still waiting. |
 | `dashboard.port` | 8765 | The web dashboard's port. |
 
 `$ATC_DIR` moves the state folder (default `~/.claude/atc`).
@@ -163,35 +167,83 @@ and many worktrees each with a build folder fill a disk quickly.
   there is no telling when space will return.
 - **Clean-up.** `panopticon atc cleanup` prints what the clean-up would remove
   and removes nothing. `panopticon atc cleanup --apply` runs it. **ATC never
-  starts a clean-up on its own**: what is deleted is your decision. While a
+  starts this clean-up on its own**: what it deletes is your decision. While a
   clean-up runs, builds stay held even if space has already returned, so a
-  build does not start in a worktree that is being removed.
+  build does not start in a worktree that is being removed. A session
+  refused then is told to wait, and a preview started meanwhile exits at once
+  instead of scanning every worktree beside it.
+- **Progress.** A clean-up prints each line of each step as it comes. How far
+  it has got (how long it has run, the step, and that step's last line) is in
+  `panopticon atc disk` and on the ATC tab, so any session can see it. The
+  default step scans every worktree before it removes one, and reports that
+  too (`scanned 250 of 1200 worktrees`).
 - **Release.** Builds start again when the clean-up has finished and free
   space is back over the threshold. If the clean-up did not free enough, it
   says so and exits 1, and the hold stays. Freeing space any other way lifts
   the hold too: the hook measures the disk itself on every build.
 
-The default clean-up is `panopticon worktrees --gc --apply`, which removes
+The default clean-up is `panopticon worktrees --gc --apply --progress`, which removes
 worktrees whose work is merged, dead or dangling
 ([wtstatus](../wtstatus/README.md)). Add steps for whatever else is large on
 your machine (Gradle caches, emulator snapshots) in `disk.cleanup`.
 
+### Merged worktrees
+
+Waiting for the disk to run short means one long clean-up with every build
+held. So the worktree of a pull request that has merged is removed as it
+goes, without being asked (`disk.cleanup_merged`; set it to `false` to turn
+this off). It is the one thing ATC deletes on its own.
+
+- **The signal.** When `watch` sees one of your pull requests merge, it tells
+  ATC the worktree that has that branch checked out (`Env.NoteMerged`), with
+  the pull request's last commit. That only puts the worktree in line
+  (`merged.json`, event `merged`); nothing is removed then. `watch` reports
+  only where ATC is in use on the machine. A merge that `panopticon poll`
+  records (cron) is not reported: its worktree is left for the full clean-up.
+- **The sweep.** Every `disk.merged_seconds` the service tries each worktree
+  in line (`Env.MergedSweep`; by hand, `panopticon atc merged-sweep`). One is
+  removed, with its local branch, only when all of this holds:
+  - no session holds it or waits for it, and no build runs in it (the board);
+  - it is still on the merged branch;
+  - [wtstatus](../wtstatus/README.md) calls it `merged`: no process has its
+    working directory inside, no git or Claude Code activity in the last two
+    hours, no uncommitted or untracked file, and no commit that the pull
+    request did not have.
+
+  `git worktree remove` is run without `--force`, so git refuses too if a
+  file changed in between.
+- **Waiting.** A worktree that fails a check stays in line and is tried again
+  at the next sweep, so one in use goes once its session is done with it. The
+  first reason is logged (`cleanup-merged-waiting`) and printed; `panopticon
+  atc merged` and the ATC tab show the current one. A worktree with unsaved
+  work waits until you deal with it.
+- **Forgetting.** A worktree that has been moved to another branch, or is
+  already gone, is dropped from the line untouched (`cleanup-merged-dropped`).
+- **Removal** is logged as `cleanup-merged` and printed as `CLEANUP removed`.
+  The sweep does nothing while the full clean-up runs.
+
+The board is read just before each removal, but a session that takes the
+worktree in the seconds the removal takes is not stopped by it.
+
 ## The services
 
-`panopticon atc serve` runs three loops in one process:
+`panopticon atc serve` runs four loops in one process:
 
 | Loop | Every | Does |
 |---|---|---|
 | Tuner | minute | Samples builds, queue length and CPU idle into `tune.log`; raises the build limit by one when the machine has spent a full window at the limit with builds waiting and CPU to spare. Up only. |
 | Recycler | `recycle.sweep_seconds` | Measures each emulator's host memory and uptime; restarts one that is due and that nobody is using or waiting for, and notes the others so their holders are told. |
 | Disk monitor | `disk.check_seconds` | Warns once when free space goes under the threshold, and once when it recovers. |
+| Merged clean-up | `disk.merged_seconds` | Removes the worktrees of merged pull requests that nothing uses any more. See [Merged worktrees](#merged-worktrees). |
 
-One failed pass is printed (`TUNER error`, `RECYCLER error`, `DISK error`) and
+One failed pass is printed (`TUNER error`, `RECYCLER error`, `DISK error`,
+`CLEANUP error`) and
 does not stop the loop. `panopticon atc service install` writes a launchd job
 (`~/Library/LaunchAgents/com.panopticon.atc.plist`) that starts `serve` at
 login and restarts it if it dies, with output in `~/.claude/atc/serve.log`.
 The hook works without the services; you only lose tuning, automatic emulator
-restarts and the disk warning (the disk hold itself is in the hook).
+restarts, the disk warning (the disk hold itself is in the hook) and the
+removal of merged worktrees, which then wait in line.
 
 ## Seeing the board
 
@@ -221,8 +273,9 @@ rename, under an exclusive `flock` on `lock`.
 | `module-builds.json` | builds running in the module-build slot |
 | `config.json` | the build limit in force |
 | `emulator-health.json` | each emulator's last measured memory and uptime, and restart state |
-| `disk.json`, `cleanup.json` | the disk monitor's last state; the running clean-up's PID |
-| `events.jsonl` | one line per decision (`deny`, `queued`, `granted-from-queue`, `release`, `limit`, `recycled`, `disk-critical`, `error`, …) |
+| `disk.json`, `cleanup.json` | the disk monitor's last state; the running clean-up's PID and progress |
+| `merged.json` | merged pull requests' worktrees waiting to be removed, each with why it is still waiting |
+| `events.jsonl` | one line per decision (`deny`, `queued`, `granted-from-queue`, `release`, `limit`, `recycled`, `disk-critical`, `cleanup-merged`, `error`, …) |
 | `tune.log` | the tuner's samples |
 | `dashboard-samples.jsonl` | the web dashboard's own history (free slots, emulator states and memory, one line every 30 s, kept for 24 h); written only while the dashboard runs |
 | `atc.json` | the settings |
@@ -268,7 +321,8 @@ messages.go      what a session is told
 hook.go          the PreToolUse and Stop hooks
 recycle.go       emulator memory, restart, sweep
 disk.go          the disk hold, the monitor's check, the clean-up
-serve.go         the services: tuner, recycler loop, disk monitor
+merged.go        merged pull requests' worktrees: the line, the sweep, the git remover
+serve.go         the services: tuner, recycler loop, disk monitor, merged clean-up
 service.go       the launchd job
 snapshot.go      the read-only board for the TUI and the dispatcher
 dashboard*.go    the web dashboard: server, board views, histories; dashboard/index.html is the page

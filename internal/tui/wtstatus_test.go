@@ -65,6 +65,12 @@ func TestWorktreeStatusCmdNeedsCloneAndWorktrees(t *testing.T) {
 	if worktreeStatusCmd("/clone", nil, rows) != nil {
 		t.Error("no worktrees: want no command")
 	}
+	if worktreeStatusCmd("/clone", map[string]string{"other": "/w"}, rows) != nil {
+		t.Error("no SELF row has a worktree: want no command")
+	}
+	if worktreeStatusCmd("/clone", map[string]string{"b": "/w"}, rows) == nil {
+		t.Error("a SELF row with a worktree: want a command")
+	}
 }
 
 // TestClassifySelfWorktrees runs the real scan on a temp repo: a SELF row's clean,

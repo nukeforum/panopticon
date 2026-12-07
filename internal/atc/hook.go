@@ -232,9 +232,13 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 
 			if hold := e.disk().Hold; isGradle && hold != "" {
 				b.log("deny-build", F("worktree", "disk"), F("session", me), F("why", "disk"), F("what", what))
+				advice := "tell the user, who decides what is removed (`" + e.Command + " cleanup` shows what the clean-up would remove)."
+				if e.cleaning() != 0 {
+					// Pointing at the preview here starts a second scan beside the clean-up.
+					advice = "wait for the clean-up to finish (`" + e.Command + " disk` says whether it has); do not start or preview another."
+				}
 				denials = append(denials, "ATC: "+hold+" Your build was not started. Do not delete anything yourself to make "+
-					"room, and do not retry in a loop: tell the user, who decides what is removed "+
-					"(`"+e.Command+" cleanup` shows what the clean-up would remove). Work that needs no build can go on.")
+					"room, and do not retry in a loop: "+advice+" Work that needs no build can go on.")
 			} else if isGradle {
 				waiting := b.queue(BuildSlot)
 				mine := entryOf(waiting, session)

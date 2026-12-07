@@ -116,6 +116,10 @@ type DispRec struct {
 	URL         string `json:"url"`
 	Disposition string `json:"disposition"` // "merged" | "closed"
 	Base        string `json:"base"`        // baseRefName (the branch it merged into)
+	// Branch and Head are the PR's head branch and its last commit: what a worktree
+	// must be on, and not be ahead of, for its work to be wholly in the merge.
+	Branch string `json:"branch,omitempty"`
+	Head   string `json:"head,omitempty"`
 }
 
 // Row is a Table 1 (SELF) render row.

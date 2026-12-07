@@ -11,22 +11,44 @@ import (
 // Disk space. A machine running many builds fills its disk, and a build that runs out
 // of space fails in ways that look like anything but that. Under the critical threshold
 // the user is warned and no new build starts; builds resume once a clean-up has run and
-// there is room again. ATC never removes anything on its own: the clean-up is started by
-// the user, who is shown first what it would remove.
+// there is room again. That clean-up is never started by ATC: the user starts it, and is
+// shown first what it would remove. The one thing removed unasked is the worktree of a
+// pull request that has merged (merged.go).
 
 const gigabyte = 1 << 30
 
 // cleaning returns the PID of a clean-up now running, or 0.
 func (e *Env) cleaning() int {
+	pid, _ := e.cleanup()
+	return pid
+}
+
+// cleanup returns the PID of a clean-up now running (or 0) and how far it has got: its
+// step and the last line that step printed.
+func (e *Env) cleanup() (pid int, progress string) {
 	var marker Dict
 	if !readJSON(e.cleanupPath(), &marker) {
-		return 0
+		return 0, ""
 	}
 	if pid := int(num(marker, "pid")); pid > 0 && e.Alive(pid) {
-		return pid
+		progress := "running for " + minutes(e.Now()-num(marker, "started"))
+		if step := str(marker, "step"); step != "" {
+			progress += ", on " + step
+		}
+		if last := str(marker, "last"); last != "" {
+			progress += ": " + last
+		}
+		return pid, progress
 	}
-	return 0
+	return 0, ""
 }
+
+// progressSeconds is the least time between two writes of a clean-up's progress; its
+// steps can print hundreds of lines a second.
+const progressSeconds = 2
+
+// progressWidth is how much of a step's last line is kept.
+const progressWidth = 160
 
 // disk is the space on the home volume and whether it holds builds back.
 func (e *Env) disk() DiskView {
@@ -35,7 +57,8 @@ func (e *Env) disk() DiskView {
 	if view.CriticalBytes == 0 || total == 0 {
 		return view // the check is off, or the disk could not be read: hold nothing back
 	}
-	view.Critical, view.Cleaning = free < view.CriticalBytes, e.cleaning() != 0
+	pid, progress := e.cleanup()
+	view.Critical, view.Cleaning, view.Progress = free < view.CriticalBytes, pid != 0, progress
 	switch {
 	case view.Cleaning:
 		// Builds and a clean-up that is removing worktrees must not run into each other.
@@ -58,7 +81,9 @@ func (e *Env) DiskReport(out io.Writer) error {
 	fmt.Fprintln(out)
 	if view.Hold != "" {
 		fmt.Fprintf(out, "BUILDS HELD: %s\n", view.Hold)
-		if !view.Cleaning {
+		if view.Cleaning {
+			fmt.Fprintf(out, "Clean-up: %s\n", view.Progress)
+		} else {
 			fmt.Fprintf(out, "`%s cleanup` shows what the clean-up would remove; `%s cleanup --apply` removes it.\n", e.Command, e.Command)
 		}
 	}
@@ -118,6 +143,12 @@ func (e *Env) Cleanup(out io.Writer, apply bool) (status int, err error) {
 	}
 	before := e.disk()
 	if !apply {
+		// The scan behind a preview reads every worktree; beside a running clean-up it
+		// only slows that down, and what it would list is being removed already.
+		if pid := e.cleaning(); pid != 0 {
+			fmt.Fprintf(out, "A clean-up is already running (pid %d): nothing to preview. `%s disk` shows the free space.\n", pid, e.Command)
+			return 1, nil
+		}
 		fmt.Fprintf(out, "%.1f GB free. The clean-up would do this (nothing has been removed):\n", float64(before.FreeBytes)/gigabyte)
 		for _, step := range steps {
 			fmt.Fprintf(out, "\n== %s ==\n", step.Name)
@@ -125,12 +156,11 @@ func (e *Env) Cleanup(out io.Writer, apply bool) (status int, err error) {
 				fmt.Fprintf(out, "(no preview) would run: %s\n", strings.Join(step.Apply, " "))
 				continue
 			}
-			text, err := e.Run(30*time.Minute, command(step.Preview)...)
+			err := e.Stream(time.Hour, func(line string) { fmt.Fprintln(out, line) }, command(step.Preview)...)
 			if err != nil {
 				fmt.Fprintf(out, "could not preview: %v\n", err)
 				status = 1
 			}
-			fmt.Fprint(out, text)
 		}
 		fmt.Fprintf(out, "\nTo remove it: %s cleanup --apply\n", e.Command)
 		return status, nil
@@ -140,7 +170,21 @@ func (e *Env) Cleanup(out io.Writer, apply bool) (status int, err error) {
 		fmt.Fprintf(out, "A clean-up is already running (pid %d).\n", pid)
 		return 1, nil
 	}
-	if err := writeFile(e.cleanupPath(), encode(Dict{"pid": os.Getpid(), "started": e.Now()}, false)); err != nil {
+	started, written := e.Now(), -1.0
+	// mark records how far the clean-up has got, for `disk`, the ATC tab and the dashboard.
+	mark := func(step, last string, force bool) error {
+		if !force {
+			if written >= 0 && e.Now()-written < progressSeconds {
+				return nil
+			}
+			written = e.Now()
+		}
+		if len(last) > progressWidth {
+			last = last[:progressWidth] + "…"
+		}
+		return writeFile(e.cleanupPath(), encode(Dict{"pid": os.Getpid(), "started": started, "step": step, "last": last}, false))
+	}
+	if err := mark("", "", true); err != nil {
 		return 1, err
 	}
 	defer os.Remove(e.cleanupPath())
@@ -149,8 +193,16 @@ func (e *Env) Cleanup(out io.Writer, apply bool) (status int, err error) {
 	}
 	for _, step := range steps {
 		fmt.Fprintf(out, "== %s ==\n", step.Name)
-		text, err := e.Run(2*time.Hour, command(step.Apply)...)
-		fmt.Fprint(out, text)
+		if err := mark(step.Name, "", true); err != nil {
+			return 1, err
+		}
+		// Each line goes out as the step prints it: a step can run for an hour.
+		err := e.Stream(4*time.Hour, func(line string) {
+			fmt.Fprintln(out, line)
+			if strings.TrimSpace(line) != "" {
+				_ = mark(step.Name, strings.TrimSpace(line), false) // progress is best effort
+			}
+		}, command(step.Apply)...)
 		if err != nil {
 			fmt.Fprintf(out, "failed: %v\n", err)
 			status = 1

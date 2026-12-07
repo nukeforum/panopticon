@@ -8,7 +8,7 @@ The command line for worktree status and cleanup, shared by
 ```
 panopticon worktrees [--repo PATH]... [--state STATE]... [--json] [--no-gh]
                      [--active-hours H] [--idle-days D]
-panopticon worktrees --gc [--gc-states merged,dead,dangling] [--apply]
+panopticon worktrees --gc [--gc-states merged,dead,dangling] [--apply] [--progress]
 ```
 
 | Flag | Meaning |
@@ -22,5 +22,6 @@ panopticon worktrees --gc [--gc-states merged,dead,dangling] [--apply]
 | `--gc` | Print the plan to remove `merged`/`dead` worktrees and prune `dangling` registrations. |
 | `--gc-states LIST` | States `--gc` acts on (default `merged,dead,dangling`). |
 | `--apply` | With `--gc`: run the plan. |
+| `--progress` | Print a line every 25 worktrees as the scan advances (`scanned 250 of 1200 worktrees of ~/src/app`). The scan runs git in every worktree and can take many minutes. |
 
 `Run` (`wtcli.go`) is the entry point both commands call.

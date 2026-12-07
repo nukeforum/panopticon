@@ -23,7 +23,7 @@ Read-only unless --gc --apply is given.
 
 Usage:
   %[1]s [--repo PATH]... [--state STATE]... [--json] [--no-gh]
-  %[1]s --gc [--gc-states merged,dead,dangling] [--apply]
+  %[1]s --gc [--gc-states merged,dead,dangling] [--apply] [--progress]
 
 States, in precedence order (first match wins):
   dangling  registered but its directory is gone/broken, or a directory under
@@ -40,6 +40,8 @@ States, in precedence order (first match wins):
 dangling registrations. It prints the plan and stops unless --apply is given.
 Orphan directories are reported, never deleted. Just before each removal it
 re-checks for a process or fresh activity in the worktree and skips it if found.
+The scan runs git in every worktree and can take many minutes; --progress
+prints how far it has got.
 
 Flags:
 `
@@ -64,6 +66,7 @@ func Run(prog string, args []string, stdout, stderr io.Writer) int {
 	gc := fs.Bool("gc", false, "plan removal of merged/dead worktrees and dangling registrations")
 	gcStates := fs.String("gc-states", "merged,dead,dangling", "states --gc acts on")
 	apply := fs.Bool("apply", false, "with --gc: run the plan")
+	progress := fs.Bool("progress", false, "print a line as the scan advances (every 25 worktrees)")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, Usage, prog)
 		fs.PrintDefaults()
@@ -90,6 +93,13 @@ func Run(prog string, args []string, stdout, stderr io.Writer) int {
 	}
 
 	sc := wtstatus.NewScanner(!*noGh)
+	if *progress {
+		sc.Progress = func(repo string, done, total int) {
+			if done%progressEvery == 0 || done == total {
+				fmt.Fprintf(stdout, "scanned %d of %d worktrees of %s\n", done, total, core.AbbrevHome(repo))
+			}
+		}
+	}
 	rows, err := Scan(sc, repos, WorktreeRoot(), th, time.Now())
 	if err != nil {
 		fmt.Fprintln(stderr, prog+":", err)
@@ -152,6 +162,9 @@ func WorktreeRoot() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "projs", "worktrees")
 }
+
+// progressEvery is how many worktrees pass between --progress lines.
+const progressEvery = 25
 
 // Scan gathers and classifies. With no explicit repos it scans every repo
 // DiscoverRepos finds and adds orphan directories under root.

@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"panopticon/internal/atc"
+	"panopticon/internal/core"
 )
 
 // The ATC tab: what air traffic control (internal/atc) knows about the machine's Claude
@@ -155,7 +156,11 @@ func atcLines(s atc.Snapshot, color bool) (header, body []string) {
 		len(s.Builds), s.Limit, s.FreeSlots, countLane(s.Builds), s.LaneSlots, disk,
 		time.Unix(int64(s.Now), 0).Format("15:04:05"))}
 	if s.Disk.Hold != "" {
-		header = append(header, sgr(color, "1;31", " BUILDS HELD — "+s.Disk.Hold+" (panopticon atc cleanup)"))
+		if s.Disk.Cleaning {
+			header = append(header, sgr(color, "1;31", " BUILDS HELD — "+s.Disk.Hold), "   clean-up "+s.Disk.Progress)
+		} else {
+			header = append(header, sgr(color, "1;31", " BUILDS HELD — "+s.Disk.Hold+" (panopticon atc cleanup)"))
+		}
 	}
 	header = append(header, "")
 
@@ -230,6 +235,17 @@ func atcLines(s atc.Snapshot, color bool) (header, body []string) {
 		}
 		body = append(body, line)
 	}
+
+	if len(s.Merged) > 0 {
+		body = append(body, "", title(fmt.Sprintf("MERGED, TO BE REMOVED (%d)", len(s.Merged))))
+		for _, w := range s.Merged {
+			why := w.Waiting
+			if why == "" {
+				why = "not tried yet"
+			}
+			body = append(body, fmt.Sprintf("   %-34s PR #%-6d merged %s ago  %s", w.Name(), w.PR, span(s.Now-w.Since), why))
+		}
+	}
 	return header, body
 }
 
@@ -241,4 +257,33 @@ func countLane(builds []atc.BuildView) int {
 		}
 	}
 	return n
+}
+
+// mergedWorktrees pairs each merged SELF PR with its worktree in clone, for ATC to
+// remove once nothing uses it. A PR with no worktree, or whose branch is unknown, has
+// nothing to remove.
+func mergedWorktrees(clone string, merged []core.DispRec, worktrees map[string]string) []atc.MergedWorktree {
+	var out []atc.MergedWorktree
+	for _, d := range merged {
+		if path := worktrees[d.Branch]; clone != "" && d.Branch != "" && path != "" {
+			out = append(out, atc.MergedWorktree{PR: d.Number, Repo: clone, Path: path, Branch: d.Branch, Head: d.Head})
+		}
+	}
+	return out
+}
+
+// atcMergedMsg reports that ATC could not be told about merged worktrees.
+type atcMergedMsg struct{ err error }
+
+// noteMergedCmd tells ATC, where it is in use, which worktrees' PRs have merged.
+func noteMergedCmd(env *atc.Env, merged []atc.MergedWorktree) tea.Cmd {
+	if env == nil || len(merged) == 0 || !env.Installed() {
+		return nil
+	}
+	return func() tea.Msg {
+		if err := env.NoteMerged(merged); err != nil {
+			return atcMergedMsg{err: err}
+		}
+		return nil
+	}
 }

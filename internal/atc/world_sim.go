@@ -146,6 +146,14 @@ func (w *simWorld) sortedEmulators() []simEmulator {
 	return emulators
 }
 
+func (w *simWorld) Stream(timeout time.Duration, line func(string), argv ...string) error {
+	out, err := w.Run(timeout, argv...)
+	for _, text := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		line(text)
+	}
+	return err
+}
+
 func (w *simWorld) Run(_ time.Duration, argv ...string) (string, error) {
 	is := func(want ...string) bool {
 		if len(argv) != len(want) {
