@@ -17,22 +17,22 @@ func TestParseWorktreePorcelain(t *testing.T) {
 HEAD abc123
 branch refs/heads/develop
 
-worktree /Users/x/projs/worktrees/vaquita
+worktree /Users/x/src/worktrees/vaquita
 HEAD def456
 branch refs/heads/jdoe/ABC-456-example-fix
 
-worktree /Users/x/projs/worktrees/detached
+worktree /Users/x/src/worktrees/detached
 HEAD 999999
 detached
 
-worktree /Users/x/projs/bare
+worktree /Users/x/src/bare
 bare
 `
 	m := parseWorktreePorcelain([]byte(out))
 	if got := m["develop"]; got != "/Users/x/src/app" {
 		t.Errorf("develop path wrong: %q", got)
 	}
-	if got := m["jdoe/ABC-456-example-fix"]; got != "/Users/x/projs/worktrees/vaquita" {
+	if got := m["jdoe/ABC-456-example-fix"]; got != "/Users/x/src/worktrees/vaquita" {
 		t.Errorf("feature branch path wrong: %q", got)
 	}
 	if len(m) != 2 {
@@ -67,7 +67,7 @@ func TestAbbrevHome(t *testing.T) {
 	if err != nil || home == "" {
 		t.Skip("no home dir")
 	}
-	if got := AbbrevHome(filepath.Join(home, "projs", "wt")); got != "~/projs/wt" {
+	if got := AbbrevHome(filepath.Join(home, "src", "wt")); got != "~/src/wt" {
 		t.Errorf("home abbrev wrong: %q", got)
 	}
 	if got := AbbrevHome("/opt/other"); got != "/opt/other" {
@@ -85,7 +85,7 @@ func TestExpandHome(t *testing.T) {
 	if err != nil || home == "" {
 		t.Skip("no home dir")
 	}
-	if got := ExpandHome("~/projs/x"); got != filepath.Join(home, "projs", "x") {
+	if got := ExpandHome("~/src/x"); got != filepath.Join(home, "src", "x") {
 		t.Errorf("~/ expansion wrong: %q", got)
 	}
 	if got := ExpandHome("~"); got != home {
@@ -98,7 +98,7 @@ func TestExpandHome(t *testing.T) {
 		t.Errorf("empty path should be unchanged: %q", got)
 	}
 	// Round-trip: Abbrev then Expand returns the original absolute path.
-	abs := filepath.Join(home, "projs", "android")
+	abs := filepath.Join(home, "src", "app")
 	if got := ExpandHome(AbbrevHome(abs)); got != abs {
 		t.Errorf("round-trip failed: %q -> %q", abs, got)
 	}

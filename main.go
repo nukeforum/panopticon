@@ -135,7 +135,7 @@ absent that, the value you last set in this screen is restored.
 
 Review-beg (SELF PRs): each SELF PR row has a checkbox — [ ] unflagged, [x] flagged,
 [.] already begged today. Click it (or clear it) to flag; toggling on opens a small
-channel prompt (pre-filled with your last target, e.g. #code-review). Begging is
+channel prompt (pre-filled with your last target, else config.json begChannel). Begging is
 CLOCK-DRIVEN: on every collect tick panopticon automatically composes an eligible batch
 per channel — eligible = flagged AND open AND NOT approved AND NOT begged today, Mon–Fri
 only. Each channel's PRs are grouped and COMPOSED (headless claude -p "/beg <chan>
@@ -153,9 +153,10 @@ A PR whose review turns APPROVED has its flag auto-cleared each tick. Flags pers
 $PANOPTICON_DIR/beg.json (drafts do not). PANOPTICON_TODAY (YYYY-MM-DD) overrides "today"
 for testing.
 
-Jira: when a SELF PR whose title starts with [KEY] merges, a headless haiku session reads
-the ticket through Barndoor for a transition to Done and (only if Jira left it empty and
-the PR merged into develop) the predicted Fix Version. The jira setting picks how it lands:
+Jira (off until config.json names a jiraSite): when a SELF PR whose title starts with
+[KEY] merges, a headless haiku session reads the ticket through Barndoor for a transition
+to Done and (only if Jira left it empty and the PR merged into baseBranch) the Fix Version
+predicted from config.json versionFiles. The jira setting picks how it lands:
 auto (default) applies it at once, and any write that does not go through (Barndoor holds
 or refuses it) waits for your approval; approve plans it read-only and writes nothing until
 you accept. Approve in the Jira panel (J): a/enter apply exactly the planned writes, r
@@ -164,7 +165,8 @@ refuses every tool call its phase does not allow. The header shows 'jira: N to a
 Updates persist in $PANOPTICON_DIR/jira.json. poll starts no Jira session; it records
 merges it sees, and the next watch prepares them.
 
-Merge queue: each watch tick adds your PRs that target develop to the merge queue once
+Merge queue: each watch tick adds your PRs that target baseBranch (config.json, default
+main) to the merge queue once
 they are approved with nothing blocking them: GitHub reports the merge state CLEAN, no
 check is failing, and the PR is not a draft, not held (h) and not already queued. The
 enqueue is pinned to the head commit it was judged on, and that commit is not sent again
@@ -286,6 +288,10 @@ func main() {
 	a := core.NewApp(isTerminal(os.Stdout), false)
 	if a.NotifierErr != nil {
 		fmt.Fprintf(os.Stderr, "panopticon: %s\n", a.NotifierErr.Error())
+		os.Exit(1)
+	}
+	if a.ConfigErr != nil {
+		fmt.Fprintf(os.Stderr, "panopticon: %s\n", a.ConfigErr.Error())
 		os.Exit(1)
 	}
 	if a.Notifier.Name() == core.NotifierNone && os.Getenv("PANOPTICON_NOTIFIER") != core.NotifierNone {

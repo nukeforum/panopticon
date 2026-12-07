@@ -73,6 +73,29 @@ func flattenCmd(c tea.Cmd) tea.Msg {
 
 // ---- toggle logic + channel prompt + zone marking -------------------------
 
+// TestBegPromptPrefill: the channel prompt starts from the last target used, else
+// config.json's begChannel, else empty.
+func TestBegPromptPrefill(t *testing.T) {
+	a := begApp(t)
+	m := NewModel(a, 0, 600)
+	(&m).toggleBeg(11)
+	if got := m.begInput.Value(); got != "" {
+		t.Errorf("no begChannel and no last target: prefill %q, want empty", got)
+	}
+	m.begPromptOpen = false
+	m.app.BegChannel = "#reviews"
+	(&m).toggleBeg(12)
+	if got := m.begInput.Value(); got != "#reviews" {
+		t.Errorf("begChannel: prefill %q, want #reviews", got)
+	}
+	m.begPromptOpen = false
+	m.begs.LastTarget = "#team"
+	(&m).toggleBeg(13)
+	if got := m.begInput.Value(); got != "#team" {
+		t.Errorf("last target: prefill %q, want #team (it beats begChannel)", got)
+	}
+}
+
 func TestBegToggleAndZoneRender(t *testing.T) {
 	a := begApp(t)
 	m := NewModel(a, 0, 600)

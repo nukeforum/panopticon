@@ -24,10 +24,8 @@ func TestQueueReadyStates(t *testing.T) {
 		mut   func(*PRFact)
 		ready bool
 	}{
-		{"approved clean develop PR", func(*PRFact) {}, true},
-		{"targets another branch", func(p *PRFact) { p.Base = "main" }, false},
-		{"stacked on a feature branch", func(p *PRFact) { p.Base = "jdoe/ABC-1-base" }, false},
-		{"base unset", func(p *PRFact) { p.Base = "" }, false},
+		{"approved clean PR", func(*PRFact) {}, true},
+		{"any base branch (EligibleEnqueue picks the base)", func(p *PRFact) { p.Base = "jdoe/ABC-1-base" }, true},
 		{"draft", func(p *PRFact) { p.IsDraft = true }, false},
 		{"changes requested", func(p *PRFact) { p.RD = "CHANGES_REQUESTED" }, false},
 		{"review required", func(p *PRFact) { p.RD = "REVIEW_REQUIRED" }, false},
@@ -68,7 +66,7 @@ func TestDeriveQueueReady(t *testing.T) {
 	if len(rm.QueueReady) != 2 {
 		t.Fatalf("QueueReady = %+v, want #9 and #5", rm.QueueReady)
 	}
-	want0 := QueueCandidate{Number: 9, NodeID: "PR_node", HeadOid: "def456", Title: "nine", URL: "https://gh/9"}
+	want0 := QueueCandidate{Number: 9, NodeID: "PR_node", HeadOid: "def456", Base: "develop", Title: "nine", URL: "https://gh/9"}
 	if rm.QueueReady[0] != want0 || rm.QueueReady[1].Number != 5 {
 		t.Errorf("QueueReady = %+v, want [%+v, #5]", rm.QueueReady, want0)
 	}
@@ -79,10 +77,34 @@ func TestDeriveQueueReady(t *testing.T) {
 	}
 }
 
+// TestEligibleEnqueueBaseBranch: only PRs that target the configured base branch go to
+// the merge queue.
+func TestEligibleEnqueueBaseBranch(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	rm := RenderModel{QueueReady: []QueueCandidate{
+		{Number: 1, NodeID: "id", HeadOid: "h", Base: "develop"},
+		{Number: 2, NodeID: "id", HeadOid: "h", Base: "main"},
+		{Number: 3, NodeID: "id", HeadOid: "h", Base: "jdoe/ABC-1-base"}, // stacked on a feature branch
+		{Number: 4, NodeID: "id", HeadOid: "h", Base: ""},
+	}}
+	a := newTestApp(t.TempDir())
+	a.AutoQueue = true
+	for base, want := range map[string][]int{"develop": {1}, "main": {2}, "trunk": nil} {
+		a.BaseBranch = base
+		var nums []int
+		for _, g := range a.EligibleEnqueue(rm, &QueueStore{Attempts: map[string]QueueAttempt{}}, nil, now) {
+			nums = append(nums, g.Number)
+		}
+		if !equalInts(nums, want) {
+			t.Errorf("base %s: eligible = %v, want %v", base, nums, want)
+		}
+	}
+}
+
 func TestEligibleEnqueue(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	c := func(n int, head string) QueueCandidate {
-		return QueueCandidate{Number: n, NodeID: "id", HeadOid: head}
+		return QueueCandidate{Number: n, NodeID: "id", HeadOid: head, Base: "develop"}
 	}
 	ago := func(d time.Duration) string { return now.Add(-d).Format(time.RFC3339) }
 	rm := RenderModel{QueueReady: []QueueCandidate{

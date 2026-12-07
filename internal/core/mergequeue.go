@@ -17,9 +17,6 @@ import (
 // group fails, and re-adding the same commit would only fail again, so a PR is sent
 // again only after a new push (or, if the attempt itself failed, after a backoff).
 
-// MergeQueueBase is the only base branch whose PRs are added to the merge queue.
-const MergeQueueBase = "develop"
-
 // enqueueRetryBackoff is how long a FAILED enqueue attempt holds off a retry of the
 // same head commit (a successful one holds it off until the head moves).
 const enqueueRetryBackoff = 30 * time.Minute
@@ -29,19 +26,19 @@ type QueueCandidate struct {
 	Number  int
 	NodeID  string // GraphQL node id (the mutation's pullRequestId)
 	HeadOid string // the head commit the readiness was judged on (expectedHeadOid)
+	Base    string // the PR's base branch (only App.BaseBranch PRs are enqueued)
 	Title   string
 	URL     string
 }
 
-// queueReady reports whether a SELF PR should go to the merge queue: it targets
-// MergeQueueBase, is not a draft, is APPROVED, GitHub reports its merge state CLEAN
+// queueReady reports whether a SELF PR should go to the merge queue: it is not a draft, is APPROVED, GitHub reports its merge state CLEAN
 // (every branch-protection requirement met: required checks green, no conflict, no
 // required review or conversation outstanding), no check is failing (a failing
 // non-required check leaves it UNSTABLE, which is not CLEAN, but a failing check is
 // treated as a blocker either way), and it is not already queued. MS is the LIVE
 // value: an UNKNOWN merge state is not CLEAN, so the PR waits for a known one.
 func queueReady(p PRFact) bool {
-	return p.AuthoredByMe && p.Base == MergeQueueBase && !p.IsDraft &&
+	return p.AuthoredByMe && !p.IsDraft &&
 		p.RD == "APPROVED" && p.MS == "CLEAN" && len(p.Fails) == 0 && !p.InMergeQueue &&
 		p.NodeID != "" && p.HeadOid != ""
 }
@@ -118,15 +115,15 @@ func (s *QueueStore) blocks(c QueueCandidate, now time.Time) bool {
 }
 
 // EligibleEnqueue returns the QueueReady PRs to send to the merge queue now: none
-// when auto-queue is off; otherwise those not explicitly held (a hold means hands
-// off) and not blocked by the attempt log.
+// when auto-queue is off; otherwise those that target BaseBranch, are not explicitly
+// held (a hold means hands off) and are not blocked by the attempt log.
 func (a *App) EligibleEnqueue(rm RenderModel, s *QueueStore, held map[int]bool, now time.Time) []QueueCandidate {
 	if !a.AutoQueue {
 		return nil
 	}
 	var out []QueueCandidate
 	for _, c := range rm.QueueReady {
-		if held[c.Number] || s.blocks(c, now) {
+		if c.Base != a.BaseBranch || held[c.Number] || s.blocks(c, now) {
 			continue
 		}
 		out = append(out, c)

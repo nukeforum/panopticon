@@ -2,14 +2,14 @@
 
 Code: `mergequeue.go`; the per-tick dispatch is `../tui/queueflow.go`.
 
-`watch` adds your (SELF) PRs that target `develop` (`MergeQueueBase`) to the
+`watch` adds your (SELF) PRs that target the base branch (`config.json`
+`baseBranch`, default `main`; `App.BaseBranch`) to the
 merge queue once they are approved and nothing blocks them. The
 settings-screen `auto-queue` row (`config.json` `autoQueue`,
 `PANOPTICON_AUTOQUEUE=0`) turns it off; it is on by default.
 
 - **Ready (`queueReady`).** A SELF PR is ready when all of these hold, judged
   on the tick's live facts:
-  - its base is `develop` (a PR stacked on another branch never qualifies);
   - it is not a draft;
   - its review decision is `APPROVED`;
   - GitHub reports its merge state `CLEAN`: required checks green, no
@@ -19,8 +19,9 @@ settings-screen `auto-queue` row (`config.json` `autoQueue`,
   - no check is failing;
   - it is not already in the queue (`isInMergeQueue`).
 
-  Derive lists the ready PRs as `RenderModel.QueueReady`.
-- **Not sent (`EligibleEnqueue`).** A ready PR is skipped when it is held
+  Derive lists the ready PRs, on any base, as `RenderModel.QueueReady`.
+- **Not sent (`EligibleEnqueue`).** A ready PR is skipped when its base is not
+  the base branch (a PR stacked on another branch never qualifies), when it is held
   (`h`), or when the attempt log already has an attempt at the same head
   commit that succeeded, or that failed less than 30 minutes ago. GitHub takes
   a PR out of the queue when its merge group fails; re-adding the same commit

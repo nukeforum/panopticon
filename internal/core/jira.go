@@ -46,14 +46,14 @@ const jiraModel = "haiku"
 // ticket as it was, so after a day it is re-checked instead of applied.
 const jiraPlanTTL = 23 * time.Hour
 
-// Barndoor tool names and the Atlassian site the sessions use.
+// Barndoor tool names and the Jira server the sessions use. The Atlassian site
+// (cloudId) is config.json's jiraSite (App.JiraSite).
 const (
 	barndoorSearch   = "mcp__claude_ai_Barndoor__search_tools"
 	barndoorDescribe = "mcp__claude_ai_Barndoor__describe_tools"
 	barndoorExecute  = "mcp__claude_ai_Barndoor__execute_tool"
 	barndoorConfirm  = "mcp__claude_ai_Barndoor__confirm_write_operation"
 	jiraServerID     = "atlassian-official"
-	jiraCloudID      = "example.atlassian.net"
 )
 
 // JiraState is where a merged PR's Jira update stands.
@@ -159,7 +159,7 @@ func (s *JiraStore) Pending() int {
 	return n
 }
 
-// jiraKeyRe matches the title convention's leading bracketed key: "[ABC-12345] …".
+// jiraKeyRe matches the title convention's leading bracketed key: "[ABC-123] …".
 var jiraKeyRe = regexp.MustCompile(`^\s*\[([A-Z][A-Z0-9]+-[0-9]+)\]`)
 
 // JiraKeyFromTitle returns the leading bracketed Jira key of a PR title, or "".
@@ -209,6 +209,9 @@ func (s *JiraStore) AddMerged(merged []DispRec) []JiraUpdate {
 // prunes it, so the next watch could never see it. Recording the entry as preparing
 // lets that watch's startup reconcile run it. Returns the entries added.
 func (a *App) RecordMergedJira(merged []DispRec) ([]JiraUpdate, error) {
+	if !a.JiraEnabled() {
+		return nil, nil
+	}
 	s := a.LoadJira()
 	added := s.AddMerged(merged)
 	if len(added) == 0 {
@@ -221,8 +224,9 @@ func (a *App) RecordMergedJira(merged []DispRec) ([]JiraUpdate, error) {
 // returned to be run again (a prepare has no side effects, and an auto session re-reads
 // the ticket, so it does only what is still needed); an apply may or may not
 // have landed, so applying entries fail with a note to check the ticket. A ready entry
-// stored by an older panopticon (pending-write ids, no planned tool) is prepared again.
-func (s *JiraStore) Reconcile() (reprepare []JiraUpdate) {
+// stored by an older panopticon (pending-write ids, no planned tool), or planned against
+// another site than site, is prepared again.
+func (s *JiraStore) Reconcile(site string) (reprepare []JiraUpdate) {
 	for _, u := range s.List() {
 		switch {
 		case u.State == JiraPreparing:
@@ -232,7 +236,7 @@ func (s *JiraStore) Reconcile() (reprepare []JiraUpdate) {
 			u.Summary = "panopticon stopped while applying — check " + u.Key + " in Jira, then r to re-check"
 			u.Writes = nil
 			s.Put(u)
-		case u.State == JiraReady && validatePlan(u.Key, u.Writes) != nil:
+		case u.State == JiraReady && validatePlan(site, u.Key, u.Writes) != nil:
 			u.State, u.Writes, u.PreparedAt = JiraPreparing, nil, ""
 			s.Put(u)
 			reprepare = append(reprepare, u)
@@ -243,44 +247,33 @@ func (s *JiraStore) Reconcile() (reprepare []JiraUpdate) {
 
 // ---- fix version prediction --------------------------------------------------------
 
-// Version files on develop that the release bump PR edits (the release-version lookup's
-// "next cut" source): iOS's xcconfig, Android's gradle.properties.
-const (
-	iosVersionFile     = "Config/Version.xcconfig"
-	androidVersionFile = "gradle.properties"
-)
-
-var (
-	iosVersionRe     = regexp.MustCompile(`(?m)^MY_BUNDLE_SHORT_VERSION[ \t]*=[ \t]*([0-9]+\.[0-9]+(\.[0-9]+)?)`)
-	androidVersionRe = regexp.MustCompile(`(?m)^example\.versionName=([0-9]+\.[0-9]+)`)
-)
-
-// PredictFixVersion returns the release a PR merged into develop is on track for, read
-// from origin/develop's version file in the clone, e.g. "26.49.0". It is "" when the PR
-// did not merge into develop (a release-branch fix has no "next cut"), there is no
-// clone, or neither version file parses. It reads the clone's last fetch of develop.
-func PredictFixVersion(clone, base string) string {
-	if base != "develop" || clone == "" {
+// PredictFixVersion returns the release a PR merged into baseBranch is on track for,
+// read from origin/<baseBranch>'s version files in the clone, e.g. "26.49.0". It is ""
+// when the PR did not merge into baseBranch (a release-branch fix has no "next cut"),
+// there is no clone, or no version file matches. It reads the clone's last fetch.
+func PredictFixVersion(clone, base, baseBranch string, files []VersionSource) string {
+	if base != baseBranch || clone == "" {
 		return ""
 	}
-	show := func(path string) string {
-		out, err := exec.Command("git", "-C", clone, "show", "origin/develop:"+path).Output()
+	return parseVersionFiles(files, func(path string) string {
+		out, err := exec.Command("git", "-C", clone, "show", "origin/"+baseBranch+":"+path).Output()
 		if err != nil {
 			return ""
 		}
 		return string(out)
-	}
-	return parseVersionFiles(show(iosVersionFile), show(androidVersionFile))
+	})
 }
 
-// parseVersionFiles extracts the next-cut version from the iOS xcconfig or, failing
-// that, Android's gradle.properties, normalized to major.minor.patch ("26.49" → "26.49.0").
-func parseVersionFiles(ios, android string) string {
+// parseVersionFiles returns the first capture of the first version file whose pattern
+// matches its contents (read by show), normalized to major.minor.patch
+// ("26.49" → "26.49.0").
+func parseVersionFiles(files []VersionSource, show func(path string) string) string {
 	v := ""
-	if m := iosVersionRe.FindStringSubmatch(ios); m != nil {
-		v = m[1]
-	} else if m := androidVersionRe.FindStringSubmatch(android); m != nil {
-		v = m[1]
+	for _, f := range files {
+		if m := f.Re.FindStringSubmatch(show(f.Path)); m != nil && m[1] != "" {
+			v = m[1]
+			break
+		}
 	}
 	if v != "" && strings.Count(v, ".") == 1 {
 		v += ".0"
@@ -314,7 +307,10 @@ var jiraReadTools = map[string]bool{"getJiraIssue": true, "listJiraIssueTransiti
 // validatePlan accepts only the two writes this feature makes, on this ticket: a
 // transition (by id or name, nothing else), and an edit that sets exactly one Fix
 // Version and no other field.
-func validatePlan(key string, writes []PlannedWrite) error {
+func validatePlan(site, key string, writes []PlannedWrite) error {
+	if site == "" {
+		return errors.New("no Jira site is configured (config.json jiraSite)")
+	}
 	for _, w := range writes {
 		allowed := map[string]bool{"cloudId": true, "issueIdOrKey": true}
 		switch w.Tool {
@@ -338,8 +334,8 @@ func validatePlan(key string, writes []PlannedWrite) error {
 				return fmt.Errorf("%s: unexpected argument %q", w.Tool, k)
 			}
 		}
-		if w.Args["issueIdOrKey"] != key || w.Args["cloudId"] != jiraCloudID {
-			return fmt.Errorf("%s must target %s on %s", w.Tool, key, jiraCloudID)
+		if w.Args["issueIdOrKey"] != key || w.Args["cloudId"] != site {
+			return fmt.Errorf("%s must target %s on %s", w.Tool, key, site)
 		}
 	}
 	return nil
@@ -349,15 +345,15 @@ func validatePlan(key string, writes []PlannedWrite) error {
 // transition to Done and, when Jira left it empty, the predicted Fix Version, each with
 // its exact tool arguments. act is what to do with a needed write: "plan" (prepare) or
 // "call" (auto).
-func jiraSteps(u JiraUpdate, predicted, act string) string {
+func jiraSteps(u JiraUpdate, site, predicted, act string) string {
 	project := u.Key[:strings.IndexByte(u.Key, '-')]
-	fix := "There is no predicted release for this PR (it did not merge into develop, or the version file could not be read), so leave the Fix Version alone; say so in the summary."
+	fix := "There is no predicted release for this PR (it did not merge into the base branch, or no version file could be read), so leave the Fix Version alone; say so in the summary."
 	if predicted != "" {
 		fix = fmt.Sprintf("If fixVersions is EMPTY: call getJiraProjectVersions with projectIdOrKey %q, status [\"unreleased\"] and query %q. "+
 			"If exactly one version's name contains %q, %s editJiraIssue with args "+
 			"{\"cloudId\":%q,\"issueIdOrKey\":%q,\"fields\":{\"fixVersions\":[{\"id\":\"<that version's id>\"}]}}. "+
 			"If none or several match, leave it; say so in the summary. If fixVersions is already set, leave it.",
-			project, predicted, predicted, act, jiraCloudID, u.Key)
+			project, predicted, predicted, act, site, u.Key)
 	}
 	return fmt.Sprintf(
 		"Pull request: %s\nTitle: %q\nMerged into: %s\nTicket: %s\n\n"+
@@ -365,11 +361,11 @@ func jiraSteps(u JiraUpdate, predicted, act string) string {
 			"2. Status: if it is already Done, leave it. Otherwise listJiraIssueTransitions; if a transition goes directly to the status Done, "+
 			"%s transitionJiraIssue with args {\"cloudId\":%q,\"issueIdOrKey\":%q,\"transitionId\":\"<its id>\"}. If none goes directly to Done, leave it; name the current status in the summary.\n"+
 			"3. Fix Version: %s\n\n",
-		u.URL, u.Title, u.Base, u.Key, u.Key, act, jiraCloudID, u.Key, fix)
+		u.URL, u.Title, u.Base, u.Key, u.Key, act, site, u.Key, fix)
 }
 
 // jiraPreparePrompt asks for a plan of the writes the ticket needs. It runs no write.
-func jiraPreparePrompt(u JiraUpdate, predicted string) string {
+func jiraPreparePrompt(u JiraUpdate, site, predicted string) string {
 	return fmt.Sprintf(
 		"Plan an automated Jira update for a merged pull request. This run is READ-ONLY: you may only READ Jira, and every write tool call will be refused. "+
 			"Reach Jira only through the Barndoor gateway: server_id %q, cloudId %q, and only its read tools getJiraIssue, listJiraIssueTransitions and getJiraProjectVersions. "+
@@ -378,12 +374,12 @@ func jiraPreparePrompt(u JiraUpdate, predicted string) string {
 			"Your FINAL reply must be ONLY this JSON object, nothing else:\n"+
 			"{\"status\":\"ready\",\"summary\":\"<one line: current status and fix version, and what the planned writes change>\",\"writes\":[{\"tool\":\"<transitionJiraIssue|editJiraIssue>\",\"args\":{<exact tool_args>},\"summary\":\"<one line, e.g. In Development -> Done>\"}]}\n"+
 			"When nothing needs changing, reply {\"status\":\"nothing\",\"summary\":\"<why>\"}; on any error, {\"status\":\"failed\",\"summary\":\"<what went wrong>\"}.",
-		jiraServerID, jiraCloudID, jiraSteps(u, predicted, "plan"))
+		jiraServerID, site, jiraSteps(u, site, predicted, "plan"))
 }
 
 // jiraAutoPrompt asks for the writes the ticket needs to be run now. A write that does
 // not go through is not pursued: it is reported as held, for the user to approve.
-func jiraAutoPrompt(u JiraUpdate, predicted string) string {
+func jiraAutoPrompt(u JiraUpdate, site, predicted string) string {
 	return fmt.Sprintf(
 		"Automated Jira update for a merged pull request. Reach Jira only through the Barndoor gateway: server_id %q, cloudId %q, "+
 			"with its read tools getJiraIssue, listJiraIssueTransitions and getJiraProjectVersions and its write tools transitionJiraIssue and editJiraIssue, "+
@@ -395,7 +391,7 @@ func jiraAutoPrompt(u JiraUpdate, predicted string) string {
 			"- every needed write ran, or nothing needed changing: {\"status\":\"done\",\"summary\":\"<one line: what changed, or why nothing did>\"}\n"+
 			"- a needed write did not run: {\"status\":\"held\",\"summary\":\"<one line: what ran, and what did not and why>\",\"writes\":[{\"tool\":\"<transitionJiraIssue|editJiraIssue>\",\"args\":{<exact tool_args>},\"summary\":\"<one line, e.g. In Development -> Done>\"}]}, listing ONLY the writes that did not run\n"+
 			"- any other error: {\"status\":\"failed\",\"summary\":\"<what went wrong>\"}.",
-		jiraServerID, jiraCloudID, jiraSteps(u, predicted, "call"))
+		jiraServerID, site, jiraSteps(u, site, predicted, "call"))
 }
 
 // jiraApplyPrompt runs exactly the writes the user accepted in the Jira panel.
@@ -417,10 +413,11 @@ func jiraApplyPrompt(u JiraUpdate) string {
 
 // ---- the guard ------------------------------------------------------------------------
 
-// Env the guard reads: the phase, the ticket (auto), and the approved plan as JSON
-// (apply).
+// Env the guard reads: the phase, the Jira site and the ticket (auto), and the approved
+// plan as JSON (apply). The guard runs as its own process, so it has no App.
 const (
 	jiraGuardPhaseEnv = "PANOPTICON_JIRA_GUARD_PHASE"
+	jiraGuardSiteEnv  = "PANOPTICON_JIRA_GUARD_SITE"
 	jiraGuardKeyEnv   = "PANOPTICON_JIRA_GUARD_KEY"
 	jiraGuardPlanEnv  = "PANOPTICON_JIRA_GUARD_PLAN"
 )
@@ -428,11 +425,11 @@ const (
 // JiraGuard decides one PreToolUse call of a Jira session. It is an allowlist and fails
 // closed: ToolSearch (to load Barndoor's schemas) and Barndoor search/describe are always
 // allowed; execute_tool only on atlassian-official, and then only a read tool (prepare),
-// a read tool or a write validatePlan accepts on key (auto), or exactly a planned write
+// a read tool or a write validatePlan accepts on site and key (auto), or exactly a planned write
 // (apply); confirm_write_operation only in apply, so a write Barndoor holds in an auto
 // run waits for the user. Everything else, including an unreadable payload, is denied.
 // reason explains a denial.
-func JiraGuard(phase, key string, plan []PlannedWrite, payload []byte) (allow bool, reason string) {
+func JiraGuard(phase, site, key string, plan []PlannedWrite, payload []byte) (allow bool, reason string) {
 	var call struct {
 		Tool  string `json:"tool_name"`
 		Input struct {
@@ -471,7 +468,7 @@ func JiraGuard(phase, key string, plan []PlannedWrite, payload []byte) (allow bo
 	if phase == "auto" {
 		args := argsMap(call.Input.Args)
 		if jiraReadTools[call.Input.Tool] ||
-			(key != "" && args != nil && validatePlan(key, []PlannedWrite{{Tool: call.Input.Tool, Args: args}}) == nil) {
+			(key != "" && args != nil && validatePlan(site, key, []PlannedWrite{{Tool: call.Input.Tool, Args: args}}) == nil) {
 			return true, ""
 		}
 		return false, fmt.Sprintf("panopticon jira guard: %s with these arguments is not an allowed write on %s", call.Input.Tool, orElse(key, "this ticket"))
@@ -516,7 +513,7 @@ func RunJiraGuard(stdin io.Reader, stdout io.Writer) int {
 	var plan []PlannedWrite
 	planErr := json.Unmarshal([]byte(os.Getenv(jiraGuardPlanEnv)), &plan)
 	phase := os.Getenv(jiraGuardPhaseEnv)
-	allow, reason := JiraGuard(phase, os.Getenv(jiraGuardKeyEnv), plan, payload)
+	allow, reason := JiraGuard(phase, os.Getenv(jiraGuardSiteEnv), os.Getenv(jiraGuardKeyEnv), plan, payload)
 	if phase == "apply" && planErr != nil {
 		allow, reason = false, "panopticon jira guard: no readable approved plan"
 	}
@@ -555,6 +552,10 @@ func checkJiraGuard(env []string) error {
 	return nil
 }
 
+// JiraEnabled reports whether merged SELF PRs get Jira updates: config.json names a
+// jiraSite.
+func (a *App) JiraEnabled() bool { return a.JiraSite != "" }
+
 // JiraStatusFilePath is where the PANOPTICON_JIRA_CMD stub reports (a real session
 // replies instead). Apart from the job-<n>-status.json a fix session on the PR may use.
 func (a *App) JiraStatusFilePath(pr int) string {
@@ -564,7 +565,7 @@ func (a *App) JiraStatusFilePath(pr int) string {
 // spawnJira runs one Jira phase ("prepare" | "auto" | "apply"), the headless haiku
 // session behind the guard or the PANOPTICON_JIRA_CMD stub, and returns its status: the
 // stub's status file, else the session's final reply. The stub sees PANOPTICON_JIRA_PHASE
-// / _KEY / _PR / _PREDICTED, the guard's PANOPTICON_JIRA_GUARD_PHASE / _KEY / _PLAN, and
+// / _KEY / _PR / _PREDICTED, the guard's PANOPTICON_JIRA_GUARD_PHASE / _SITE / _KEY / _PLAN, and
 // PANOPTICON_STATUS_FILE.
 func (a *App) spawnJira(u JiraUpdate, phase, predicted string) (jiraStatus, error) {
 	_ = os.MkdirAll(a.Dir, 0o755)
@@ -578,6 +579,7 @@ func (a *App) spawnJira(u JiraUpdate, phase, predicted string) (jiraStatus, erro
 		"PANOPTICON_JIRA_PR="+itoa(u.PR),
 		"PANOPTICON_JIRA_PREDICTED="+predicted,
 		jiraGuardPhaseEnv+"="+phase,
+		jiraGuardSiteEnv+"="+a.JiraSite,
 		jiraGuardKeyEnv+"="+u.Key,
 		jiraGuardPlanEnv+"="+string(plan))
 
@@ -591,10 +593,10 @@ func (a *App) spawnJira(u JiraUpdate, phase, predicted string) (jiraStatus, erro
 		if err := checkJiraGuard(env); err != nil {
 			return jiraStatus{}, err
 		}
-		prompt, tools, deny := jiraPreparePrompt(u, predicted), []string{barndoorSearch, barndoorDescribe, barndoorExecute}, barndoorConfirm
+		prompt, tools, deny := jiraPreparePrompt(u, a.JiraSite, predicted), []string{barndoorSearch, barndoorDescribe, barndoorExecute}, barndoorConfirm
 		switch phase {
 		case "auto":
-			prompt = jiraAutoPrompt(u, predicted)
+			prompt = jiraAutoPrompt(u, a.JiraSite, predicted)
 		case "apply":
 			prompt, tools, deny = jiraApplyPrompt(u), []string{barndoorSearch, barndoorDescribe, barndoorExecute, barndoorConfirm}, ""
 		}
@@ -627,18 +629,23 @@ func (a *App) spawnJira(u JiraUpdate, phase, predicted string) (jiraStatus, erro
 	return jiraStatus{}, fmt.Errorf("could not parse the Jira %s session's status (see %s)", phase, errFile)
 }
 
+// predictFixVersion is PredictFixVersion on this App's clone and workflow settings.
+func (a *App) predictFixVersion(base string) string {
+	return PredictFixVersion(a.cloneDir(), base, a.BaseBranch, a.VersionFiles)
+}
+
 // PrepareJira runs the read-only prepare session for a preparing update and returns it
 // ready (a validated plan), done (nothing to change) or failed. now stamps PreparedAt.
 func (a *App) PrepareJira(u JiraUpdate, now time.Time) JiraUpdate {
 	u.Writes, u.PreparedAt = nil, ""
-	st, err := a.spawnJira(u, "prepare", PredictFixVersion(a.cloneDir(), u.Base))
+	st, err := a.spawnJira(u, "prepare", a.predictFixVersion(u.Base))
 	switch {
 	case err != nil:
 		u.State, u.Summary = JiraFailed, "prepare: "+err.Error()
 	case st.Status == "nothing" || (st.Status == "ready" && len(st.Writes) == 0):
 		u.State, u.Summary = JiraDone, orElse(st.Summary, "nothing to change")
 	case st.Status == "ready":
-		if verr := validatePlan(u.Key, st.Writes); verr != nil {
+		if verr := validatePlan(a.JiraSite, u.Key, st.Writes); verr != nil {
 			u.State, u.Summary = JiraFailed, "prepare proposed a write panopticon does not allow: "+verr.Error()
 			return u
 		}
@@ -665,7 +672,7 @@ func (a *App) RunJira(u JiraUpdate, now time.Time) JiraUpdate {
 // now like a prepared plan.
 func (a *App) AutoJira(u JiraUpdate, now time.Time) JiraUpdate {
 	u.Writes, u.PreparedAt = nil, ""
-	st, err := a.spawnJira(u, "auto", PredictFixVersion(a.cloneDir(), u.Base))
+	st, err := a.spawnJira(u, "auto", a.predictFixVersion(u.Base))
 	switch {
 	case err != nil:
 		u.State, u.Summary = JiraFailed, "auto: "+err.Error()
@@ -674,7 +681,7 @@ func (a *App) AutoJira(u JiraUpdate, now time.Time) JiraUpdate {
 	case st.Status == "held" && len(st.Writes) == 0:
 		u.State, u.Summary = JiraFailed, "auto: a write did not go through, but the session did not say which — check "+u.Key+" in Jira, then r to re-check"
 	case st.Status == "held":
-		if verr := validatePlan(u.Key, st.Writes); verr != nil {
+		if verr := validatePlan(a.JiraSite, u.Key, st.Writes); verr != nil {
 			u.State, u.Summary = JiraFailed, "auto: a held write is not one panopticon allows: "+verr.Error()
 			return u
 		}
@@ -690,7 +697,7 @@ func (a *App) AutoJira(u JiraUpdate, now time.Time) JiraUpdate {
 // done or failed. The plan is cleared either way: a retry (r) re-reads the ticket, so it
 // plans only what is still needed.
 func (a *App) ApplyJira(u JiraUpdate) JiraUpdate {
-	if err := validatePlan(u.Key, u.Writes); err != nil || len(u.Writes) == 0 {
+	if err := validatePlan(a.JiraSite, u.Key, u.Writes); err != nil || len(u.Writes) == 0 {
 		u.State, u.Summary, u.Writes = JiraFailed, "apply: no valid plan to apply — r to re-check", nil
 		return u
 	}

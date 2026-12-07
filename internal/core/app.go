@@ -1,9 +1,11 @@
 package core
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 )
 
@@ -50,7 +52,14 @@ type App struct {
 	// (every update waits for an accept in the J panel) (PANOPTICON_JIRA_APPROVAL).
 	JiraApproval string
 
-	// AutoQueue adds SELF PRs that target MergeQueueBase and are approved with nothing
+	// Workflow settings, from config.json only (see Config).
+	JiraSite     string          // Atlassian site for Jira updates; "" turns them off
+	BaseBranch   string          // integration branch: the merge queue's base and the Fix Version source
+	VersionFiles []VersionSource // compiled config.json versionFiles, tried in order
+	BegChannel   string          // beg prompt's pre-filled channel before any target is used
+	ConfigErr    error           // an unusable config.json workflow setting. main refuses to start on it.
+
+	// AutoQueue adds SELF PRs that target BaseBranch and are approved with nothing
 	// blocking them to the merge queue (see mergequeue.go). Default on (PANOPTICON_AUTOQUEUE).
 	AutoQueue bool
 
@@ -202,7 +211,45 @@ func NewApp(isTTY, debugFlag bool) *App {
 			a.Padding = n
 		}
 	}
+
+	// workflow settings: config > default.
+	a.JiraSite = cfg.JiraSite
+	a.BaseBranch = DefaultBaseBranch
+	if cfg.BaseBranch != "" {
+		a.BaseBranch = cfg.BaseBranch
+	}
+	a.BegChannel = cfg.BegChannel
+	a.VersionFiles, a.ConfigErr = compileVersionFiles(cfg.VersionFiles)
 	return a
+}
+
+// DefaultBaseBranch is the integration branch when config.json names none.
+const DefaultBaseBranch = "main"
+
+// VersionSource is a compiled VersionFile.
+type VersionSource struct {
+	Path string
+	Re   *regexp.Regexp
+}
+
+// compileVersionFiles compiles config.json's versionFiles. Each needs a path and a
+// pattern that compiles with at least one capture group (the version).
+func compileVersionFiles(files []VersionFile) ([]VersionSource, error) {
+	out := make([]VersionSource, 0, len(files))
+	for i, f := range files {
+		if f.Path == "" {
+			return nil, fmt.Errorf("config.json versionFiles[%d]: no path", i)
+		}
+		re, err := regexp.Compile(f.Pattern)
+		if err != nil {
+			return nil, fmt.Errorf("config.json versionFiles[%d] (%s): bad pattern: %v", i, f.Path, err)
+		}
+		if re.NumSubexp() < 1 {
+			return nil, fmt.Errorf("config.json versionFiles[%d] (%s): pattern has no capture group for the version", i, f.Path)
+		}
+		out = append(out, VersionSource{Path: f.Path, Re: re})
+	}
+	return out, nil
 }
 
 // autofixMode normalizes PANOPTICON_AUTOFIX (default "confirm").

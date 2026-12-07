@@ -116,7 +116,7 @@ error, not ignored.
 
 ```json
 {
-  "workspaces": {"roots": ["~/projs/worktrees", "~/.claude/worktrees/*"]},
+  "workspaces": {"roots": ["~/src/worktrees", "~/.claude/worktrees/*"]},
   "builds":     {"limit": 4, "heavy_modules": ["core", "app"]},
   "devices":    {"run_directory": "device-runs",
                  "tool_patterns": ["\\bua2[\"']?\\s+(?:-d|--device)\\b"]},

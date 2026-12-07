@@ -20,7 +20,7 @@ func TestJiraKeyFromTitle(t *testing.T) {
 		"ABC-12345 no brackets":      "",
 		"Fix [ABC-12345] not first":  "",
 		"[abc-12345] lower case":     "",
-		"[MOB-] no number":           "",
+		"[ABC-] no number":           "",
 		"[ABC-12345 unclosed":        "",
 		"":                           "",
 	} {
@@ -30,27 +30,69 @@ func TestJiraKeyFromTitle(t *testing.T) {
 	}
 }
 
+// testVersionFiles is a two-file setup like an iOS + Android pair: an xcconfig key
+// first, then a properties key that carries only major.minor.
+func testVersionFiles(t *testing.T) []VersionSource {
+	t.Helper()
+	vf, err := compileVersionFiles([]VersionFile{
+		{Path: "Config/Version.xcconfig", Pattern: `(?m)^MY_BUNDLE_SHORT_VERSION[ \t]*=[ \t]*([0-9]+\.[0-9]+(\.[0-9]+)?)`},
+		{Path: "gradle.properties", Pattern: `(?m)^app\.versionName=([0-9]+\.[0-9]+)`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return vf
+}
+
 func TestParseVersionFiles(t *testing.T) {
 	cases := []struct{ ios, android, want string }{
 		{"MY_BUNDLE_SHORT_VERSION = 26.49.1\n", "", "26.49.1"},
 		{"A=1\nMY_BUNDLE_SHORT_VERSION=26.49\n", "", "26.49.0"},
 		{"", "org.gradle.jvmargs=-Xmx4g\napp.versionName=26.49\n", "26.49.0"},
-		{"", "app.versionName=26.49.3\n", "26.49.0"}, // Android: major.minor only, like release-version lookup
-		{"MY_BUNDLE_SHORT_VERSION = 26.50.0", "app.versionName=26.49", "26.50.0"},
-		{"# MY_BUNDLE_SHORT_VERSION = 26.49.0", "", ""}, // not at line start
+		{"", "app.versionName=26.49.3\n", "26.49.0"},                              // the pattern captures major.minor only
+		{"MY_BUNDLE_SHORT_VERSION = 26.50.0", "app.versionName=26.49", "26.50.0"}, // first file wins
+		{"# MY_BUNDLE_SHORT_VERSION = 26.49.0", "", ""},                           // not at line start
 		{"", "", ""},
 		{"garbage", "app.versionName=next", ""},
 	}
+	files := testVersionFiles(t)
 	for _, c := range cases {
-		if got := parseVersionFiles(c.ios, c.android); got != c.want {
+		show := func(path string) string {
+			if path == "gradle.properties" {
+				return c.android
+			}
+			return c.ios
+		}
+		if got := parseVersionFiles(files, show); got != c.want {
 			t.Errorf("parseVersionFiles(%q, %q) = %q, want %q", c.ios, c.android, got, c.want)
+		}
+	}
+	if got := parseVersionFiles(nil, func(string) string { return "MY_BUNDLE_SHORT_VERSION = 1.2.3" }); got != "" {
+		t.Errorf("no version files configured should predict nothing, got %q", got)
+	}
+}
+
+// TestCompileVersionFiles: a bad versionFiles entry is a startup error, not a silent
+// "no prediction".
+func TestCompileVersionFiles(t *testing.T) {
+	if vf, err := compileVersionFiles(nil); err != nil || len(vf) != 0 {
+		t.Errorf("none: got %v, %v", vf, err)
+	}
+	for name, f := range map[string]VersionFile{
+		"no path":       {Pattern: `v=(\d+)`},
+		"bad pattern":   {Path: "f", Pattern: `v=(\d+`},
+		"no capture":    {Path: "f", Pattern: `v=\d+`},
+		"empty pattern": {Path: "f"},
+	} {
+		if _, err := compileVersionFiles([]VersionFile{f}); err == nil {
+			t.Errorf("%s: want an error", name)
 		}
 	}
 }
 
-// TestPredictFixVersionReadsOriginDevelop: the prediction comes from origin/develop's
-// version file (not the working tree), and only for a PR that merged into develop.
-func TestPredictFixVersionReadsOriginDevelop(t *testing.T) {
+// TestPredictFixVersionReadsOriginBase: the prediction comes from origin/<base branch>'s
+// version file (not the working tree), and only for a PR that merged into the base branch.
+func TestPredictFixVersionReadsOriginBase(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
@@ -74,18 +116,29 @@ func TestPredictFixVersionReadsOriginDevelop(t *testing.T) {
 	git("update-ref", "refs/remotes/origin/develop", "HEAD")
 	write("26.98") // a local commit past origin/develop must not leak into the prediction…
 	git("commit", "-qam", "local bump")
+	git("update-ref", "refs/remotes/origin/trunk", "HEAD")
 	write("26.99") // …nor an uncommitted working-tree change
 
-	if got := PredictFixVersion(clone, "develop"); got != "26.49.0" {
+	files := testVersionFiles(t)
+	if got := PredictFixVersion(clone, "develop", "develop", files); got != "26.49.0" {
 		t.Errorf("develop merge: got %q, want 26.49.0", got)
 	}
-	if got := PredictFixVersion(clone, "release-26.48"); got != "" {
+	if got := PredictFixVersion(clone, "trunk", "trunk", files); got != "26.98.0" {
+		t.Errorf("base branch trunk: got %q, want 26.98.0 (read from origin/trunk)", got)
+	}
+	if got := PredictFixVersion(clone, "develop", "trunk", files); got != "" {
+		t.Errorf("a merge into another branch than the base should have no prediction, got %q", got)
+	}
+	if got := PredictFixVersion(clone, "release-26.48", "develop", files); got != "" {
 		t.Errorf("release-branch merge should have no prediction, got %q", got)
 	}
-	if got := PredictFixVersion("", "develop"); got != "" {
+	if got := PredictFixVersion(clone, "develop", "develop", nil); got != "" {
+		t.Errorf("no version files should have no prediction, got %q", got)
+	}
+	if got := PredictFixVersion("", "develop", "develop", files); got != "" {
 		t.Errorf("no clone should have no prediction, got %q", got)
 	}
-	if got := PredictFixVersion(t.TempDir(), "develop"); got != "" {
+	if got := PredictFixVersion(t.TempDir(), "develop", "develop", files); got != "" {
 		t.Errorf("a non-repo clone should have no prediction, got %q", got)
 	}
 }
@@ -164,12 +217,12 @@ func TestJiraStoreAddMerged(t *testing.T) {
 // transitionWrite / fixVersionWrite are valid planned writes for ABC-42.
 func transitionWrite() PlannedWrite {
 	return PlannedWrite{Tool: "transitionJiraIssue", Summary: "In Development -> Done",
-		Args: map[string]any{"cloudId": jiraCloudID, "issueIdOrKey": "ABC-42", "transitionId": "791"}}
+		Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-42", "transitionId": "791"}}
 }
 
 func fixVersionWrite() PlannedWrite {
 	return PlannedWrite{Tool: "editJiraIssue", Summary: "fix version 26.49.0",
-		Args: map[string]any{"cloudId": jiraCloudID, "issueIdOrKey": "ABC-42",
+		Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-42",
 			"fields": map[string]any{"fixVersions": []any{map[string]any{"id": "1001"}}}}}
 }
 
@@ -184,7 +237,7 @@ func TestJiraStorePersistAndCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	u, ok := a.LoadJira().Get(42)
-	if !ok || len(u.Writes) != 1 || validatePlan("ABC-42", u.Writes) != nil || u.Writes[0].Args["transitionId"] != "791" {
+	if !ok || len(u.Writes) != 1 || validatePlan(testJiraSite, "ABC-42", u.Writes) != nil || u.Writes[0].Args["transitionId"] != "791" {
 		t.Errorf("round trip lost the plan: %+v", u)
 	}
 	if err := os.WriteFile(a.JiraPath, []byte("{not json"), 0o644); err != nil {
@@ -203,7 +256,7 @@ func TestJiraStoreReconcile(t *testing.T) {
 	// Stored by the previous panopticon: a pending-write id, no planned tool.
 	s.Put(JiraUpdate{PR: 4, Key: "ABC-4", State: JiraReady, Writes: []PlannedWrite{{Summary: "old pending id"}}})
 	s.Put(JiraUpdate{PR: 5, Key: "ABC-5", State: "confirming"})
-	re := s.Reconcile()
+	re := s.Reconcile(testJiraSite)
 	if len(re) != 2 || re[0].PR != 4 || re[1].PR != 1 {
 		t.Errorf("reprepare = %+v, want #4 (old-format plan) and #1", re)
 	}
@@ -211,7 +264,7 @@ func TestJiraStoreReconcile(t *testing.T) {
 		t.Errorf("an old-format ready entry must go back to preparing: %+v", u)
 	}
 	for _, pr := range []int{2, 5} {
-		if u, _ := s.Get(pr); u.State != JiraFailed || u.Writes != nil || !strings.Contains(u.Summary, "check MOB-") {
+		if u, _ := s.Get(pr); u.State != JiraFailed || u.Writes != nil || !strings.Contains(u.Summary, "check ABC-") {
 			t.Errorf("#%d: an interrupted apply must fail and drop its plan: %+v", pr, u)
 		}
 	}
@@ -250,7 +303,7 @@ func TestValidatePlan(t *testing.T) {
 		{mod(transitionWrite(), func(a map[string]any) { delete(a, "transitionId"); a["transitionName"] = "Done" })},
 	}
 	for _, p := range ok {
-		if err := validatePlan("ABC-42", p); err != nil {
+		if err := validatePlan(testJiraSite, "ABC-42", p); err != nil {
 			t.Errorf("valid plan %+v refused: %v", p, err)
 		}
 	}
@@ -263,13 +316,18 @@ func TestValidatePlan(t *testing.T) {
 		"edit extra field":   mod(fixVersionWrite(), func(a map[string]any) { a["fields"].(map[string]any)["labels"] = []any{"x"} }),
 		"two versions":       mod(fixVersionWrite(), func(a map[string]any) { a["fields"] = map[string]any{"fixVersions": []any{1, 2}} }),
 		"edit extra arg":     mod(fixVersionWrite(), func(a map[string]any) { a["additional_fields"] = map[string]any{} }),
-		"other write tool":   {Tool: "addOrEditJiraIssueComment", Args: map[string]any{"cloudId": jiraCloudID, "issueIdOrKey": "ABC-42"}},
+		"other write tool":   {Tool: "addOrEditJiraIssueComment", Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-42"}},
 		"no tool (old plan)": {Summary: "pending id"},
 	}
 	for name, w := range bad {
-		if validatePlan("ABC-42", []PlannedWrite{transitionWrite(), w}) == nil {
+		if validatePlan(testJiraSite, "ABC-42", []PlannedWrite{transitionWrite(), w}) == nil {
 			t.Errorf("%s: plan must be refused", name)
 		}
+	}
+	// With no site configured nothing is valid, not even a write whose cloudId is empty too.
+	noSite := mod(transitionWrite(), func(a map[string]any) { a["cloudId"] = "" })
+	if validatePlan("", "ABC-42", []PlannedWrite{noSite}) == nil || validatePlan("", "ABC-42", nil) == nil {
+		t.Errorf("no Jira site: every plan must be refused")
 	}
 }
 
@@ -341,7 +399,7 @@ func TestJiraGuard(t *testing.T) {
 		{"garbage payload", "prepare", []byte(`not json`), false},
 		{"empty payload", "apply", nil, false},
 	} {
-		allow, reason := JiraGuard(c.phase, "ABC-42", plan, c.payload)
+		allow, reason := JiraGuard(c.phase, testJiraSite, "ABC-42", plan, c.payload)
 		if allow != c.allow {
 			t.Errorf("%s: allow = %v, want %v (%s)", c.name, allow, c.allow, reason)
 		}
@@ -349,16 +407,16 @@ func TestJiraGuard(t *testing.T) {
 			t.Errorf("%s: a denial needs a reason for the model", c.name)
 		}
 	}
-	if allow, _ := JiraGuard("apply", "ABC-42", nil, tr); allow {
+	if allow, _ := JiraGuard("apply", testJiraSite, "ABC-42", nil, tr); allow {
 		t.Errorf("apply with an empty plan must refuse every write")
 	}
 	trNoTicket := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"791","issueIdOrKey":"","cloudId":"example.atlassian.net"}`)
 	for _, p := range [][]byte{tr, trNoTicket} {
-		if allow, _ := JiraGuard("auto", "", nil, p); allow {
+		if allow, _ := JiraGuard("auto", testJiraSite, "", nil, p); allow {
 			t.Errorf("auto with no ticket must refuse every write, even one naming no ticket: %s", p)
 		}
 	}
-	if allow, _ := JiraGuard("auto", "", nil, read); !allow {
+	if allow, _ := JiraGuard("auto", testJiraSite, "", nil, read); !allow {
 		t.Errorf("auto with no ticket may still read")
 	}
 }
@@ -368,6 +426,7 @@ func TestJiraGuard(t *testing.T) {
 func TestRunJiraGuard(t *testing.T) {
 	plan, _ := json.Marshal([]PlannedWrite{transitionWrite()})
 	t.Setenv(jiraGuardKeyEnv, "ABC-42")
+	t.Setenv(jiraGuardSiteEnv, testJiraSite)
 	run := func(phase, planEnv string, payload []byte) string {
 		t.Setenv(jiraGuardPhaseEnv, phase)
 		t.Setenv(jiraGuardPlanEnv, planEnv)
@@ -404,6 +463,16 @@ func TestRunJiraGuard(t *testing.T) {
 	if out := run("auto", "", tr); out != "" {
 		t.Errorf("auto must pass a write on its own ticket, got %q", out)
 	}
+	// The site comes from the env too: a write on another site, or with no site set, is refused.
+	t.Setenv(jiraGuardSiteEnv, "other.atlassian.net")
+	if out := run("auto", "", tr); !strings.Contains(out, `"deny"`) {
+		t.Errorf("auto must refuse a write on another site than PANOPTICON_JIRA_GUARD_SITE, got %q", out)
+	}
+	t.Setenv(jiraGuardSiteEnv, "")
+	if out := run("auto", "", tr); !strings.Contains(out, `"deny"`) {
+		t.Errorf("auto must refuse every write when no site is set, got %q", out)
+	}
+	t.Setenv(jiraGuardSiteEnv, testJiraSite)
 	if out := run("auto", "", confirm); !strings.Contains(out, `"deny"`) || !strings.Contains(out, "held") {
 		t.Errorf("auto must refuse a confirm, telling the model to report the write held, got %q", out)
 	}
@@ -470,7 +539,7 @@ func TestPrepareJira(t *testing.T) {
 	base := JiraUpdate{PR: 42, Key: "ABC-42", Title: "[ABC-42] x", Base: "release-26.48", State: JiraPreparing}
 	plan, _ := json.Marshal([]PlannedWrite{transitionWrite(), fixVersionWrite()})
 	foreign, _ := json.Marshal([]PlannedWrite{{Tool: "transitionJiraIssue", Summary: "s",
-		Args: map[string]any{"cloudId": jiraCloudID, "issueIdOrKey": "ABC-1", "transitionId": "1"}}})
+		Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-1", "transitionId": "1"}}})
 	cases := []struct {
 		name, body string
 		want       JiraState
@@ -500,7 +569,7 @@ func TestPrepareJira(t *testing.T) {
 				t.Errorf("a failure needs a reason")
 			}
 			env := readStubEnv(t, dir, "prepare")
-			for _, want := range []string{"PANOPTICON_JIRA_KEY=ABC-42", "PANOPTICON_JIRA_PREDICTED=\n", "PANOPTICON_JIRA_GUARD_PHASE=prepare"} {
+			for _, want := range []string{"PANOPTICON_JIRA_KEY=ABC-42", "PANOPTICON_JIRA_PREDICTED=\n", "PANOPTICON_JIRA_GUARD_PHASE=prepare", "PANOPTICON_JIRA_GUARD_SITE=" + testJiraSite + "\n"} {
 				if !strings.Contains(env, want) {
 					t.Errorf("stub env missing %q (a release-branch merge has no prediction):\n%s", want, env)
 				}
@@ -530,7 +599,7 @@ func TestApplyJira(t *testing.T) {
 				_ = json.Unmarshal([]byte(v), &plan)
 			}
 		}
-		if len(plan) != 2 || validatePlan("ABC-42", plan) != nil || !strings.Contains(env, jiraGuardPhaseEnv+"=apply") {
+		if len(plan) != 2 || validatePlan(testJiraSite, "ABC-42", plan) != nil || !strings.Contains(env, jiraGuardPhaseEnv+"=apply") {
 			t.Errorf("the guard must receive exactly the approved plan:\n%s", env)
 		}
 	}
@@ -555,7 +624,7 @@ func TestAutoJira(t *testing.T) {
 	base := JiraUpdate{PR: 42, Key: "ABC-42", Title: "[ABC-42] x", Base: "develop", State: JiraPreparing}
 	held, _ := json.Marshal([]PlannedWrite{fixVersionWrite()})
 	foreign, _ := json.Marshal([]PlannedWrite{{Tool: "transitionJiraIssue", Summary: "s",
-		Args: map[string]any{"cloudId": jiraCloudID, "issueIdOrKey": "ABC-1", "transitionId": "1"}}})
+		Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-1", "transitionId": "1"}}})
 	cases := []struct {
 		name, body string
 		want       JiraState
@@ -583,7 +652,7 @@ func TestAutoJira(t *testing.T) {
 			if (got.State == JiraReady) != (got.PreparedAt == now.Format(time.RFC3339)) {
 				t.Errorf("PreparedAt %q must be stamped exactly when it falls back to approval", got.PreparedAt)
 			}
-			if got.State == JiraReady && validatePlan("ABC-42", got.Writes) != nil {
+			if got.State == JiraReady && validatePlan(testJiraSite, "ABC-42", got.Writes) != nil {
 				t.Errorf("a fallback plan must be valid: %+v", got.Writes)
 			}
 			env := readStubEnv(t, dir, "auto")
@@ -686,7 +755,7 @@ func TestJiraSessionsArgv(t *testing.T) {
 		t.Errorf("prepare must run haiku with confirm denied outright: %q", args)
 	}
 	p := flag(args, "-p")
-	for _, want := range []string{"ABC-42", jiraServerID, jiraCloudID, "READ-ONLY", "Do NOT run any write", "no predicted release"} {
+	for _, want := range []string{"ABC-42", jiraServerID, testJiraSite, "READ-ONLY", "Do NOT run any write", "no predicted release"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prepare prompt missing %q", want)
 		}
@@ -700,7 +769,7 @@ func TestJiraSessionsArgv(t *testing.T) {
 		t.Errorf("auto must run haiku with confirm denied outright, so a held write waits for approval: %q", args)
 	}
 	p = flag(args, "-p")
-	for _, want := range []string{"ABC-42", jiraServerID, jiraCloudID, "call transitionJiraIssue", "do NOT confirm it", "no predicted release"} {
+	for _, want := range []string{"ABC-42", jiraServerID, testJiraSite, "call transitionJiraIssue", "do NOT confirm it", "no predicted release"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("auto prompt missing %q", want)
 		}
@@ -712,19 +781,19 @@ func TestJiraSessionsArgv(t *testing.T) {
 
 func TestJiraPreparePromptFixVersion(t *testing.T) {
 	u := JiraUpdate{Key: "ABC-5", Base: "develop"}
-	p := jiraPreparePrompt(u, "26.49.0")
-	for _, want := range []string{`"MOB"`, `"26.49.0"`, "fixVersions is EMPTY", "exactly one", `"fixVersions":[{"id"`} {
+	p := jiraPreparePrompt(u, testJiraSite, "26.49.0")
+	for _, want := range []string{`"ABC"`, `"26.49.0"`, "fixVersions is EMPTY", "exactly one", `"fixVersions":[{"id"`} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prepare prompt with a prediction missing %q", want)
 		}
 	}
-	if p := jiraPreparePrompt(u, ""); strings.Contains(p, "fixVersions is EMPTY") || !strings.Contains(p, "leave the Fix Version alone") {
+	if p := jiraPreparePrompt(u, testJiraSite, ""); strings.Contains(p, "fixVersions is EMPTY") || !strings.Contains(p, "leave the Fix Version alone") {
 		t.Errorf("without a prediction the prompt must not ask for a Fix Version")
 	}
-	if p := jiraAutoPrompt(u, ""); strings.Contains(p, "fixVersions is EMPTY") || !strings.Contains(p, "leave the Fix Version alone") {
+	if p := jiraAutoPrompt(u, testJiraSite, ""); strings.Contains(p, "fixVersions is EMPTY") || !strings.Contains(p, "leave the Fix Version alone") {
 		t.Errorf("without a prediction the auto prompt must not ask for a Fix Version")
 	}
-	p = jiraAutoPrompt(u, "26.49.0")
+	p = jiraAutoPrompt(u, testJiraSite, "26.49.0")
 	for _, want := range []string{"fixVersions is EMPTY", `call editJiraIssue with args`, `call transitionJiraIssue with args`, "do NOT confirm it", `"status":"held"`} {
 		if !strings.Contains(p, want) {
 			t.Errorf("auto prompt missing %q", want)
@@ -734,8 +803,9 @@ func TestJiraPreparePromptFixVersion(t *testing.T) {
 
 // pollMergeSetup runs start with SELF #1 ([ABC-1]) and OTHERS #2 open, then points the
 // collector at a tick where both are gone and the disposition check reports them merged.
-// It returns the app for the poll and a marker path that any Jira session would create.
-func pollMergeSetup(t *testing.T) (*App, string) {
+// config.json names site as its jiraSite ("" = none). It returns the app for the poll
+// and a marker path that any Jira session would create.
+func pollMergeSetup(t *testing.T, site string) (*App, string) {
 	t.Helper()
 	dir, fixtures := t.TempDir(), t.TempDir()
 	oldLogin := ghLogin
@@ -757,18 +827,45 @@ func pollMergeSetup(t *testing.T) (*App, string) {
 		t.Fatalf("start exit %d: %s", code, a.Err)
 	}
 
+	c := a.ReadFullConfig()
+	c.JiraSite = site
+	if err := a.WriteFullConfig(c); err != nil {
+		t.Fatal(err)
+	}
+
 	t.Setenv("PANOPTICON_COLLECT_CMD", "cat "+writeFile(t, fixtures, "gone.json", `{"generatedAt":"t1","prs":[]}`))
 	t.Setenv("PANOPTICON_DISPOSITION_CMD",
-		`echo '{"number":'$PANOPTICON_PR_NUMBER',"title":"[MOB-'$PANOPTICON_PR_NUMBER'] x","url":"u","disposition":"merged","base":"develop"}'`)
+		`echo '{"number":'$PANOPTICON_PR_NUMBER',"title":"[ABC-'$PANOPTICON_PR_NUMBER'] x","url":"u","disposition":"merged","base":"develop"}'`)
 	a = NewApp(false, false)
 	a.Out, a.Err = &bytes.Buffer{}, &bytes.Buffer{}
 	return a, marker
 }
 
+// TestPollRecordsNothingWithoutJiraSite: with no jiraSite in config.json, Jira updates
+// are off, so a merge records nothing.
+func TestPollRecordsNothingWithoutJiraSite(t *testing.T) {
+	a, marker := pollMergeSetup(t, "")
+	if a.JiraEnabled() {
+		t.Fatalf("no jiraSite must leave Jira updates off")
+	}
+	if code := a.RunPoll(nil); code != 0 {
+		t.Fatalf("poll exit %d: %s", code, a.Err)
+	}
+	if n := len(a.LoadJira().Updates); n != 0 {
+		t.Errorf("no jiraSite: %d updates recorded, want none", n)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Errorf("no jiraSite: a Jira session ran")
+	}
+	if strings.Contains(a.Out.(*bytes.Buffer).String(), "Jira:") {
+		t.Errorf("no jiraSite: poll should not log Jira: %s", a.Out)
+	}
+}
+
 // TestPollRecordsMergedForWatch: a merge that cron's poll detects (and then prunes from
 // state.json) is recorded for the next watch to prepare; poll itself starts no session.
 func TestPollRecordsMergedForWatch(t *testing.T) {
-	a, marker := pollMergeSetup(t)
+	a, marker := pollMergeSetup(t, testJiraSite)
 	if code := a.RunPoll(nil); code != 0 {
 		t.Fatalf("poll exit %d: %s", code, a.Err)
 	}
@@ -788,7 +885,7 @@ func TestPollRecordsMergedForWatch(t *testing.T) {
 	if _, kept := a.ReadStored()["1"]; kept {
 		t.Errorf("the merged PR should be pruned from state.json once recorded")
 	}
-	if re := a.LoadJira().Reconcile(); len(re) != 1 || re[0].PR != 1 {
+	if re := a.LoadJira().Reconcile(testJiraSite); len(re) != 1 || re[0].PR != 1 {
 		t.Errorf("the next watch's reconcile should prepare #1, got %+v", re)
 	}
 }
@@ -796,7 +893,7 @@ func TestPollRecordsMergedForWatch(t *testing.T) {
 // TestPollKeepsStateWhenJiraRecordFails: if the record cannot be saved, state.json is
 // left as it was so the next poll detects the merge again instead of losing it.
 func TestPollKeepsStateWhenJiraRecordFails(t *testing.T) {
-	a, _ := pollMergeSetup(t)
+	a, _ := pollMergeSetup(t, testJiraSite)
 	// A read-only PANOPTICON_DIR: jira.json reads as absent, but its save cannot create
 	// its temp file. (A corrupt jira.json would be refused earlier, by CheckStores.)
 	if err := os.Chmod(a.Dir, 0o555); err != nil {

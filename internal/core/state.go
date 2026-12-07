@@ -86,6 +86,19 @@ type Config struct {
 	JiraApproval    string `json:"jiraApproval,omitempty"` // auto | approve
 	AutoQueue       *bool  `json:"autoQueue,omitempty"`    // explicit auto-queue choice
 	AutoReview      *bool  `json:"autoReview,omitempty"`   // explicit auto-review choice
+
+	// Workflow settings: no settings-screen row and no env var; set in config.json.
+	JiraSite     string        `json:"jiraSite,omitempty"`     // Atlassian site Jira updates go to ("" = Jira updates off)
+	BaseBranch   string        `json:"baseBranch,omitempty"`   // integration branch (default DefaultBaseBranch)
+	VersionFiles []VersionFile `json:"versionFiles,omitempty"` // where the next release's version is read (none = no Fix Version prediction)
+	BegChannel   string        `json:"begChannel,omitempty"`   // beg prompt's pre-filled channel before any target is used ("" = empty)
+}
+
+// VersionFile is one place the next release's version is read from: a file on the base
+// branch and a regular expression whose first capture group is the version.
+type VersionFile struct {
+	Path    string `json:"path"`
+	Pattern string `json:"pattern"`
 }
 
 // ReadFullConfig loads config.json into a Config (interval defaulted to 600). A

@@ -174,8 +174,8 @@ type RenderModel struct {
 	// OthersActivityAt maps a SELF PR number to its latest human (non-bot, non-me)
 	// review/comment timestamp — what lets feedback re-dispatch after an auto-cleared job.
 	OthersActivityAt map[int]string
-	// QueueReady lists SELF PRs ready for the merge queue (see queueReady) — the
-	// auto-enqueue signal, desc order.
+	// QueueReady lists SELF PRs ready for the merge queue (see queueReady), on any base
+	// branch — the auto-enqueue signal (EligibleEnqueue keeps App.BaseBranch's), desc order.
 	QueueReady []QueueCandidate
 	// ReviewOthers lists non-draft OTHERS PRs with a commit after my last review/comment
 	// (the 🔁 condition) — the re-review dispatch signal, desc order.

@@ -54,6 +54,9 @@ func mergedTick() collectDoneMsg {
 
 // jiraModel is a watch model whose Jira sessions are the stub, under the given
 // jira-approval setting ("auto" | "approve").
+// testJiraSite is the Jira site the Jira-flow tests configure (config.json jiraSite).
+const testJiraSite = "example.atlassian.net"
+
 func jiraModel(t *testing.T, approval string) (Model, string) {
 	t.Helper()
 	claude := installClaudeShimTUI(t)
@@ -61,6 +64,7 @@ func jiraModel(t *testing.T, approval string) (Model, string) {
 	t.Setenv("PANOPTICON_JIRA_CMD", jiraStubTUI(mdir))
 	app := begApp(t)
 	app.JiraApproval = approval
+	app.JiraSite = testJiraSite
 	m := NewModel(app, 0, 600)
 	m.width, m.height = 120, 40
 	t.Cleanup(func() {
@@ -243,10 +247,34 @@ func TestJiraRetryFailed(t *testing.T) {
 	}
 }
 
+// TestJiraOffWithoutSite: with no jiraSite, a merge records nothing and starts no
+// session, and startup leaves what a past run stored alone.
+func TestJiraOffWithoutSite(t *testing.T) {
+	m, mdir := jiraModel(t, "auto")
+	m.app.JiraSite = ""
+	nm, cmd := m.Update(mergedTick())
+	m = nm.(Model)
+	drainBatch(t, &m, cmd)
+	if len(m.jira.Updates) != 0 || runs(t, mdir, "auto")+runs(t, mdir, "prepare") != 0 {
+		t.Errorf("no jiraSite: updates %+v, sessions auto %d prepare %d", m.jira.Updates, runs(t, mdir, "auto"), runs(t, mdir, "prepare"))
+	}
+
+	a := begApp(t)
+	s := a.LoadJira()
+	s.Put(core.JiraUpdate{PR: 1, Key: "ABC-1", State: core.JiraPreparing})
+	if err := a.SaveJira(s); err != nil {
+		t.Fatal(err)
+	}
+	if m := NewModel(a, 0, 600); len(m.jiraStartup) != 0 {
+		t.Errorf("no jiraSite: startup must run no Jira session, got %+v", m.jiraStartup)
+	}
+}
+
 // TestJiraStartupReconcile: a restart re-runs unfinished prepares and fails an
 // interrupted apply (it may or may not have landed).
 func TestJiraStartupReconcile(t *testing.T) {
 	a := begApp(t)
+	a.JiraSite = testJiraSite
 	s := a.LoadJira()
 	s.Put(core.JiraUpdate{PR: 1, Key: "ABC-1", State: core.JiraPreparing})
 	s.Put(core.JiraUpdate{PR: 2, Key: "ABC-2", State: core.JiraApplying})

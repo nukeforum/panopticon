@@ -294,10 +294,27 @@ built-in default.
 | `reviewModel` | string | `claude --model` for re-review sessions on OTHERS PRs (unset = `opus`; never falls back to `fixModel`) |
 | `jiraApproval` | string | `auto` \| `approve` (unset = `auto`) |
 | `autoReview` | bool\* | dispatch re-review jobs on OTHERS PRs (unset = on) |
-| `autoQueue` | bool\* | add approved, unblocked `develop` PRs to the merge queue (unset = on) |
+| `autoQueue` | bool\* | add approved, unblocked PRs that target `baseBranch` to the merge queue (unset = on) |
 | `color` | bool\* | explicit color choice (unset = TTY-gated) |
 | `notify` | bool\* | explicit notifications choice (unset = on) |
 | `padding` | int\* | outer TUI gutter (unset = 2) |
+| `jiraSite` | string | Atlassian site (`cloudId`) for [Jira updates](jira.md), e.g. `example.atlassian.net` (unset = Jira updates off) |
+| `baseBranch` | string | integration branch: the merge queue's base and the Fix Version source (unset = `main`) |
+| `versionFiles` | list | `[{"path": "...", "pattern": "..."}]`: files on `origin/<baseBranch>` that carry the next release's version, tried in order; `pattern` is a Go regexp whose first capture group is the version (unset = no Fix Version prediction). An entry with no path, a pattern that does not compile, or no capture group stops panopticon at startup |
+| `begChannel` | string | channel the beg prompt is pre-filled with before any target has been used (unset = empty) |
+
+The last four have no settings-screen row and no env var: set them by editing
+`config.json`. The settings screen keeps them when it writes the file. Example
+for a git-flow repo whose version lives in `gradle.properties`:
+
+```json
+{
+  "jiraSite": "example.atlassian.net",
+  "baseBranch": "develop",
+  "versionFiles": [{"path": "gradle.properties", "pattern": "(?m)^app\\.versionName=([0-9]+\\.[0-9]+)"}],
+  "begChannel": "#code-review"
+}
+```
 
 \*Stored as a pointer so "unset" is distinguishable from `false`/`0`.
 
@@ -345,7 +362,7 @@ The settings-screen preferences this applies to are `PANOPTICON_AUTOFIX`,
 | `PANOPTICON_JIRA_APPROVAL` | How a merged SELF PR's Jira update lands: `auto` (default: applied at once, falling back to approval for any write that does not go through) \| `approve` (always wait for an accept in the `J` panel). Overrides the settings-screen `jira` row / `config.json` `jiraApproval`. See [jira.md](jira.md). |
 | `PANOPTICON_AUTOREVIEW` | `0` = do not start re-review jobs on OTHERS PRs; any other non-empty value turns them on. Overrides the settings-screen `auto-review` row / `config.json` `autoReview`. Default on. |
 | `PANOPTICON_AUTOQUEUE` | `0` = do not add approved PRs to the merge queue; any other non-empty value turns it on. Overrides the settings-screen `auto-queue` row / `config.json` `autoQueue`. Default on. See [mergequeue.md](mergequeue.md). |
-| `PANOPTICON_JIRA_CMD` | Stub for the Jira prepare/auto/apply sessions (test seam): runs `bash -c <stub>` instead of `claude`, with `PANOPTICON_JIRA_PHASE` / `_KEY` / `_PR` / `_PREDICTED`, the guard's `PANOPTICON_JIRA_GUARD_PHASE` / `_KEY` / `_PLAN`, and `PANOPTICON_STATUS_FILE` for its reply. |
+| `PANOPTICON_JIRA_CMD` | Stub for the Jira prepare/auto/apply sessions (test seam): runs `bash -c <stub>` instead of `claude`, with `PANOPTICON_JIRA_PHASE` / `_KEY` / `_PR` / `_PREDICTED`, the guard's `PANOPTICON_JIRA_GUARD_PHASE` / `_SITE` / `_KEY` / `_PLAN`, and `PANOPTICON_STATUS_FILE` for its reply. |
 | `PANOPTICON_NOTIFY` | `0` = dry-run notifications. Default `1` (fire). |
 | `PANOPTICON_NOTIFIER` | Notification channel: `auto` (default: `rex` in a Rex terminal, else `terminal-notifier`, else `osascript`) \| `rex` \| `terminal-notifier` \| `osascript` \| `none`. See [Notifications](#notifications). Any other value is an error. |
 | `PANOPTICON_COLOR` | Bright-green changed rows / colored glyphs. Unset = auto (TTY on, pipe off); `1` forces on; `0` disables. |
@@ -446,7 +463,7 @@ rebase.go       job session prompts (SeedFor: the task; SystemPromptFor: the pan
 mux.go          interactive muxed-session command builders (MuxCommandNew / MuxCommandResume via `worktree -r <PR URL>` when available, MuxShellCommand) + NewSessionID
 beg.go          review-beg: beg.json store, NowDate seam, weekday/once-day guard, clock-trigger eligibility (ClockBatches), target batching, BegDraft, compose/send flow, auto-clear
 jira.go         Jira updates for merged SELF PRs: jira.json store, [KEY] extraction, fix-version prediction, plan validation, haiku prepare/auto/apply sessions via Barndoor (RunJira picks by the jira-approval setting), the __jira-guard PreToolUse hook
-mergequeue.go   merge queue for approved develop PRs: queueReady, queue.json attempt log, EligibleEnqueue, EnqueuePR (enqueuePullRequest pinned to the head commit)
+mergequeue.go   merge queue for approved base-branch PRs: queueReady, queue.json attempt log, EligibleEnqueue, EnqueuePR (enqueuePullRequest pinned to the head commit)
 chat.go         per-job Q&A transcript store (AppendChat), used by the beg send path
 jobs_cmd.go     jobs / cancel CLI subcommands + JobGlyph
 worktree.go     branch -> worktree path map and worktree leases (via wtstatus.ParsePorcelain / HoldersOf) + ~/home path abbreviation/expansion

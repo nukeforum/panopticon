@@ -59,13 +59,28 @@ func tick(t *testing.T, m Model, rm core.RenderModel) (Model, tea.Cmd) {
 	return nm.(Model), cmd
 }
 
+// TestCollectEnqueueOnlyBaseBranch: a ready PR on another base than the configured
+// base branch is not sent to the merge queue.
+func TestCollectEnqueueOnlyBaseBranch(t *testing.T) {
+	enqueued := enqueueGh(t, false)
+	m := queueModel(t)
+	m.app.BaseBranch = "develop"
+	m, cmd := tick(t, m, queueRM(
+		core.QueueCandidate{Number: 1, NodeID: "PR_1", HeadOid: "aaa", Base: "main"},
+		core.QueueCandidate{Number: 2, NodeID: "PR_2", HeadOid: "aaa", Base: "develop"}))
+	drainBatch(t, &m, cmd)
+	if got := enqueued(); len(got) != 1 || got[0] != "PR_2" {
+		t.Errorf("only the develop PR should be enqueued, gh saw %v", got)
+	}
+}
+
 // TestCollectEnqueuesReadyPROncePerHead: a tick sends a ready PR to the merge queue
 // and logs the attempt; a later tick at the same head does not resend it, and a new
 // head (a push after GitHub dropped it from the queue) does.
 func TestCollectEnqueuesReadyPROncePerHead(t *testing.T) {
 	enqueued := enqueueGh(t, false)
 	m := queueModel(t)
-	c := core.QueueCandidate{Number: 42, NodeID: "PR_42", HeadOid: "aaa", Title: "ship it", URL: "https://gh/42"}
+	c := core.QueueCandidate{Number: 42, NodeID: "PR_42", HeadOid: "aaa", Base: core.DefaultBaseBranch, Title: "ship it", URL: "https://gh/42"}
 
 	m, cmd := tick(t, m, queueRM(c))
 	drainBatch(t, &m, cmd)
@@ -98,7 +113,7 @@ func TestCollectEnqueuesReadyPROncePerHead(t *testing.T) {
 func TestCollectEnqueueInFlightNotResent(t *testing.T) {
 	enqueued := enqueueGh(t, false)
 	m := queueModel(t)
-	c := core.QueueCandidate{Number: 42, NodeID: "PR_42", HeadOid: "aaa"}
+	c := core.QueueCandidate{Number: 42, NodeID: "PR_42", HeadOid: "aaa", Base: core.DefaultBaseBranch}
 
 	m, first := tick(t, m, queueRM(c))
 	m, second := tick(t, m, queueRM(c)) // first's enqueue has not returned yet
@@ -117,7 +132,7 @@ func TestCollectEnqueueInFlightNotResent(t *testing.T) {
 func TestCollectEnqueueFailureLoggedAndBackedOff(t *testing.T) {
 	enqueued := enqueueGh(t, true)
 	m := queueModel(t)
-	c := core.QueueCandidate{Number: 7, NodeID: "PR_7", HeadOid: "aaa"}
+	c := core.QueueCandidate{Number: 7, NodeID: "PR_7", HeadOid: "aaa", Base: core.DefaultBaseBranch}
 
 	m, cmd := tick(t, m, queueRM(c))
 	drainBatch(t, &m, cmd)
@@ -149,11 +164,11 @@ func TestCollectEnqueueSkipsHeldAndOff(t *testing.T) {
 	enqueued := enqueueGh(t, false)
 	m := queueModel(t)
 	m.holds.Toggle(42)
-	m, cmd := tick(t, m, queueRM(core.QueueCandidate{Number: 42, NodeID: "PR_42", HeadOid: "aaa"}))
+	m, cmd := tick(t, m, queueRM(core.QueueCandidate{Number: 42, NodeID: "PR_42", HeadOid: "aaa", Base: core.DefaultBaseBranch}))
 	drainBatch(t, &m, cmd)
 
 	m.app.AutoQueue = false
-	m, cmd = tick(t, m, queueRM(core.QueueCandidate{Number: 43, NodeID: "PR_43", HeadOid: "aaa"}))
+	m, cmd = tick(t, m, queueRM(core.QueueCandidate{Number: 43, NodeID: "PR_43", HeadOid: "aaa", Base: core.DefaultBaseBranch}))
 	drainBatch(t, &m, cmd)
 	if got := enqueued(); len(got) != 0 {
 		t.Errorf("held PRs and auto-queue off must send nothing, gh saw %v", got)

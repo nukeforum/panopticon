@@ -15,7 +15,7 @@ accept.
   already begged today (dimmed). Click it, or enter row focus on SELF
   (`→`/`enter`) and press `space` on the focused row.
 - **Channel prompt.** Toggling a PR *on* opens a one-line prompt pre-filled
-  with your last target (default `#code-review`). `Enter` flags it for that
+  with your last target (before any, `config.json` `begChannel`, else empty). `Enter` flags it for that
   channel; `Esc` cancels and leaves it unflagged. Toggling *off* clears the
   flag entirely.
 - **Clock trigger.** On every collect tick (and via `poll`, report-only), and

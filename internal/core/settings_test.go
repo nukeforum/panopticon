@@ -169,6 +169,47 @@ func TestNewAppJiraApprovalPrecedence(t *testing.T) {
 	}
 }
 
+// TestNewAppWorkflowSettings: jiraSite, baseBranch, versionFiles and begChannel come
+// from config.json, with neutral defaults (Jira off, main, no prediction, no channel),
+// and a versionFiles entry that does not compile is a startup error.
+func TestNewAppWorkflowSettings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PANOPTICON_DIR", dir)
+	a := NewApp(false, false)
+	if a.JiraSite != "" || a.JiraEnabled() || a.BaseBranch != DefaultBaseBranch || DefaultBaseBranch != "main" ||
+		len(a.VersionFiles) != 0 || a.BegChannel != "" || a.ConfigErr != nil {
+		t.Errorf("defaults: site=%q base=%q files=%v chan=%q err=%v", a.JiraSite, a.BaseBranch, a.VersionFiles, a.BegChannel, a.ConfigErr)
+	}
+
+	in := Config{IntervalSeconds: 600, JiraSite: "acme.atlassian.net", BaseBranch: "develop", BegChannel: "#reviews",
+		VersionFiles: []VersionFile{{Path: "version.txt", Pattern: `v=([0-9.]+)`}}}
+	if err := newTestApp(dir).WriteFullConfig(in); err != nil {
+		t.Fatal(err)
+	}
+	a = NewApp(false, false)
+	if a.JiraSite != "acme.atlassian.net" || !a.JiraEnabled() || a.BaseBranch != "develop" || a.BegChannel != "#reviews" || a.ConfigErr != nil {
+		t.Errorf("from config: site=%q base=%q chan=%q err=%v", a.JiraSite, a.BaseBranch, a.BegChannel, a.ConfigErr)
+	}
+	if len(a.VersionFiles) != 1 || a.VersionFiles[0].Path != "version.txt" || a.VersionFiles[0].Re.FindStringSubmatch("v=1.2")[1] != "1.2" {
+		t.Errorf("versionFiles not compiled from config: %+v", a.VersionFiles)
+	}
+
+	// The settings screen's read-modify-write keeps them.
+	c := newTestApp(dir).ReadFullConfig()
+	c.MaxJobs = 3
+	_ = newTestApp(dir).WriteFullConfig(c)
+	if got := newTestApp(dir).ReadFullConfig(); got.JiraSite != in.JiraSite || got.BaseBranch != in.BaseBranch ||
+		got.BegChannel != in.BegChannel || len(got.VersionFiles) != 1 {
+		t.Errorf("workflow settings lost on rewrite: %+v", got)
+	}
+
+	in.VersionFiles = []VersionFile{{Path: "version.txt", Pattern: `v=[0-9.]+`}}
+	_ = newTestApp(dir).WriteFullConfig(in)
+	if a := NewApp(false, false); a.ConfigErr == nil || len(a.VersionFiles) != 0 {
+		t.Errorf("a pattern with no capture group must be a ConfigErr, got %v (%v)", a.ConfigErr, a.VersionFiles)
+	}
+}
+
 // sanity: normalizers reject garbage so it falls through to the built-in default.
 func TestNormalizers(t *testing.T) {
 	if normAutofix("wat") != "" || normAutofix("auto") != "auto" {

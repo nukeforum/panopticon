@@ -230,7 +230,7 @@ func (m *Model) toggleBeg(prNum int) {
 	m.begPromptFor = prNum
 	pre := m.begs.LastTarget
 	if pre == "" {
-		pre = "#code-review"
+		pre = m.app.BegChannel
 	}
 	m.begInput.SetValue(pre)
 	m.begInput.CursorEnd()

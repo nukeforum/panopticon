@@ -6,8 +6,10 @@ the `J` panel) is `../tui/jiraflow.go`.
 
 When one of your (SELF) PRs merges, `watch` brings the Jira ticket named in its
 title up to date: it moves the ticket to **Done** and fills in the **Fix
-Version** if Jira left it empty. The settings-screen `jira` row
-(`config.json` `jiraApproval`, `PANOPTICON_JIRA_APPROVAL`) picks how:
+Version** if Jira left it empty. It is off until `config.json` names the
+Atlassian site in `jiraSite` (e.g. `"jiraSite": "example.atlassian.net"`): with
+none, a merge records nothing and starts no session. The settings-screen `jira`
+row (`config.json` `jiraApproval`, `PANOPTICON_JIRA_APPROVAL`) picks how:
 
 - **`auto` (default):** the update is applied right away. A write that does
   not go through, because Barndoor holds it for approval or refuses it, falls
@@ -18,23 +20,24 @@ Version** if Jira left it empty. The settings-screen `jira` row
 The parts of the flow:
 
 - **Which ticket.** Only the leading bracketed key of the PR title, per the
-  title convention: `[ABC-12345] …` → `ABC-12345` (`JiraKeyFromTitle`). A
+  title convention: `[ABC-123] …` → `ABC-123` (`JiraKeyFromTitle`). A
   merged PR with no leading `[KEY]` is listed as *skipped* with that reason.
   Closed (unmerged) PRs and OTHERS PRs are ignored. SELF comes from the PR's
   last stored record, since a dropped PR is no longer in the live facts.
 - **What the ticket needs.** On the tick that detects the merge, a headless
   `claude -p --model haiku` session reads the ticket through the **Barndoor**
-  gateway (`atlassian-official`, `example.atlassian.net`) and works out:
+  gateway (`atlassian-official`, on the `config.json` `jiraSite`) and works out:
   - a `transitionJiraIssue` to Done, if the ticket is not already Done and a
     transition goes *directly* to Done. Otherwise the summary names the
     current status and the status is left alone;
   - an `editJiraIssue` setting `fixVersions`, only if it is **empty**, the PR
-    merged into `develop`, and exactly one unreleased project version matches
-    the predicted next cut. The prediction is read from the clone's
-    `origin/develop` version file, as the release-version lookup does: iOS
-    `BuildNumber.xcconfig` `MY_BUNDLE_SHORT_VERSION`, else Android
-    `gradle.properties` `app.versionName`, as `major.minor.0`. It needs a
-    configured `clone`, and it reflects that clone's last fetch.
+    merged into the base branch (`config.json` `baseBranch`, default `main`),
+    and exactly one unreleased project version matches the predicted next cut.
+    The prediction is read from the `config.json` `versionFiles` on the clone's
+    `origin/<baseBranch>`: the first file whose `pattern` matches gives the
+    version (its first capture group), as `major.minor.patch` (`26.49` →
+    `26.49.0`). It needs a configured `clone` and at least one version file,
+    and it reflects that clone's last fetch.
 - **Auto session (`auto`).** That session runs the writes itself. It may not
   confirm a write Barndoor holds: it reports any write that did not go through
   as *held*, with its exact tool and `tool_args`, and the update becomes a

@@ -3,7 +3,7 @@
 Puts every linked git worktree into exactly one state and plans the cleanup of
 the finished ones. The same code runs as `panopticon worktrees`, as the
 standalone `worktree-status` binary (`cmd/worktree-status`, for use from any
-shell and behind `worktree status` / `worktree gc` in `~/bin`), and on
+shell, e.g. behind a `worktree status` / `worktree gc` wrapper), and on
 each SELF row's worktree line in the [`watch` dashboard](../tui/README.md#tracker-tab-pinned-self--accordion--two-level-cursor).
 The command line (flags, report, `--gc`) is [`internal/wtcli`](../wtcli/README.md).
 

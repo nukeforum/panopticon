@@ -202,7 +202,7 @@ func (m Model) settingsPanel(budget int) []string {
 		{"jira", m.app.JiraApproval,
 			"How a merged SELF PR's Jira ticket is updated (moved to Done, Fix Version filled in if empty): auto applies it right away, falling back to your approval (J) for any write that does not go through; approve waits for your accept in the J panel every time."},
 		{"auto-queue", onOff(m.app.AutoQueue),
-			"Adds your PRs that target " + core.MergeQueueBase + " to the merge queue once they are approved with nothing blocking them (merge state clean, no failing check, not a draft, not held). A PR GitHub takes back out of the queue is not re-added until you push a new commit."},
+			"Adds your PRs that target " + m.app.BaseBranch + " to the merge queue once they are approved with nothing blocking them (merge state clean, no failing check, not a draft, not held). A PR GitHub takes back out of the queue is not re-added until you push a new commit."},
 		{"color", onOff(m.app.Color),
 			"Toggles ANSI color output. When off, panopticon emits plain text with zero escape codes."},
 		{"notifications", onOff(m.app.NotifyEnabled),

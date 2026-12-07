@@ -40,6 +40,9 @@ func (m Model) applyJiraCmd(u core.JiraUpdate) tea.Cmd {
 // recordMerged stores a Jira update for each newly merged SELF PR and starts the first
 // session for each one whose title names a ticket.
 func (m *Model) recordMerged(merged []core.DispRec) []tea.Cmd {
+	if !m.app.JiraEnabled() {
+		return nil
+	}
 	added := m.jira.AddMerged(merged)
 	if len(added) == 0 {
 		return nil

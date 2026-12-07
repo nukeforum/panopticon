@@ -295,7 +295,7 @@ func Derive(facts Facts, stored PriorState, mc []DispRec) RenderModel {
 	for _, a := range descByNum(agg) {
 		if a.isSelf && queueReady(a.p) {
 			rm.QueueReady = append(rm.QueueReady, QueueCandidate{
-				Number: a.num, NodeID: a.p.NodeID, HeadOid: a.p.HeadOid, Title: a.p.Title, URL: a.p.URL,
+				Number: a.num, NodeID: a.p.NodeID, HeadOid: a.p.HeadOid, Base: a.p.Base, Title: a.p.Title, URL: a.p.URL,
 			})
 		}
 	}

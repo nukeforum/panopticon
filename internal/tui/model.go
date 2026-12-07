@@ -324,7 +324,10 @@ func newModelWithHost(a *core.App, ticksLimit, interval int, host jobHost) Model
 
 	dropped := a.LoadDropped()
 	jira := a.LoadJira()
-	jiraStartup := jira.Reconcile()
+	var jiraStartup []core.JiraUpdate
+	if a.JiraEnabled() { // with no jiraSite, entries a past run left stay as they are
+		jiraStartup = jira.Reconcile(a.JiraSite)
+	}
 	if len(jira.Updates) > 0 {
 		_ = a.SaveJira(jira) // persists any confirming → failed
 	}
@@ -710,7 +713,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// background sessions for the newly-eligible intents (queue + badge).
 			(&m).sweepArtifacts()
 			cmds = append(cmds, (&m).dispatchJobs()...)
-			// Send approved, unblocked develop PRs to the merge queue.
+			// Send approved, unblocked base-branch PRs to the merge queue.
 			cmds = append(cmds, (&m).autoEnqueue()...)
 			// Clock-driven beg: compose an eligible per-channel batch into a review draft
 			// (deduped so a channel with a pending draft / in-flight compose is skipped).

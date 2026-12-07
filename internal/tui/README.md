@@ -155,7 +155,7 @@ one-to-two sentence explanation of the currently-selected setting.
 | `auto-review` | toggle | on (default) / off — start [re-review](../core/jobs.md#re-review-of-others-prs-kindreview) sessions on others' PRs that got a commit since your last review/comment. Off stops new ones; a running one is left alone |
 | `review model` | enum | `fable` → `opus` (default) → `sonnet` → `haiku`, for [re-review](../core/jobs.md#re-review-of-others-prs-kindreview) sessions on others' PRs only; set apart from `model` (`PANOPTICON_REVIEW_MODEL` / `config.json` `reviewModel`). There is no `default` step: unset means `opus` |
 | `jira` | enum | `auto` ↔ `approve` — how a merged SELF PR's Jira update lands: `auto` (default) applies it right away and falls back to approval for any write that does not go through; `approve` waits for your accept in the `J` panel every time. See [Jira updates for merged PRs](../core/jira.md) |
-| `auto-queue` | toggle | on (default) / off — add approved, unblocked SELF PRs that target `develop` to the merge queue. See [Merge queue for approved PRs](../core/mergequeue.md) |
+| `auto-queue` | toggle | on (default) / off — add approved, unblocked SELF PRs that target the base branch (`config.json` `baseBranch`, default `main`) to the merge queue. See [Merge queue for approved PRs](../core/mergequeue.md) |
 | `color` | toggle | on / off (affects rendering at once) |
 | `notifications` | toggle | on / off |
 | `padding` | numeric | step ±1, clamp `≥0` (affects rendering at once) |

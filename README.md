@@ -31,7 +31,7 @@ nothing and finish fast. A model runs only for a job you can see.
 ```bash
 cd panopticon
 go build -o panopticon .
-ln -sf /path/to/panopticon /path/to/panopticon   # the PATH entry
+ln -sf "$PWD/panopticon" ~/bin/panopticon   # any directory on your PATH
 
 # optional: the standalone worktree classifier
 go build -o ~/bin/worktree-status ./cmd/worktree-status
@@ -86,7 +86,7 @@ corrupt-file rules, is in [internal/core/README.md](internal/core/README.md#comm
 | Re-review | A `claude` review session when a PR you reviewed gets a new commit | [internal/core/jobs.md](internal/core/jobs.md#re-review-of-others-prs-kindreview) |
 | Review-beg | Flag PRs and Panopticon drafts a daily Slack review request. Nothing posts until you accept it | [internal/core/beg.md](internal/core/beg.md) |
 | Jira on merge | Moves the PR's `[KEY]` ticket to Done and fills in an empty Fix Version | [internal/core/jira.md](internal/core/jira.md) |
-| Merge queue | Adds approved, clean PRs that target `develop` to the merge queue | [internal/core/mergequeue.md](internal/core/mergequeue.md) |
+| Merge queue | Adds approved, clean PRs that target the base branch to the merge queue | [internal/core/mergequeue.md](internal/core/mergequeue.md) |
 | Worktree status | Sorts worktrees into dangling, in-use, wip, merged, dead or parked, and removes the finished ones | [internal/wtstatus](internal/wtstatus/README.md) |
 | ATC | Keeps concurrent Claude Code sessions out of each other's way: one session per worktree and per emulator, a limit on concurrent Gradle builds, emulator recycling, removal of merged PRs' worktrees, and a hold on builds when the disk is nearly full | [internal/atc](internal/atc/README.md) |
 
