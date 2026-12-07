@@ -84,34 +84,34 @@ func TestEligibleJobsCIDispatch(t *testing.T) {
 	aOff := newTestApp(t.TempDir())
 	aOff.AutoFix = "off"
 	aOff.MaxJobs = 2
-	if got := aOff.EligibleJobs(rm, &JobStore{Jobs: map[string]Job{}}, nil, now); got != nil {
+	if got := aOff.EligibleJobs(rm, &JobStore{Jobs: map[string]Job{}}, nil, nil, now); got != nil {
 		t.Errorf("off should dispatch nothing")
 	}
-	got := a.EligibleJobs(rm, &JobStore{Jobs: map[string]Job{}}, nil, now)
+	got := a.EligibleJobs(rm, &JobStore{Jobs: map[string]Job{}}, nil, nil, now)
 	if len(got) != 1 || got[0].Kind != "ci" || got[0].FailSig != "a,b" {
 		t.Fatalf("ci dispatch wrong: %+v", got)
 	}
 	same := &JobStore{Jobs: map[string]Job{"7": {Number: 7, Kind: "ci", State: JobRetried, FailSig: "a,b"}}}
-	if got := a.EligibleJobs(rm, same, nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(rm, same, nil, nil, now); len(got) != 0 {
 		t.Errorf("same failing-set should be debounced, got %+v", got)
 	}
 	changed := &JobStore{Jobs: map[string]Job{"7": {Number: 7, Kind: "ci", State: JobRetried, FailSig: "a"}}}
-	if got := a.EligibleJobs(rm, changed, nil, now); len(got) != 1 {
+	if got := a.EligibleJobs(rm, changed, nil, nil, now); len(got) != 1 {
 		t.Errorf("changed failing-set should re-dispatch, got %+v", got)
 	}
 	active := &JobStore{Jobs: map[string]Job{"7": {Number: 7, Kind: "ci", State: JobRunning, FailSig: "a"}}}
-	if got := a.EligibleJobs(rm, active, nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(rm, active, nil, nil, now); len(got) != 0 {
 		t.Errorf("active job should block, got %+v", got)
 	}
 	both := RenderModel{DirtySelf: []int{7}, CIFailures: []CIFailure{{Number: 7, Checks: []string{"a"}}}}
-	if got := a.EligibleJobs(both, &JobStore{Jobs: map[string]Job{}}, nil, now); len(got) != 1 || got[0].Kind != "rebase" {
+	if got := a.EligibleJobs(both, &JobStore{Jobs: map[string]Job{}}, nil, nil, now); len(got) != 1 || got[0].Kind != "rebase" {
 		t.Errorf("rebase should win over ci for same PR, got %+v", got)
 	}
 	a1 := newTestApp(t.TempDir())
 	a1.AutoFix = "confirm"
 	a1.MaxJobs = 1
 	cap1 := RenderModel{DirtySelf: []int{1}, CIFailures: []CIFailure{{Number: 2, Checks: []string{"a"}}}}
-	if got := a1.EligibleJobs(cap1, &JobStore{Jobs: map[string]Job{}}, nil, now); len(got) != 1 {
+	if got := a1.EligibleJobs(cap1, &JobStore{Jobs: map[string]Job{}}, nil, nil, now); len(got) != 1 {
 		t.Errorf("MaxJobs=1 should yield 1 intent, got %+v", got)
 	}
 }
@@ -121,7 +121,7 @@ func TestCIOffDisablesDispatch(t *testing.T) {
 	a.AutoFix = "off"
 	a.MaxJobs = 2
 	rm := RenderModel{CIFailures: []CIFailure{{Number: 7, Checks: []string{"a"}}}}
-	if got := a.EligibleJobs(rm, &JobStore{Jobs: map[string]Job{}}, nil, time.Now()); got != nil {
+	if got := a.EligibleJobs(rm, &JobStore{Jobs: map[string]Job{}}, nil, nil, time.Now()); got != nil {
 		t.Errorf("AUTOFIX=off must not dispatch CI, got %+v", got)
 	}
 }

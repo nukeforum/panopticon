@@ -97,46 +97,46 @@ func TestEligibleJobsAfterAutoClear(t *testing.T) {
 
 	// Lingering feedback signal with no new human activity -> no new session.
 	stale := RenderModel{FeedbackSelf: []int{7}, OthersActivityAt: map[int]string{7: "2026-10-01T09:00:00Z"}}
-	if got := a.EligibleJobs(stale, store(fb), nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(stale, store(fb), nil, nil, now); len(got) != 0 {
 		t.Errorf("feedback with no activity since the cleared job must not re-dispatch, got %+v", got)
 	}
-	if got := a.EligibleJobs(RenderModel{FeedbackSelf: []int{7}}, store(fb), nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(RenderModel{FeedbackSelf: []int{7}}, store(fb), nil, nil, now); len(got) != 0 {
 		t.Errorf("feedback with no human activity at all must not re-dispatch, got %+v", got)
 	}
 	// New human feedback after that job started -> a fresh session.
 	fresh := RenderModel{FeedbackSelf: []int{7}, OthersActivityAt: map[int]string{7: "2026-10-01T11:30:00Z"}}
-	if got := a.EligibleJobs(fresh, store(fb), nil, now); len(got) != 1 || got[0].Kind != "feedback" {
+	if got := a.EligibleJobs(fresh, store(fb), nil, nil, now); len(got) != 1 || got[0].Kind != "feedback" {
 		t.Errorf("new feedback after the cleared job should dispatch, got %+v", got)
 	}
 	// A cleared REBASE memo never holds off feedback (it did not address feedback).
 	rb := ClearedJob{Kind: "rebase", State: JobPushed, StartedAt: "2026-10-01T10:00:00Z", ClearedAt: "2026-10-01T11:00:00Z"}
-	if got := a.EligibleJobs(stale, store(rb), nil, now); len(got) != 1 || got[0].Kind != "feedback" {
+	if got := a.EligibleJobs(stale, store(rb), nil, nil, now); len(got) != 1 || got[0].Kind != "feedback" {
 		t.Errorf("rebase memo must not block feedback, got %+v", got)
 	}
 
 	// ci: a noop on the same signature blocks; a pushed fix or a new signature does not.
 	ciRM := RenderModel{CIFailures: []CIFailure{{Number: 7, Checks: []string{"b", "a"}}}}
-	if got := a.EligibleJobs(ciRM, store(ClearedJob{Kind: "ci", State: JobNoop, FailSig: "a,b"}), nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(ciRM, store(ClearedJob{Kind: "ci", State: JobNoop, FailSig: "a,b"}), nil, nil, now); len(got) != 0 {
 		t.Errorf("noop ci on same signature must not re-triage, got %+v", got)
 	}
-	if got := a.EligibleJobs(ciRM, store(ClearedJob{Kind: "ci", State: JobPushed, FailSig: "a,b"}), nil, now); len(got) != 1 {
+	if got := a.EligibleJobs(ciRM, store(ClearedJob{Kind: "ci", State: JobPushed, FailSig: "a,b"}), nil, nil, now); len(got) != 1 {
 		t.Errorf("pushed ci fix should allow re-triage on the new head, got %+v", got)
 	}
-	if got := a.EligibleJobs(ciRM, store(ClearedJob{Kind: "ci", State: JobNoop, FailSig: "a"}), nil, now); len(got) != 1 {
+	if got := a.EligibleJobs(ciRM, store(ClearedJob{Kind: "ci", State: JobNoop, FailSig: "a"}), nil, nil, now); len(got) != 1 {
 		t.Errorf("a changed signature should re-triage, got %+v", got)
 	}
 
 	// rebase: a noop debounces from the clear; a pushed rebase does not.
 	dirty := RenderModel{DirtySelf: []int{7}}
 	recent := ClearedJob{Kind: "rebase", State: JobNoop, ClearedAt: now.Add(-5 * time.Minute).Format(time.RFC3339)}
-	if got := a.EligibleJobs(dirty, store(recent), nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(dirty, store(recent), nil, nil, now); len(got) != 0 {
 		t.Errorf("recent noop rebase should debounce, got %+v", got)
 	}
 	old := ClearedJob{Kind: "rebase", State: JobNoop, ClearedAt: now.Add(-2 * time.Hour).Format(time.RFC3339)}
-	if got := a.EligibleJobs(dirty, store(old), nil, now); len(got) != 1 {
+	if got := a.EligibleJobs(dirty, store(old), nil, nil, now); len(got) != 1 {
 		t.Errorf("old noop rebase should re-dispatch, got %+v", got)
 	}
-	if got := a.EligibleJobs(dirty, store(rb), nil, now); len(got) != 1 || got[0].Kind != "rebase" {
+	if got := a.EligibleJobs(dirty, store(rb), nil, nil, now); len(got) != 1 || got[0].Kind != "rebase" {
 		t.Errorf("pushed rebase memo should not block a new rebase, got %+v", got)
 	}
 }

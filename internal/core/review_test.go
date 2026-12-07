@@ -67,13 +67,13 @@ func TestEligibleJobsReviewDispatch(t *testing.T) {
 	empty := func() *JobStore { return &JobStore{Jobs: map[string]Job{}} }
 	rm := RenderModel{ReviewOthers: []ReviewCandidate{{Number: 88, LastCommitAt: "2026-10-01T11:00:00Z"}}}
 
-	got := a.EligibleJobs(rm, empty(), nil, now)
+	got := a.EligibleJobs(rm, empty(), nil, nil, now)
 	if len(got) != 1 || got[0].Number != 88 || got[0].Kind != "review" {
 		t.Fatalf("review dispatch wrong: %+v", got)
 	}
 
 	a.AutoFix = "off"
-	if got := a.EligibleJobs(rm, empty(), nil, now); got != nil {
+	if got := a.EligibleJobs(rm, empty(), nil, nil, now); got != nil {
 		t.Errorf("AUTOFIX=off must not dispatch a review, got %+v", got)
 	}
 	a.AutoFix = "confirm"
@@ -81,18 +81,18 @@ func TestEligibleJobsReviewDispatch(t *testing.T) {
 	// auto-review off stops reviews only: a SELF job in the same cycle still dispatches.
 	a.AutoReview = false
 	mixed := RenderModel{FeedbackSelf: []int{3}, ReviewOthers: rm.ReviewOthers}
-	if got := a.EligibleJobs(mixed, empty(), nil, now); len(got) != 1 || got[0].Number != 3 || got[0].Kind != "feedback" {
+	if got := a.EligibleJobs(mixed, empty(), nil, nil, now); len(got) != 1 || got[0].Number != 3 || got[0].Kind != "feedback" {
 		t.Errorf("auto-review off must skip the review but keep the SELF job, got %+v", got)
 	}
 	a.AutoReview = true
 
-	if got := a.EligibleJobs(rm, empty(), map[int]bool{88: true}, now); len(got) != 0 {
+	if got := a.EligibleJobs(rm, empty(), map[int]bool{88: true}, nil, now); len(got) != 0 {
 		t.Errorf("a held PR must not get a review, got %+v", got)
 	}
 
 	for _, st := range []JobState{JobRunning, JobReadyReview, JobNeedsInput} {
 		active := &JobStore{Jobs: map[string]Job{"88": {Number: 88, Kind: "review", State: st}}}
-		if got := a.EligibleJobs(rm, active, nil, now); len(got) != 0 {
+		if got := a.EligibleJobs(rm, active, nil, nil, now); len(got) != 0 {
 			t.Errorf("an active (%s) review job must block another, got %+v", st, got)
 		}
 	}
@@ -102,22 +102,22 @@ func TestEligibleJobsReviewDispatch(t *testing.T) {
 		return &JobStore{Jobs: map[string]Job{"88": {Number: 88, Kind: "review", State: JobFailed,
 			UpdatedAt: at.UTC().Format(time.RFC3339)}}}
 	}
-	if got := a.EligibleJobs(rm, failed(now), nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(rm, failed(now), nil, nil, now); len(got) != 0 {
 		t.Errorf("a just-failed review must be debounced, got %+v", got)
 	}
-	if got := a.EligibleJobs(rm, failed(now.Add(-2*time.Hour)), nil, now); len(got) != 1 || got[0].Kind != "review" {
+	if got := a.EligibleJobs(rm, failed(now.Add(-2*time.Hour)), nil, nil, now); len(got) != 1 || got[0].Kind != "review" {
 		t.Errorf("an old failed review should re-dispatch, got %+v", got)
 	}
 
 	// SELF kinds take the free slots first, whatever the PR numbers.
 	a.MaxJobs = 1
 	both := RenderModel{FeedbackSelf: []int{3}, ReviewOthers: []ReviewCandidate{{Number: 88, LastCommitAt: "x"}}}
-	if got := a.EligibleJobs(both, empty(), nil, now); len(got) != 1 || got[0].Number != 3 || got[0].Kind != "feedback" {
+	if got := a.EligibleJobs(both, empty(), nil, nil, now); len(got) != 1 || got[0].Number != 3 || got[0].Kind != "feedback" {
 		t.Errorf("MaxJobs=1 must go to the SELF feedback job, got %+v", got)
 	}
 	// A slot already taken leaves none for a review.
 	busy := &JobStore{Jobs: map[string]Job{"5": {Number: 5, Kind: "rebase", State: JobRunning}}}
-	if got := a.EligibleJobs(rm, busy, nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(rm, busy, nil, nil, now); len(got) != 0 {
 		t.Errorf("a review must respect the MaxJobs cap, got %+v", got)
 	}
 }
@@ -135,19 +135,19 @@ func TestEligibleJobsReviewAfterAutoClear(t *testing.T) {
 	memo := ClearedJob{Kind: "review", State: JobNoop, StartedAt: "2026-10-01T10:00:00Z", ClearedAt: "2026-10-01T11:00:00Z"}
 
 	// The commit the cleared job already looked at -> no new session.
-	if got := a.EligibleJobs(review("2026-10-01T09:00:00Z"), store(memo), nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(review("2026-10-01T09:00:00Z"), store(memo), nil, nil, now); len(got) != 0 {
 		t.Errorf("no commit since the cleared review must not re-dispatch, got %+v", got)
 	}
-	if got := a.EligibleJobs(review("2026-10-01T10:00:00Z"), store(memo), nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(review("2026-10-01T10:00:00Z"), store(memo), nil, nil, now); len(got) != 0 {
 		t.Errorf("a commit at the job's own start must not re-dispatch, got %+v", got)
 	}
 	// A commit after that job started -> a fresh review.
-	if got := a.EligibleJobs(review("2026-10-01T11:30:00Z"), store(memo), nil, now); len(got) != 1 || got[0].Kind != "review" {
+	if got := a.EligibleJobs(review("2026-10-01T11:30:00Z"), store(memo), nil, nil, now); len(got) != 1 || got[0].Kind != "review" {
 		t.Errorf("a newer commit should re-dispatch the review, got %+v", got)
 	}
 	// Another kind's memo does not hold off a review.
 	fb := ClearedJob{Kind: "feedback", State: JobPushed, StartedAt: "2026-10-01T10:00:00Z"}
-	if got := a.EligibleJobs(review("2026-10-01T09:00:00Z"), store(fb), nil, now); len(got) != 1 {
+	if got := a.EligibleJobs(review("2026-10-01T09:00:00Z"), store(fb), nil, nil, now); len(got) != 1 {
 		t.Errorf("a feedback memo must not block a review, got %+v", got)
 	}
 }

@@ -303,3 +303,50 @@ func TestManualStartHeldRefusedForcedByG(t *testing.T) {
 		t.Fatalf("G should force-start a session for a held PR, got %d", len(m.muxSessions))
 	}
 }
+
+// TestDispatchWaitsForLeasedWorktree: a PR whose worktree another process is working in
+// gets no session and its row says the job waits; a free PR still starts. Once the
+// lease is gone the waiting PR starts on the next dispatch.
+func TestDispatchWaitsForLeasedWorktree(t *testing.T) {
+	a, _ := seedMuxApp(t, "sleep 30")
+	a.AutoFix, a.MaxJobs = "confirm", 2
+	m := NewModel(a, 0, 600)
+	m.width, m.height = 120, 40
+	m.cached = core.RenderModel{DirtySelf: []int{37, 38}, Table1: []core.Row{
+		{Number: 37, Title: "busy", URL: "u", Branch: "b37"},
+		{Number: 38, Title: "free", URL: "u", Branch: "b38"},
+	}}
+	m.worktrees = map[string]string{"b37": "/w/37", "b38": "/w/38"}
+	m.leases = map[string]string{"/w/37": "process cwd: 11:claude"}
+	defer func() {
+		for _, s := range m.muxSessions {
+			s.close()
+		}
+	}()
+
+	(&m).dispatchJobs()
+	if _, ok := m.jobs.Get(37); ok {
+		t.Errorf("#37's worktree is leased: no job should start")
+	}
+	if j, ok := m.jobs.Get(38); !ok || j.State != core.JobRunning {
+		t.Errorf("#38's worktree is free: its job should start, got ok=%v %+v", ok, j)
+	}
+	if got := m.leaseWaits[37]; got != "process cwd: 11:claude" {
+		t.Errorf("#37 should be noted as waiting with the lease reason, got %q", got)
+	}
+	if _, ok := m.leaseWaits[38]; ok {
+		t.Errorf("#38 is not waiting")
+	}
+	if r := m.render(); !strings.Contains(r, "busy, job waits: process cwd: 11:claude") {
+		t.Errorf("the row should say the job waits for the worktree:\n%s", r)
+	}
+
+	m.leases = nil
+	(&m).dispatchJobs()
+	if j, ok := m.jobs.Get(37); !ok || j.State != core.JobRunning {
+		t.Errorf("once the worktree is free #37's job should start, got ok=%v %+v", ok, j)
+	}
+	if len(m.leaseWaits) != 0 {
+		t.Errorf("nothing waits once the lease is gone, got %v", m.leaseWaits)
+	}
+}

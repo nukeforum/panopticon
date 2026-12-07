@@ -84,6 +84,17 @@ func ProcessCwds() []Proc {
 	return ParseLsof(out)
 }
 
+// HoldersOf returns "pid:command" for each of procs whose cwd is path or inside it.
+func HoldersOf(path string, procs []Proc) []string {
+	var out []string
+	for _, pr := range procs {
+		if pr.Cwd == path || strings.HasPrefix(pr.Cwd, path+"/") {
+			out = append(out, pr.PID+":"+pr.Command)
+		}
+	}
+	return out
+}
+
 // PR is the subset of `gh pr list --json` this package reads.
 type PR struct {
 	HeadRefName string    `json:"headRefName"`
@@ -178,11 +189,7 @@ func (s *Scanner) one(repo, base string, e Entry, admins map[string]string,
 	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
 		f.Missing = true
 	}
-	for _, pr := range s.Procs {
-		if pr.Cwd == p || strings.HasPrefix(pr.Cwd, p+"/") {
-			f.Holders = append(f.Holders, pr.PID+":"+pr.Command)
-		}
-	}
+	f.Holders = HoldersOf(p, s.Procs)
 	f.LastActivity = latest(adminActivity(admins[p]), s.transcript(p), subagents[filepath.Base(p)])
 	if f.Missing || f.Prunable {
 		return f

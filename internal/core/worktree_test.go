@@ -3,7 +3,10 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+
+	"panopticon/internal/wtstatus"
 )
 
 // TestParseWorktreePorcelain covers the branch->path extraction: a checked-out
@@ -98,5 +101,44 @@ func TestExpandHome(t *testing.T) {
 	abs := filepath.Join(home, "projs", "android")
 	if got := ExpandHome(AbbrevHome(abs)); got != abs {
 		t.Errorf("round-trip failed: %q -> %q", abs, got)
+	}
+}
+
+// TestWorktreeLeases: a worktree is leased when a process other than self has its cwd in
+// it (or below it), or when it is git-worktree-locked. A sibling path sharing a prefix
+// is not "inside", self alone does not lease, and a free worktree is absent.
+func TestWorktreeLeases(t *testing.T) {
+	t.Setenv("PANOPTICON_WORKTREE_CMD", `printf '%s\n' \
+		'worktree /w/main' 'branch refs/heads/develop' '' \
+		'worktree /w/a' 'branch refs/heads/a' '' \
+		'worktree /w/ab' 'branch refs/heads/ab' '' \
+		'worktree /w/locked' 'branch refs/heads/l' 'locked' '' \
+		'worktree /w/mine' 'branch refs/heads/m' '' \
+		'worktree /w/free' 'branch refs/heads/f' ''`)
+	procs := func() []wtstatus.Proc {
+		return []wtstatus.Proc{
+			{PID: "11", Command: "claude", Cwd: "/w/a/app/src"},
+			{PID: "99", Command: "panopticon", Cwd: "/w/mine"},
+			{PID: "12", Command: "zsh", Cwd: "/elsewhere"},
+		}
+	}
+	got := WorktreeLeases("", procs, "99")
+	want := map[string]string{
+		"/w/a":      "process cwd: 11:claude",
+		"/w/locked": "locked with git worktree lock",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("leases =\n %v\nwant\n %v", got, want)
+	}
+
+	t.Setenv("PANOPTICON_WORKTREE_CMD", `printf '%s\n' 'worktree /w/a' 'branch refs/heads/a' ''`)
+	if got := WorktreeLeases("", func() []wtstatus.Proc { return nil }, "99"); got != nil {
+		t.Errorf("nothing in use should yield nil, got %v", got)
+	}
+
+	os.Unsetenv("PANOPTICON_WORKTREE_CMD")
+	called := false
+	if got := WorktreeLeases("", func() []wtstatus.Proc { called = true; return nil }, "99"); got != nil || called {
+		t.Errorf("no clone: want nil without reading the process table, got %v (read=%v)", got, called)
 	}
 }

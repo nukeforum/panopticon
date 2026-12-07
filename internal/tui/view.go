@@ -214,6 +214,7 @@ func (m Model) buildFrame() (header, body []string, cursorRows []int) {
 		jiraPending:  m.jira.Pending(),
 		worktrees:    m.worktrees,
 		wtStatus:     m.wtStatus,
+		leaseWaits:   m.leaseWaits,
 	})
 }
 

@@ -53,7 +53,7 @@ func TestEligibleJobsFeedbackDispatch(t *testing.T) {
 
 	// CHANGES_REQUESTED-only PR -> one feedback intent.
 	rm := RenderModel{FeedbackSelf: []int{7}}
-	got := a.EligibleJobs(rm, &JobStore{Jobs: map[string]Job{}}, nil, now)
+	got := a.EligibleJobs(rm, &JobStore{Jobs: map[string]Job{}}, nil, nil, now)
 	if len(got) != 1 || got[0].Kind != "feedback" || got[0].Number != 7 {
 		t.Fatalf("feedback dispatch wrong: %+v", got)
 	}
@@ -62,25 +62,25 @@ func TestEligibleJobsFeedbackDispatch(t *testing.T) {
 	aOff := newTestApp(t.TempDir())
 	aOff.AutoFix = "off"
 	aOff.MaxJobs = 2
-	if got := aOff.EligibleJobs(rm, &JobStore{Jobs: map[string]Job{}}, nil, now); got != nil {
+	if got := aOff.EligibleJobs(rm, &JobStore{Jobs: map[string]Job{}}, nil, nil, now); got != nil {
 		t.Errorf("AUTOFIX=off must not dispatch feedback, got %+v", got)
 	}
 
 	// A PR that is BOTH DIRTY and needs feedback -> exactly one intent, and rebase wins.
 	both := RenderModel{DirtySelf: []int{7}, FeedbackSelf: []int{7}}
-	if got := a.EligibleJobs(both, &JobStore{Jobs: map[string]Job{}}, nil, now); len(got) != 1 || got[0].Kind != "rebase" {
+	if got := a.EligibleJobs(both, &JobStore{Jobs: map[string]Job{}}, nil, nil, now); len(got) != 1 || got[0].Kind != "rebase" {
 		t.Errorf("rebase must win over feedback for same PR (one intent): %+v", got)
 	}
 
 	// ci wins over feedback for the same PR.
 	ciWins := RenderModel{CIFailures: []CIFailure{{Number: 7, Checks: []string{"a"}}}, FeedbackSelf: []int{7}}
-	if got := a.EligibleJobs(ciWins, &JobStore{Jobs: map[string]Job{}}, nil, now); len(got) != 1 || got[0].Kind != "ci" {
+	if got := a.EligibleJobs(ciWins, &JobStore{Jobs: map[string]Job{}}, nil, nil, now); len(got) != 1 || got[0].Kind != "ci" {
 		t.Errorf("ci must win over feedback for same PR: %+v", got)
 	}
 
 	// active job blocks feedback re-dispatch.
 	active := &JobStore{Jobs: map[string]Job{"7": {Number: 7, Kind: "feedback", State: JobRunning}}}
-	if got := a.EligibleJobs(rm, active, nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(rm, active, nil, nil, now); len(got) != 0 {
 		t.Errorf("active feedback job should block re-dispatch, got %+v", got)
 	}
 
@@ -89,7 +89,7 @@ func TestEligibleJobsFeedbackDispatch(t *testing.T) {
 	a1.AutoFix = "confirm"
 	a1.MaxJobs = 1
 	cap1 := RenderModel{DirtySelf: []int{1}, FeedbackSelf: []int{2}}
-	if got := a1.EligibleJobs(cap1, &JobStore{Jobs: map[string]Job{}}, nil, now); len(got) != 1 || got[0].Number != 1 {
+	if got := a1.EligibleJobs(cap1, &JobStore{Jobs: map[string]Job{}}, nil, nil, now); len(got) != 1 || got[0].Number != 1 {
 		t.Errorf("MaxJobs=1 should yield 1 intent (rebase for #1), got %+v", got)
 	}
 }
@@ -104,13 +104,13 @@ func TestEligibleJobsFeedbackTerminalDebounce(t *testing.T) {
 	// A recently-terminal feedback job is NOT re-dispatched while the PR still shows feedback.
 	recent := &JobStore{Jobs: map[string]Job{"7": {Number: 7, Kind: "feedback", State: JobPushed,
 		UpdatedAt: now.UTC().Format(time.RFC3339)}}}
-	if got := a.EligibleJobs(rm, recent, nil, now); len(got) != 0 {
+	if got := a.EligibleJobs(rm, recent, nil, nil, now); len(got) != 0 {
 		t.Errorf("recent terminal feedback job should be debounced, got %+v", got)
 	}
 	// After the backoff window it re-dispatches.
 	old := &JobStore{Jobs: map[string]Job{"7": {Number: 7, Kind: "feedback", State: JobPushed,
 		UpdatedAt: now.Add(-2 * time.Hour).UTC().Format(time.RFC3339)}}}
-	if got := a.EligibleJobs(rm, old, nil, now); len(got) != 1 || got[0].Kind != "feedback" {
+	if got := a.EligibleJobs(rm, old, nil, nil, now); len(got) != 1 || got[0].Kind != "feedback" {
 		t.Errorf("old terminal feedback job should re-dispatch, got %+v", got)
 	}
 }

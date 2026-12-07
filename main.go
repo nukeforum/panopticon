@@ -194,7 +194,9 @@ newer commit before the PR is reviewed again.
 A HELD PR (h in the SELF panel) and a DRAFT PR are skipped entirely — no rebase, ci,
 or feedback job is ever dispatched for them regardless of updates, and they are not
 added to the merge queue (beg and notifications still work). Explicit holds persist in
-$PANOPTICON_DIR/holds.json; drafts are auto-held without an entry.
+$PANOPTICON_DIR/holds.json; drafts are auto-held without an entry. A PR whose worktree
+is leased (another process has its cwd inside it, or it is git-worktree-locked) gets no
+job until the worktree is free; its row says the job waits.
 A job is an INTERACTIVE watched session (claude --session-id <uuid> "<seed>"), so there
 is NO unattended auto-push in the default mode: PANOPTICON_AUTOFIX = off (no auto-create)
 | confirm (default; the seed tells the session to PREPARE the change and STOP before

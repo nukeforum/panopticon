@@ -41,6 +41,7 @@ type collectDoneMsg struct {
 	approvedSelf []int             // SELF PRs now APPROVED — the beg-clear trigger set
 	mergedSelf   []core.DispRec    // SELF PRs that merged this tick — the Jira-update trigger set
 	worktrees    map[string]string // branch -> worktree path (from the configured clone)
+	leases       map[string]string // worktree path -> why it is leased (core.WorktreeLeases)
 	err          error
 	reason       string
 }
@@ -96,6 +97,12 @@ type Model struct {
 	// when no clone is configured / git is unavailable; a branch with no entry renders
 	// "(no worktree)" on its SELF row's second line.
 	worktrees map[string]string
+	// leases maps each leased worktree path to why (core.WorktreeLeases), refreshed with
+	// worktrees. dispatchJobs starts no job for a PR whose worktree is leased.
+	leases map[string]string
+	// leaseWaits maps a PR that would have started a job this cycle, but whose worktree
+	// is leased, to the lease reason; its SELF row's worktree line says the job waits.
+	leaseWaits map[int]string
 	// wtStatus maps each SELF worktree path to its wtstatus verdict, refreshed by the
 	// worktreeStatusCmd each successful gather starts.
 	wtStatus map[string]wtstatus.Verdict
@@ -348,7 +355,8 @@ func (m Model) collectCmd() tea.Cmd {
 		mc := app.ComputeMergedClosed(facts.PRs, st)
 		rm := core.Derive(facts, st, mc)
 		return collectDoneMsg{rm: rm, newStored: core.StateToPrior(rm.State), approvedSelf: core.ApprovedSelfPRs(facts),
-			mergedSelf: core.MergedSelf(mc, st), worktrees: core.WorktreeMap(app.ClonePath)}
+			mergedSelf: core.MergedSelf(mc, st), worktrees: core.WorktreeMap(app.ClonePath),
+			leases: core.WorktreeLeases(app.ClonePath, wtstatus.ProcessCwds, strconv.Itoa(os.Getpid()))}
 	}
 }
 
@@ -612,6 +620,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			(&m).syncDropped()
 			cmds = append(cmds, (&m).recordMerged(msg.mergedSelf)...)
 			m.worktrees = msg.worktrees
+			m.leases = msg.leases
 			if c := worktreeStatusCmd(m.app.ClonePath, msg.worktrees, msg.rm.Table1); c != nil {
 				cmds = append(cmds, c)
 			}

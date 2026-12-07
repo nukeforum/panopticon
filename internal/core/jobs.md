@@ -34,6 +34,18 @@ holds persist in `$PANOPTICON_DIR/holds.json` (atomic write, mirroring
 Both `watch` (live store) and `poll` (loads `holds.json` from disk) honor the
 hold. A held or draft SELF row is marked **✋**.
 
+**A PR whose worktree is leased waits.** Before dispatching, `watch` checks
+the PR's worktree (its branch's entry in `git worktree list` in the clone).
+It is *leased* when a process other than `watch` itself has its cwd inside it
+(one `lsof -d cwd` read per refresh, the same signal as the worktree status
+`in-use` state), or when it is locked with `git worktree lock`. A leased PR
+gets no job of any kind that tick, and takes no `MaxJobs` slot. Nothing is
+recorded, so it is considered again on the next tick and starts once the
+worktree is free. Its SELF row's worktree line reads `· busy, job waits:
+<reason>`. A manual start (`g` / `G`) is not affected. Recent activity alone
+(the 2-hour part of `in-use`) does not lease a worktree. Neither does a missing
+clone: with no clone configured nothing is ever leased.
+
 **Delegated workspace — panopticon runs no git.** panopticon does not
 reimplement git mechanics. It hands the session a high-level task + context
 (repo `owner/name`, PR number, the failure specifics) and instructs it to

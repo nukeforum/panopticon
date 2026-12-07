@@ -449,6 +449,6 @@ jira.go         Jira updates for merged SELF PRs: jira.json store, [KEY] extract
 mergequeue.go   merge queue for approved develop PRs: queueReady, queue.json attempt log, EligibleEnqueue, EnqueuePR (enqueuePullRequest pinned to the head commit)
 chat.go         per-job Q&A transcript store (AppendChat), used by the beg send path
 jobs_cmd.go     jobs / cancel CLI subcommands + JobGlyph
-worktree.go     branch -> worktree path map (via wtstatus.ParsePorcelain) + ~/home path abbreviation/expansion
+worktree.go     branch -> worktree path map and worktree leases (via wtstatus.ParsePorcelain / HoldersOf) + ~/home path abbreviation/expansion
 rexmux.go       Rex CLI driver for the rex mux backend: ResolveMuxBackend, RexMux (Launch/Push/Close/Focus/BlockAlive/EnsureSession/In), child_exited parsing + WatchExits
 ```

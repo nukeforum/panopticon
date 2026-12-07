@@ -14,12 +14,27 @@ import (
 // drafts, MaxJobs and per-PR priority — but instead of a headless `claude -p` run each
 // intent becomes an interactive muxed session (Phase 2): the session is added to the
 // registry WITHOUT switching activeTab (queue + badge; attentionCount surfaces it on both
-// tab labels). AUTOFIX=off dispatches nothing.
+// tab labels). AUTOFIX=off dispatches nothing. A PR whose worktree is leased (another
+// process is working in it) is skipped this cycle and noted in leaseWaits.
 func (m *Model) dispatchJobs() []tea.Cmd {
+	m.leaseWaits = nil
 	if m.app.AutoFix == "off" {
 		return nil
 	}
-	todo := m.app.EligibleJobs(m.cached, m.jobs, m.holds.HeldSet(), time.Now())
+	now := time.Now()
+	held := m.holds.HeldSet()
+	leased, why := m.leasedPRs()
+	if len(leased) > 0 {
+		for _, in := range m.app.EligibleJobs(m.cached, m.jobs, held, nil, now) {
+			if leased[in.Number] {
+				if m.leaseWaits == nil {
+					m.leaseWaits = map[int]string{}
+				}
+				m.leaseWaits[in.Number] = why[in.Number]
+			}
+		}
+	}
+	todo := m.app.EligibleJobs(m.cached, m.jobs, held, leased, now)
 	if len(todo) == 0 {
 		return nil
 	}
@@ -29,6 +44,27 @@ func (m *Model) dispatchJobs() []tea.Cmd {
 	}
 	_ = m.app.SaveJobs(m.jobs)
 	return cmds
+}
+
+// leasedPRs returns the PRs (SELF rows and re-review candidates) whose worktree is
+// leased, and each one's lease reason.
+func (m *Model) leasedPRs() (map[int]bool, map[int]string) {
+	if len(m.leases) == 0 {
+		return nil, nil
+	}
+	leased, why := map[int]bool{}, map[int]string{}
+	check := func(n int, branch string) {
+		if r := m.leases[m.worktrees[branch]]; r != "" {
+			leased[n], why[n] = true, r
+		}
+	}
+	for _, r := range m.cached.Table1 {
+		check(r.Number, r.Branch)
+	}
+	for _, r := range m.cached.ReviewOthers {
+		check(r.Number, r.Branch)
+	}
+	return leased, why
 }
 
 // createJobSession creates a background interactive muxed session for one job intent: a

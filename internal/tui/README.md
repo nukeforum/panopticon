@@ -55,9 +55,11 @@ classifies just those worktrees (the [worktree status](../wtstatus/README.md)
 scan, limited to the SELF rows' paths, with each row's open PR standing in for
 the `gh` lookup) and appends the state: `· in-use: process cwd: 812:claude`,
 `· wip: 3 uncommitted file(s)`, or a bare `· parked`. Until the first result
-arrives, the line shows the path alone. It runs separately because `git status`
-in a large repo's worktrees takes seconds, and the PR refresh shouldn't wait
-for it.
+arrives, the line shows the path alone. When the PR's job is waiting because
+another process is working in its worktree ([leased](../core/jobs.md)), the
+state is replaced by `· busy, job waits: process cwd: 812:claude`. The
+classification runs separately because `git status` in a large repo's
+worktrees takes seconds, and the PR refresh shouldn't wait for it.
 
 **Two-level cursor.** In **SECTION focus** (no collapsible open) `↑`/`↓`
 (`k`/`j`) move the section highlight and `→`/`enter` enters **ROW focus** on

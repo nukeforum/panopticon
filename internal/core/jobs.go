@@ -380,7 +380,11 @@ func ciEligible(j Job, exists bool, sig string) bool {
 // set (watch passes the loaded holds; poll loads them from disk), and drafts are
 // derived here from rm.Table1 (a draft is always auto-held). Holding also keeps a PR
 // out of the merge queue (EligibleEnqueue); beg and notifications are unaffected.
-func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held map[int]bool, now time.Time) []JobIntent {
+//
+// A PR in leased (its worktree is in use by another process: WorktreeLeases) is skipped
+// for every kind too, but only for this cycle: nothing is recorded, so it is considered
+// again on the next tick and starts once the worktree is free. It takes no MaxJobs slot.
+func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]bool, now time.Time) []JobIntent {
 	if a.AutoFix == "off" {
 		return nil
 	}
@@ -392,7 +396,7 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held map[int]bool, now t
 			draftSelf[r.Number] = true
 		}
 	}
-	skip := func(n int) bool { return held[n] || draftSelf[n] }
+	skip := func(n int) bool { return held[n] || draftSelf[n] || leased[n] }
 	blocked := func(n int, kind, sig, commitAt string) bool {
 		c, ok := s.Cleared[itoa(n)]
 		return ok && clearedBlocks(c, kind, sig, rm.OthersActivityAt[n], commitAt, now)
@@ -470,7 +474,7 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held map[int]bool, now t
 			return out
 		}
 		n := rc.Number
-		if emitted[n] || held[n] {
+		if emitted[n] || held[n] || leased[n] {
 			continue
 		}
 		j, exists := s.Get(n)
