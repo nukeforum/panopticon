@@ -1,6 +1,8 @@
 package atc
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -380,5 +382,117 @@ func TestGitRemoverForgetsAWorktreeMovedToAnotherBranch(t *testing.T) {
 	outcome, why := g.remover(3 * time.Hour).remove(w)
 	if outcome != mergedDropped || !strings.Contains(why, `"next"`) || !exists(w.Path) {
 		t.Errorf("a worktree reused for other work is left alone and forgotten: %d %q", outcome, why)
+	}
+}
+
+// abandon stands in for a `git worktree remove` that fails partway: git has dropped the
+// worktree, and part of its folder is still there.
+func (g *gitRepo) abandon(w MergedWorktree) func([]wtstatus.Step, wtstatus.Recheck, io.Writer) (int, int) {
+	return func(_ []wtstatus.Step, _ wtstatus.Recheck, log io.Writer) (int, int) {
+		for _, path := range []string{filepath.Join(w.Path, ".git"), filepath.Join(g.repo, ".git", "worktrees", filepath.Base(w.Path))} {
+			if err := os.RemoveAll(path); err != nil {
+				g.t.Fatal(err)
+			}
+		}
+		fmt.Fprintf(log, "  FAILED: exit status 255: error: failed to delete '%s': Directory not empty\n", w.Path)
+		return 0, 1
+	}
+}
+
+func TestGitRemoverFinishesARemovalGitAbandoned(t *testing.T) {
+	g := newGitRepo(t)
+	w := g.pushed("feature")
+	r := g.remover(3 * time.Hour)
+	r.apply = g.abandon(w)
+	outcome, why := r.remove(w)
+	if outcome != mergedRemoved || why != "finished after git stopped partway" {
+		t.Fatalf("outcome %d (%s), want removed", outcome, why)
+	}
+	if exists(w.Path) || g.git(g.repo, "branch", "--list", "feature") != "" {
+		t.Error("the leftover folder and the branch are gone")
+	}
+}
+
+func TestGitRemoverLeavesAFailedRemovalThatGitStillHas(t *testing.T) {
+	g := newGitRepo(t)
+	w := g.pushed("feature")
+	r := g.remover(3 * time.Hour)
+	r.apply = func(_ []wtstatus.Step, _ wtstatus.Recheck, log io.Writer) (int, int) {
+		fmt.Fprintln(log, "  FAILED: exit status 128: fatal: contains modified or untracked files")
+		return 0, 1
+	}
+	outcome, why := r.remove(w)
+	if outcome != mergedWaiting || !strings.Contains(why, "contains modified or untracked files") {
+		t.Errorf("outcome %d (%s), want waiting with git's reason", outcome, why)
+	}
+	if !exists(filepath.Join(w.Path, "feature.txt")) || g.git(g.repo, "branch", "--list", "feature") == "" {
+		t.Error("a worktree git refused to remove is not deleted behind its back")
+	}
+}
+
+func TestGitRemoverRetriesAFolderItCouldNotDelete(t *testing.T) {
+	g := newGitRepo(t)
+	w := g.pushed("feature")
+	locked := filepath.Join(w.Path, "locked")
+	write(t, filepath.Join(locked, "file.txt"), "x")
+	g.git(w.Path, "add", "locked")
+	g.git(w.Path, "commit", "-q", "-m", "locked")
+	g.git(w.Path, "push", "-q", "origin", "feature")
+	w.Head = g.git(w.Path, "rev-parse", "HEAD")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	r := g.remover(3 * time.Hour)
+	r.apply = g.abandon(w)
+	outcome, why := r.remove(w)
+	if outcome != mergedPartial || !strings.Contains(why, "could not be deleted") || !exists(locked) {
+		t.Fatalf("outcome %d (%s), want partial with the folder still there", outcome, why)
+	}
+	if g.git(g.repo, "branch", "--list", "feature") == "" {
+		t.Error("the branch stays until the folder is gone")
+	}
+
+	// Without the mark, the next sweep would not know this folder was a worktree.
+	if outcome, _ := g.remover(3 * time.Hour).remove(w); outcome != mergedDropped || !exists(locked) {
+		t.Errorf("an unmarked folder git does not know is left alone: %d", outcome)
+	}
+	os.Chmod(locked, 0o755)
+	w.Partial = true
+	if outcome, why := g.remover(3 * time.Hour).remove(w); outcome != mergedRemoved || exists(w.Path) || g.git(g.repo, "branch", "--list", "feature") != "" {
+		t.Errorf("the marked leftover is deleted at the next try: %d (%s)", outcome, why)
+	}
+}
+
+func TestGitRemoverLeavesAPartialFolderThatIsACheckoutAgain(t *testing.T) {
+	g := newGitRepo(t)
+	w := g.pushed("feature")
+	g.abandon(w)(nil, nil, io.Discard)
+	write(t, filepath.Join(w.Path, ".git"), "gitdir: elsewhere")
+	w.Partial = true
+	outcome, why := g.remover(3 * time.Hour).remove(w)
+	if outcome != mergedDropped || why != "it is a checkout again" || !exists(filepath.Join(w.Path, "feature.txt")) {
+		t.Errorf("outcome %d (%s), want dropped and untouched", outcome, why)
+	}
+}
+
+func TestSweepKeepsAPartialRemovalMarkedForTheNextTry(t *testing.T) {
+	e, _, r := mergedFixture(t)
+	r.outcome, r.why = mergedPartial, "git stopped partway and the rest could not be deleted: permission denied"
+	if err := e.NoteMerged([]MergedWorktree{merged(e, "alpha", 7)}); err != nil {
+		t.Fatal(err)
+	}
+	first, second := sweep(t, e), sweep(t, e)
+	list := e.loadMerged()
+	if len(list) != 1 || !list[0].Partial || list[0].Waiting != r.why {
+		t.Fatalf("it stays in line, marked: %+v", list)
+	}
+	if !strings.Contains(first, "CLEANUP could not finish removing alpha (PR #7), and will try again") || second != "" ||
+		strings.Count(events(t, e), `"event": "cleanup-merged-partial"`) != 1 {
+		t.Errorf("reported once:\n%q\n%q\n%s", first, second, events(t, e))
+	}
+	r.outcome, r.why = mergedRemoved, "finished after git stopped partway"
+	if out := sweep(t, e); !strings.Contains(out, "CLEANUP removed alpha (PR #7 merged): finished after git stopped partway") || inLine(e.loadMerged()) != "" {
+		t.Errorf("the next sweep finishes it and says how: %q", out)
 	}
 }

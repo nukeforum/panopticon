@@ -219,6 +219,14 @@ this off). It is the one thing ATC deletes on its own.
   work waits until you deal with it.
 - **Forgetting.** A worktree that has been moved to another branch, or is
   already gone, is dropped from the line untouched (`cleanup-merged-dropped`).
+- **A removal git abandons.** `git worktree remove` can fail partway
+  ("Directory not empty", seen under load) after it has already dropped the
+  worktree, leaving a plain folder git can no longer be asked to remove. The
+  sweep then deletes the rest of the folder and the branch itself. This
+  happens only for a worktree that had just passed every check, and never for
+  one git still has, or for a folder that has become a checkout again. If the
+  folder cannot be deleted either, it stays in line marked `partial`
+  (`cleanup-merged-partial`) and is tried again.
 - **Removal** is logged as `cleanup-merged` and printed as `CLEANUP removed`.
   The sweep does nothing while the full clean-up runs.
 

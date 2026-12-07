@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -27,6 +29,9 @@ type MergedWorktree struct {
 	// worktree where it is ("" before the first sweep).
 	Since   float64 `json:"since"`
 	Waiting string  `json:"waiting,omitempty"`
+	// Partial: git stopped partway through removing it, having already dropped it as a
+	// worktree; what is left is a plain folder that the next sweep deletes.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // Name is the worktree's folder name, which is how ATC knows a worktree.
@@ -38,6 +43,7 @@ const (
 	mergedWaiting mergedOutcome = iota // not now; try again
 	mergedRemoved                      // the worktree is gone
 	mergedDropped                      // no longer this pull request's worktree: forget it
+	mergedPartial                      // git dropped the worktree but its folder is still there
 )
 
 func (e *Env) loadMerged() []MergedWorktree {
@@ -127,12 +133,23 @@ func (e *Env) MergedSweep(out io.Writer) error {
 				F("free_gb", round1(float64(free)/gigabyte))); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "CLEANUP removed %s (PR #%d merged)\n", w.Name(), w.PR)
+			if strings.HasPrefix(r.why, "finished after") {
+				fmt.Fprintf(out, "CLEANUP removed %s (PR #%d merged): %s\n", w.Name(), w.PR, r.why)
+			} else {
+				fmt.Fprintf(out, "CLEANUP removed %s (PR #%d merged)\n", w.Name(), w.PR)
+			}
 		case mergedDropped:
 			if err := e.logEvent("cleanup-merged-dropped", F("worktree", w.Name()), F("pr", w.PR), F("why", r.why)); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "CLEANUP leaves %s (PR #%d) alone: %s\n", w.Name(), w.PR, r.why)
+		case mergedPartial:
+			if !w.Partial {
+				if err := e.logEvent("cleanup-merged-partial", F("worktree", w.Name()), F("pr", w.PR), F("why", r.why)); err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "CLEANUP could not finish removing %s (PR #%d), and will try again: %s\n", w.Name(), w.PR, r.why)
+			}
 		case mergedWaiting:
 			if w.Waiting == "" {
 				if err := e.logEvent("cleanup-merged-waiting", F("worktree", w.Name()), F("pr", w.PR), F("why", r.why)); err != nil {
@@ -147,11 +164,11 @@ func (e *Env) MergedSweep(out io.Writer) error {
 		var keep []MergedWorktree
 		for _, w := range e.loadMerged() {
 			r, tried := results[w.Path]
-			if tried && r.outcome != mergedWaiting {
+			if tried && (r.outcome == mergedRemoved || r.outcome == mergedDropped) {
 				continue
 			}
 			if tried {
-				w.Waiting = r.why
+				w.Waiting, w.Partial = r.why, r.outcome == mergedPartial
 			}
 			keep = append(keep, w)
 		}
@@ -191,6 +208,25 @@ type gitRemover struct {
 	now func() time.Time
 	// scanner is nil outside tests: each call then reads the live process table.
 	scanner *wtstatus.Scanner
+	// apply is wtstatus.Apply outside tests.
+	apply func([]wtstatus.Step, wtstatus.Recheck, io.Writer) (skipped, failed int)
+}
+
+// finish deletes what git left of a worktree it had already dropped, and the branch.
+// `git worktree remove` can fail after that point ("Directory not empty" under load),
+// and git then has no way to be asked again. It is only called for a worktree that
+// had just passed every check, so the folder holds nothing that is not in the merge.
+func (g gitRemover) finish(w MergedWorktree) (mergedOutcome, string) {
+	if _, err := os.Lstat(filepath.Join(w.Path, ".git")); err == nil {
+		return mergedDropped, "it is a checkout again"
+	}
+	if err := os.RemoveAll(w.Path); err != nil {
+		return mergedPartial, "git stopped partway and the rest could not be deleted: " + err.Error()
+	}
+	if out, err := exec.Command("git", "-C", w.Repo, "branch", "-D", w.Branch).CombinedOutput(); err != nil {
+		return mergedRemoved, "finished after git stopped partway; its branch is still there: " + strings.TrimSpace(string(out))
+	}
+	return mergedRemoved, "finished after git stopped partway"
 }
 
 func (g gitRemover) remove(w MergedWorktree) (mergedOutcome, string) {
@@ -210,6 +246,9 @@ func (g gitRemover) remove(w MergedWorktree) (mergedOutcome, string) {
 	if err != nil {
 		return mergedWaiting, "could not be examined: " + err.Error()
 	}
+	if len(facts) == 0 && w.Partial {
+		return g.finish(w)
+	}
 	if len(facts) == 0 {
 		return mergedDropped, "git no longer has it as a worktree"
 	}
@@ -223,8 +262,18 @@ func (g gitRemover) remove(w MergedWorktree) (mergedOutcome, string) {
 	}
 	steps := wtstatus.Plan([]wtstatus.Row{{Facts: f, Verdict: verdict}}, []wtstatus.State{wtstatus.Merged})
 	var log strings.Builder
-	skipped, failed := wtstatus.Apply(steps, s.LiveRecheck(wtstatus.DefaultThresholds, time.Minute, g.now), &log)
+	apply := g.apply
+	if apply == nil {
+		apply = wtstatus.Apply
+	}
+	skipped, failed := apply(steps, s.LiveRecheck(wtstatus.DefaultThresholds, time.Minute, g.now), &log)
 	if skipped+failed > 0 {
+		// A removal that failed after git dropped the worktree has left a plain folder.
+		if left, err := s.Repo(w.Repo, map[string]bool{w.Path: true}); failed > 0 && err == nil && len(left) == 0 {
+			if _, err := os.Stat(w.Path); err == nil {
+				return g.finish(w)
+			}
+		}
 		lines := strings.Split(strings.TrimSpace(log.String()), "\n")
 		return mergedWaiting, strings.TrimSpace(lines[len(lines)-1])
 	}
