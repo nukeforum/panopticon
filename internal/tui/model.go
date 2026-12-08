@@ -116,6 +116,18 @@ type Model struct {
 	atcLoading bool
 	atcScroll  int
 	atcTick    int
+	// atcHist is ATC's history (events, waits, the tuner, emulators) for the tab's lower
+	// sections. It is read apart from the board and far less often: see refreshATCHistory.
+	// atcHistTick is the atcTick at which it was last asked for.
+	atcHist        atc.History
+	atcHistRead    bool
+	atcHistLoading bool
+	atcHistTick    int
+	// atcFilter narrows the tab's events to those containing it; atcFiltering says the
+	// keyboard is typing it. atcLapsed lists the leases that are no longer in force.
+	atcFilter    string
+	atcFiltering bool
+	atcLapsed    bool
 	// leaseWaits maps a PR that would have started a job this cycle, but whose worktree
 	// is leased, to the lease reason; its SELF row's worktree line says the job waits.
 	leaseWaits map[int]string
@@ -605,6 +617,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.atcSnap, m.atcRead, m.atcErr = msg.snap, true, ""
 		}
 		return m, nil
+	case atcHistoryMsg:
+		m.atcHistLoading = false
+		m.atcHist, m.atcHistRead = msg.hist, true
+		return m, nil
 	case muxOutputMsg:
 		// A session produced a new frame (primary snapshot changed) or background output
 		// (unread dot). Re-issue that session's waiter to keep the stream alive — even
@@ -655,8 +671,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		(&m).sweepArtifacts()
 		// Keep the board current while it is on screen.
 		var board tea.Cmd
-		if m.atcTick++; m.activeTab == tabATC && m.atcTick%atcRefreshSeconds == 0 {
-			board = (&m).refreshATC()
+		if m.atcTick++; m.activeTab == tabATC {
+			var history tea.Cmd
+			if m.atcTick%atcRefreshSeconds == 0 {
+				board = (&m).refreshATC()
+			}
+			if m.atcTick-m.atcHistTick >= atcHistorySeconds {
+				history = (&m).refreshATCHistory()
+			}
+			board = tea.Batch(board, history)
 		}
 		if m.collecting {
 			return m, tea.Batch(tick1s(), board)

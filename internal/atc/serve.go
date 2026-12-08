@@ -73,8 +73,41 @@ func (w lineWriter) Write(p []byte) (int, error) {
 // limit by one. Up only, one step per window, capped.
 type Tuner struct {
 	e       *Env
-	window  []float64
+	rule    tuneRule
 	settled bool
+}
+
+// tuneVerdict is what one more sample means for the build limit.
+type tuneVerdict int
+
+const (
+	tuneSlack    tuneVerdict = iota // not at the limit with builds waiting: nothing to decide
+	tuneCounting                    // at the limit with builds waiting, the window not yet full
+	tuneRaise                       // a full window with CPU to spare
+	tuneHold                        // a full window, but the CPU is busy or the limit is at its maximum
+)
+
+// tuneRule is the tuner's rule apart from what it does about it, so the history can
+// replay it over tune.log and say why the limit was held (history.go).
+type tuneRule struct{ window []float64 }
+
+// sample takes one sample; mean is the CPU idle over a window that has just filled.
+func (r *tuneRule) sample(e *Env, builds, limit, queued int, idle float64) (verdict tuneVerdict, mean float64) {
+	if builds != limit || queued == 0 {
+		r.window = nil
+		return tuneSlack, 0
+	}
+	if r.window = append(r.window, idle); len(r.window) < e.Tuner.Window {
+		return tuneCounting, 0
+	}
+	for _, v := range r.window {
+		mean += v / float64(len(r.window))
+	}
+	r.window = nil
+	if mean > e.Tuner.IdleToRaise && limit < e.Tuner.MaxLimit {
+		return tuneRaise, mean
+	}
+	return tuneHold, mean
 }
 
 // cpuIdle is the CPU idle % over five seconds (iostat's second sample; the first is since boot).
@@ -121,20 +154,8 @@ func (t *Tuner) Step(out io.Writer) error {
 	if err := appendLine(e.tunePath(), pyObject(sample)); err != nil {
 		return err
 	}
-	if len(builds) != limit || queued == 0 {
-		t.window = nil
-		return nil
-	}
-	if t.window = append(t.window, idle); len(t.window) < e.Tuner.Window {
-		return nil
-	}
-	mean := 0.0
-	for _, v := range t.window {
-		mean += v / float64(len(t.window))
-	}
-	t.window = nil
-	switch {
-	case mean > e.Tuner.IdleToRaise && limit < e.Tuner.MaxLimit:
+	switch verdict, mean := t.rule.sample(e, len(builds), limit, queued, idle); verdict {
+	case tuneRaise:
 		if err := e.setBuildLimit(limit + 1); err != nil {
 			return err
 		}
@@ -144,9 +165,11 @@ func (t *Tuner) Step(out io.Writer) error {
 		fmt.Fprintf(out, "LIMIT raised %d -> %d: %d min at the cap with %d build(s) queued and CPU %.0f%% idle (load %.0f)\n",
 			limit, limit+1, e.Tuner.Window, queued, mean, load)
 		t.settled = false
-	case !t.settled:
-		fmt.Fprintf(out, "LIMIT holding at %d: at the cap with %d queued, CPU only %.0f%% idle (load %.0f)\n", limit, queued, mean, load)
-		t.settled = true
+	case tuneHold:
+		if !t.settled {
+			fmt.Fprintf(out, "LIMIT holding at %d: at the cap with %d queued, CPU only %.0f%% idle (load %.0f)\n", limit, queued, mean, load)
+			t.settled = true
+		}
 	}
 	return nil
 }

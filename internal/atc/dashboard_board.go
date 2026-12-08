@@ -290,7 +290,7 @@ func (d *dashboard) compute() Dict {
 	slotQueue := entryViews(b, BuildSlot, b.queues.get(BuildSlot), false)
 	laneQueue := entryViews(b, LaneSlot, b.queues.get(LaneSlot), false)
 
-	allEvents := tailJSONLines(e.eventsPath(), 2<<20)
+	allEvents := e.eventTail()
 	boosts := map[string]Dict{} // session name -> its latest `boosted` event
 	for _, event := range allEvents {
 		if event.d["event"] != "boosted" {
@@ -470,8 +470,8 @@ func (d *dashboard) compute() Dict {
 	}
 
 	events := []any{}
-	for i := len(allEvents) - 1; i >= 0 && len(events) < dashEventCount; i-- {
-		events = append(events, allEvents[i].raw)
+	for _, event := range newest(allEvents, dashEventCount) {
+		events = append(events, event.raw)
 	}
 
 	// The charts are extra: a bad line in a log must not take the board down.
@@ -510,6 +510,12 @@ func (d *dashboard) compute() Dict {
 	if len(restarts) > dashRestartCount {
 		restarts = restarts[:dashRestartCount]
 	}
+	disk := e.disk()
+	merged := []Dict{}
+	for _, w := range e.loadMerged() {
+		merged = append(merged, Dict{"name": w.Name(), "path": w.Path, "pr": w.PR, "since": w.Since,
+			"waiting": w.Waiting, "partial": w.Partial})
+	}
 	generated := e.Now()
 	return Dict{
 		"generated_at": generated,
@@ -535,7 +541,10 @@ func (d *dashboard) compute() Dict {
 		"waits":       waits,
 		"memory":      memory,
 		"restarts":    restarts,
-		"probes":      Dict{"builds": d.fresh[psProbe], "adb": d.fresh[adbProbe]},
+		"disk": Dict{"free_bytes": disk.FreeBytes, "total_bytes": disk.TotalBytes, "critical_bytes": disk.CriticalBytes,
+			"critical": disk.Critical, "cleaning": disk.Cleaning, "progress": disk.Progress, "hold": disk.Hold},
+		"merged": merged,
+		"probes": Dict{"builds": d.fresh[psProbe], "adb": d.fresh[adbProbe]},
 	}
 }
 

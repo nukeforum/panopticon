@@ -174,7 +174,8 @@ and many worktrees each with a build folder fill a disk quickly.
   instead of scanning every worktree beside it.
 - **Progress.** A clean-up prints each line of each step as it comes. How far
   it has got (how long it has run, the step, and that step's last line) is in
-  `panopticon atc disk` and on the ATC tab, so any session can see it. The
+  `panopticon atc disk`, on the ATC tab and on the dashboard, so any session
+  can see it. The
   default step scans every worktree before it removes one, and reports that
   too (`scanned 250 of 1200 worktrees`).
 - **Release.** Builds start again when the clean-up has finished and free
@@ -215,8 +216,8 @@ this off). It is the one thing ATC deletes on its own.
 - **Waiting.** A worktree that fails a check stays in line and is tried again
   at the next sweep, so one in use goes once its session is done with it. The
   first reason is logged (`cleanup-merged-waiting`) and printed; `panopticon
-  atc merged` and the ATC tab show the current one. A worktree with unsaved
-  work waits until you deal with it.
+  atc merged`, the ATC tab and the dashboard show the current one. A worktree
+  with unsaved work waits until you deal with it.
 - **Forgetting.** A worktree that has been moved to another branch, or is
   already gone, is dropped from the line untouched (`cleanup-merged-dropped`).
 - **A removal git abandons.** `git worktree remove` can fail partway
@@ -258,15 +259,42 @@ removal of merged worktrees, which then wait in line.
 - `panopticon atc status`, in a terminal.
 - The **ATC tab** in `panopticon watch` (`3` or `a`): see
   [the TUI README](../tui/README.md#atc-tab).
-- `panopticon atc dashboard`: a web page on `http://127.0.0.1:8765/` with the
-  same board plus history charts (waits, emulator memory, idle time). Optional;
-  nothing else depends on it.
+- `panopticon atc dashboard`: a web page on `http://127.0.0.1:8765/`.
+  Optional; nothing else depends on it.
 
-All three only read ATC's state. `Env.Snapshot` is the read the first two use:
-it takes ATC's lock, works out the queues as a writer would, and saves and logs
-nothing. The dashboard takes no lock and keeps a history file of its own. `watch` also uses the
-snapshot to decide whether a PR's worktree is free before starting a job
-session in it ([jobs.md](../core/jobs.md)).
+The tab and the page show the same things: the board (builds and their lines,
+worktrees, emulators, free disk and the `BUILDS HELD` notice with the
+clean-up's progress, merged worktrees waiting to be removed) and what the logs
+say happened lately (recent events with a filter, how long sessions waited in
+line per kind of resource, the tuner, each emulator's restarts and memory).
+The page draws the histories as charts; the tab gives each a line or two,
+and for the tuner its decisions, not its samples.
+
+`status` works the board out under ATC's lock, as the hook does, and saves
+nothing. The tab and the page only read, and the tab does it in two reads:
+
+- `Env.Snapshot` is the board. The tab takes one every three seconds while
+  it is shown, and `watch`'s job dispatcher takes one on every collect, to
+  decide whether a PR's worktree is free before starting a job session in it
+  ([jobs.md](../core/jobs.md)). It takes ATC's lock, works out the queues as
+  a writer would, and saves and logs nothing. Every session's hook waits on
+  that lock, so the slow parts (`ps`, `adb`) are read before it is taken, and
+  nothing that reads a log belongs in it.
+- `Env.History` is the logs (`events.jsonl`, `tune.log`,
+  `dashboard-samples.jsonl`), for the tab's lower sections. It reads a few
+  megabytes, so the tab asks for it only when it opens, every 30 seconds
+  after, and on `r`. It takes no lock and writes and logs nothing. Its figures come from
+  the functions behind the page's charts (`dashboard_history.go`), so the two
+  views cannot disagree. What only the tab needs is worked out beside them
+  (`history.go`): which events are routine noise (`acquire`, `queued`,
+  `lane-build`, and the `deny-build` logged for every build refused while the
+  disk is short), and why the limit was held, which the event log does not
+  record: the tuner's rule (`tuneRule`, the one `serve` runs) is replayed over `tune.log`.
+
+The dashboard takes no lock either, and keeps a history file of its own: it
+is the only thing that records emulator memory over time, so with no
+dashboard running the tab has restarts to show but no memory trend, and says
+so.
 
 ## State files
 
@@ -285,7 +313,7 @@ rename, under an exclusive `flock` on `lock`.
 | `merged.json` | merged pull requests' worktrees waiting to be removed, each with why it is still waiting |
 | `events.jsonl` | one line per decision (`deny`, `queued`, `granted-from-queue`, `release`, `limit`, `recycled`, `disk-critical`, `cleanup-merged`, `error`, …) |
 | `tune.log` | the tuner's samples |
-| `dashboard-samples.jsonl` | the web dashboard's own history (free slots, emulator states and memory, one line every 30 s, kept for 24 h); written only while the dashboard runs |
+| `dashboard-samples.jsonl` | the web dashboard's own history (free slots, emulator states and memory, one line every 30 s, kept for 24 h); written only while the dashboard runs, read by the ATC tab too |
 | `atc.json` | the settings |
 
 Which sessions are alive comes from Claude Code's own `~/.claude/sessions/`.
@@ -330,10 +358,11 @@ hook.go          the PreToolUse and Stop hooks
 recycle.go       emulator memory, restart, sweep
 disk.go          the disk hold, the monitor's check, the clean-up
 merged.go        merged pull requests' worktrees: the line, the sweep, the git remover
-serve.go         the services: tuner, recycler loop, disk monitor, merged clean-up
+serve.go         the services: tuner (and its rule, tuneRule), recycler loop, disk monitor, merged clean-up
 service.go       the launchd job
 snapshot.go      the read-only board for the TUI and the dispatcher
-dashboard*.go    the web dashboard: server, board views, histories; dashboard/index.html is the page
+history.go       the read-only history for the TUI: events, waits, build-limit decisions, emulators
+dashboard*.go    the web dashboard: server, board views, histories (shared with history.go); dashboard/index.html is the page
 cli.go           panopticon atc …
 world_sim.go     (atcsim) the simulated machine
 classify_sim.go  (atcsim) the classify command

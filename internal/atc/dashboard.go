@@ -87,12 +87,8 @@ type dashboard struct {
 func (e *Env) newDashboard(say func(line string)) *dashboard {
 	quiet := *e
 	quiet.Quiet = true
-	path := os.Getenv("ATC_DASHBOARD_SAMPLES")
-	if path == "" {
-		path = quiet.path("dashboard-samples.jsonl")
-	}
 	d := &dashboard{e: &quiet, say: say, last: map[string]probed{}, fresh: map[string]bool{}, body: []byte("{}")}
-	d.history = &sampleHistory{path: path, now: quiet.Now}
+	d.history = &sampleHistory{path: quiet.samplesPath(), now: quiet.Now}
 	if err := d.history.load(); err != nil {
 		say("sample history: " + err.Error())
 	}

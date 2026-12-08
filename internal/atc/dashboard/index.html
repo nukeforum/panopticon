@@ -35,6 +35,10 @@ h3 { font-size: 12px; margin: 0 0 4px; color: var(--text2); font-weight: 600; te
 #stale { display: none; margin: 0 0 10px; padding: 8px 12px; border-radius: 6px; font-weight: 600;
   background: var(--error-bg); border: 1px solid var(--critical); }
 #stale.on { display: block; }
+#hold { display: none; margin: 0 0 10px; padding: 8px 12px; border-radius: 6px;
+  background: var(--error-bg); border: 1px solid var(--critical); }
+#hold.on { display: block; }
+#hold b { display: block; }
 #notices { margin: 0 0 10px; padding: 6px 12px; border-radius: 6px; background: var(--deny-bg);
   border: 1px solid var(--warning); display: none; }
 #notices.on { display: block; }
@@ -141,6 +145,7 @@ summary { cursor: pointer; color: var(--text2); }
   <button type="button" id="collapse-all">Collapse all</button>
 </div>
 <div id="stale" role="alert"></div>
+<div id="hold" role="alert"></div>
 <div id="notices"></div>
 
 <main id="main">
@@ -214,6 +219,17 @@ summary { cursor: pointer; color: var(--text2); }
   <div class="body" id="body-worktrees">
     <div class="bar"><label><input type="checkbox" id="show-lapsed"> <span id="lapsed-label">show lapsed / gone</span></label></div>
     <div class="scroll" id="worktrees"></div>
+  </div>
+</section>
+
+<section id="sec-merged">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-merged" aria-expanded="true" aria-controls="body-merged"><span class="chev" id="chev-merged" aria-hidden="true">▾</span>Merged, to be removed</button></h2>
+    <div class="summary" id="sum-merged" hidden></div>
+  </div>
+  <div class="body" id="body-merged">
+    <div class="scroll" id="merged"></div>
+    <p class="def" id="merged-def"></p>
   </div>
 </section>
 
@@ -354,7 +370,24 @@ function renderTiles(d) {
     tile("Tuner", [h("span", {style: x.tuner_running === false ? "color:var(--critical)" : null}, tuner)],
       x.tuner_pids.length ? "pid " + x.tuner_pids.join(", ") : x.tuner_running === false ? "no tune.py process" : ""),
     memoryTile(d),
+    diskTile(d),
     tile("Live sessions", String(x.sessions_live), ""));
+}
+
+const bytesGB = n => (n / 2 ** 30).toFixed(1);
+function diskTile(d) {
+  const k = d.disk;
+  if (!k.total_bytes) return tile("Disk free", "?", "the disk could not be read");
+  return tile("Disk free (of " + bytesGB(k.total_bytes) + " GB)",
+    [h("span", {style: k.hold ? "color:var(--critical)" : null}, bytesGB(k.free_bytes)), h("small", null, " GB")],
+    k.hold ? "BUILDS HELD" : k.critical_bytes ? "builds are held under " + bytesGB(k.critical_bytes) + " GB" : "the low-disk check is off");
+}
+// Low disk stops every new build, so it is said above the board, not in a section that may be collapsed.
+function renderHold(d) {
+  const k = d.disk;
+  $("hold").classList.toggle("on", !!k.hold);
+  fill("hold", k.hold ? [h("b", null, "BUILDS HELD: " + k.hold),
+    k.cleaning ? "Clean-up " + k.progress : "`panopticon atc cleanup` shows what the clean-up would remove; `panopticon atc cleanup --apply` removes it."] : []);
 }
 
 function queueText(queue) {
@@ -628,6 +661,19 @@ function renderWorktrees(d) {
       h("td", {title: r.dir || ""}, r.key), stateCell(r, false), holderCell(r),
       h("td", {class: r.state === "held" ? "" : "muted"}, ago(r.idle_s)),
       buildCell(r), h("td", null, queueText(r.queue))))) : empty("No active worktree leases."));
+}
+
+function renderMerged(d) {
+  fill("merged", d.merged.length ? table(["Worktree", "Pull request", "Merge reported", "Still here because"],
+    d.merged.map(w => h("tr", null,
+      h("td", {title: w.path}, w.name),
+      h("td", null, "#" + w.pr),
+      h("td", null, ago(d.generated_at - w.since)),
+      h("td", null, w.partial ? [h("span", {class: "badge"}, "partial"), " "] : null, w.waiting || h("span", {class: "muted"}, "not tried yet")))))
+    : empty("No merged pull request's worktree is waiting to be removed."));
+  $("merged-def").textContent = "Worktrees whose pull request has merged. ATC removes each once no session holds or waits for it, no build runs in it, " +
+    "and it holds nothing the merge does not have; until then the last sweep's reason is shown. " +
+    "Partial: git dropped the worktree but could not delete its folder, which the next sweep deletes.";
 }
 
 const EVENT_CLASS = {"deny": "ev-deny", "deny-build": "ev-deny", "stop-blocked": "ev-stop", "error": "ev-error", "recycle-failed": "ev-error"};
@@ -1029,6 +1075,12 @@ function sumWorktrees(d) {
   return [part(n("held") + " held · " + n("reserved") + " reserved · " + queued + " with sessions queued · " + building + " running a build"),
     part(w.filter(r => !r.active).length + " lapsed or gone")];
 }
+function sumMerged(d) {
+  const m = d.merged, partial = m.filter(w => w.partial).length;
+  if (!m.length) return [part("none waiting")];
+  return [partial ? alertPart(count(partial, "removal", "removals") + " left partial") : null,
+    part(count(m.length, "worktree", "worktrees") + " waiting, the oldest merged " + ago(d.generated_at - Math.min(...m.map(w => w.since))))];
+}
 const NOTABLE = ["deny", "deny-build", "stop-blocked", "error", "recycle-failed", "recycle-due", "recycling", "recycled", "boosted", "bumped", "queue-expired", "limit"];
 function eventAge(e, d) { const t = new Date(e.t).getTime() / 1000; return isNaN(t) ? null : d.generated_at - t; }
 function eventBrief(e, d) {
@@ -1091,6 +1143,7 @@ const SECTIONS = [
   {id: "restarts", render: renderRestarts, summary: sumRestarts},
   {id: "memory", render: renderMemory, summary: sumMemory, reset: () => { delete chartKeys["mem-svg"]; }},
   {id: "worktrees", render: renderWorktrees, summary: sumWorktrees},
+  {id: "merged", render: renderMerged, summary: sumMerged},
   {id: "events", render: renderEvents, summary: sumEvents},
   {id: "idle", render: renderIdle, summary: sumIdle, reset: () => { delete chartKeys["idle-svg"]; }},
   {id: "waits", render: renderWaits, summary: sumWaits, reset: () => { delete chartKeys["wait-svg"]; }},
@@ -1144,6 +1197,7 @@ function renderAll() {
   if (!d || !d.header) return;
   const problems = [];
   renderTiles(d);
+  renderHold(d);
   for (const sec of SECTIONS) renderSection(sec, d, problems);
   const notes = problems.concat(d.warnings || []);
   if (d.error) notes.unshift("Server could not rebuild the snapshot: " + d.error);

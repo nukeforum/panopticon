@@ -14,7 +14,8 @@ import (
 )
 
 // What the dashboard reads back over time: the event log, the tuner's log and its own
-// sample file, and the charts worked out from them.
+// sample file, and the charts worked out from them. Env.History (history.go) gives the
+// watch TUI the same figures from the same functions, so the two views cannot disagree.
 
 // record is one line of a JSON-lines file: the object, and the line it came from, which
 // keeps the order of its fields.
@@ -54,6 +55,37 @@ func tailJSONLines(path string, maxBytes int64) []record {
 		}
 	}
 	return records
+}
+
+// eventTail is the end of the event log, oldest first.
+func (e *Env) eventTail() []record { return tailJSONLines(e.eventsPath(), 2<<20) }
+
+// newest is the last count records, newest first.
+func newest(records []record, count int) []record {
+	out := []record{}
+	for i := len(records) - 1; i >= 0 && len(out) < count; i-- {
+		out = append(out, records[i])
+	}
+	return out
+}
+
+// samplesPath is the dashboard's own history file.
+func (e *Env) samplesPath() string {
+	if path := os.Getenv("ATC_DASHBOARD_SAMPLES"); path != "" {
+		return path
+	}
+	return e.path("dashboard-samples.jsonl")
+}
+
+// sampleRecords is the dashboard's samples on file, oldest first.
+func sampleRecords(path string) []record {
+	var samples []record
+	for _, r := range tailJSONLines(path, 8<<20) {
+		if _, ok := number(r.d["t"]); ok {
+			samples = append(samples, r)
+		}
+	}
+	return samples
 }
 
 // ordered is a JSON object that keeps its fields in the order they were set, as the
@@ -215,12 +247,7 @@ type sampleHistory struct {
 func (h *sampleHistory) load() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.samples = nil
-	for _, r := range tailJSONLines(h.path, 8<<20) {
-		if _, ok := number(r.d["t"]); ok {
-			h.samples = append(h.samples, r)
-		}
-	}
+	h.samples = sampleRecords(h.path)
 	return h.trim()
 }
 
@@ -474,23 +501,32 @@ func averageStretch(stretches []stretch, from, to float64) Dict {
 	return Dict{"avg_s": average, "n": len(lengths)}
 }
 
+// tuneEnd dates the last of the tuner's samples, which carry a clock time only: today,
+// or yesterday if that is in the future. Each sample is then `ago` seconds before it.
+func tuneEnd(e *Env, tune []*ordered, now float64) (float64, bool) {
+	if len(tune) == 0 {
+		return 0, false
+	}
+	clockTime, _ := tune[len(tune)-1].at["t"].(string)
+	stamp, err := time.ParseInLocation("2006-01-02 15:04:05", localTime(e.Now()).Format("2006-01-02 ")+clockTime, time.Local)
+	if err != nil {
+		return 0, false
+	}
+	last := float64(stamp.Unix())
+	if last > now+120 {
+		last -= 86400
+	}
+	return last, true
+}
+
 // tuneBackfill dates the tuner's samples, which carry a clock time only, and turns
 // those from before the dashboard's own record began into observations. One sample it
 // cannot read drops them all.
 func tuneBackfill(e *Env, now float64, ownSince float64, haveOwn bool) []observation {
 	tune := tuneHistory(e, dashHistorySeconds-1)
-	if len(tune) == 0 {
+	last, dated := tuneEnd(e, tune, now)
+	if !dated {
 		return nil
-	}
-	// Date the last line today, or yesterday if that is in the future.
-	clockTime, _ := tune[len(tune)-1].at["t"].(string)
-	stamp, err := time.ParseInLocation("2006-01-02 15:04:05", localTime(e.Now()).Format("2006-01-02 ")+clockTime, time.Local)
-	if err != nil {
-		return nil
-	}
-	last := float64(stamp.Unix())
-	if last > now+120 {
-		last -= 86400
 	}
 	var backfill []observation
 	for _, r := range tune {
@@ -670,9 +706,66 @@ func (w wait) view() Dict {
 	return view
 }
 
-// waitHistory is the queue waits in the event log: each `queued` is closed by the next
-// grant, leave or expiry for that resource and session.
-func waitHistory(b *Board, events []record) Dict {
+// WaitTotals is how the waits for one kind of resource came out over the history.
+type WaitTotals struct {
+	Kind           string  // "build", "lane" (the module-build slot), "emu" or "wt"
+	Granted        int     // waits that ended with the resource
+	Average        float64 // seconds a granted wait took; 0 when none was granted
+	Left           int     // the session gave up its place
+	Expired        int     // its turn came and went
+	Dropped        int     // its place lapsed with no log line
+	Waiting        int     // in line now
+	WaitingAverage float64 // seconds those have waited so far
+}
+
+func (t WaitTotals) view() Dict {
+	view := Dict{"granted": t.Granted, "avg_s": nil, "left": t.Left, "expired": t.Expired, "dropped": t.Dropped,
+		"waiting": t.Waiting, "waiting_avg_s": nil}
+	if t.Granted > 0 {
+		view["avg_s"] = t.Average
+	}
+	if t.Waiting > 0 {
+		view["waiting_avg_s"] = t.WaitingAverage
+	}
+	return view
+}
+
+func totalWaits(kind string, ended, waiting []wait, now float64) WaitTotals {
+	total := WaitTotals{Kind: kind}
+	var granted, still []float64
+	for _, w := range ended {
+		if w.kind != kind {
+			continue
+		}
+		switch w.outcome {
+		case "granted":
+			granted = append(granted, w.end-w.queued)
+		case "left":
+			total.Left++
+		case "expired":
+			total.Expired++
+		case "dropped":
+			total.Dropped++
+		}
+	}
+	for _, w := range waiting {
+		if w.kind == kind {
+			still = append(still, now-w.queued)
+		}
+	}
+	if total.Granted = len(granted); total.Granted > 0 {
+		total.Average = pySum(granted) / float64(len(granted))
+	}
+	if total.Waiting = len(still); total.Waiting > 0 {
+		total.WaitingAverage = pySum(still) / float64(len(still))
+	}
+	return total
+}
+
+// waitsIn is the queue waits in the event log: each `queued` is closed by the next
+// grant, leave or expiry for that resource and session. ended holds those that finished
+// within the history, waiting those still in line.
+func waitsIn(b *Board, events []record) (ended, waiting []wait) {
 	now, cutoff := b.now, b.now-dashHistorySeconds
 	waitingTickets := map[any]bool{}
 	for _, key := range b.queues.order() {
@@ -698,7 +791,6 @@ func waitHistory(b *Board, events []record) Dict {
 		return w
 	}
 	outcomes := map[string]string{"granted-from-queue": "granted", "left-queue": "left", "queue-expired": "expired"}
-	var ended []wait
 	for _, r := range events {
 		event := r.d
 		name, _ := event["event"].(string)
@@ -713,23 +805,22 @@ func waitHistory(b *Board, events []record) Dict {
 			continue
 		}
 		p := pair{key, session}
-		_, waiting := open[p]
+		_, inLine := open[p]
 		switch {
 		case name == "queued":
-			if waiting { // the earlier place went without a log line (heartbeat lapsed or session died)
+			if inLine { // the earlier place went without a log line (heartbeat lapsed or session died)
 				dropped := closeWait(p)
 				dropped.outcome = "dropped"
 				ended = append(ended, dropped)
 			}
 			open[p] = wait{kind: resourceKind(key), key: key, session: session, ticket: event["ticket"], queued: t}
 			order = append(order, p)
-		case waiting:
+		case inLine:
 			closed := closeWait(p)
 			closed.end, closed.ended, closed.outcome = t, true, outcomes[name]
 			ended = append(ended, closed)
 		}
 	}
-	var waiting []wait
 	for _, p := range order {
 		w := open[p]
 		ticket, text := w.ticket.(string)
@@ -747,31 +838,17 @@ func waitHistory(b *Board, events []record) Dict {
 			recent = append(recent, w)
 		}
 	}
-	ended = recent
+	return recent, waiting
+}
 
+// waitHistory is those waits for the page: totals per kind of resource, the latest
+// waits, and the average granted wait per time bucket.
+func waitHistory(b *Board, events []record) Dict {
+	now := b.now
+	ended, waiting := waitsIn(b, events)
 	summary := Dict{}
 	for _, kind := range waitKinds {
-		var granted, still []float64
-		counts := map[string]int{}
-		for _, w := range ended {
-			if w.kind != kind {
-				continue
-			}
-			counts[w.outcome]++
-			if w.outcome == "granted" {
-				granted = append(granted, w.end-w.queued)
-			}
-		}
-		for _, w := range waiting {
-			if w.kind == kind {
-				still = append(still, now-w.queued)
-			}
-		}
-		summary[kind] = Dict{
-			"granted": len(granted), "avg_s": averageOrNull(granted),
-			"left": counts["left"], "expired": counts["expired"], "dropped": counts["dropped"],
-			"waiting": len(still), "waiting_avg_s": averageOrNull(still),
-		}
+		summary[kind] = totalWaits(kind, ended, waiting, now).view()
 	}
 	// Still waiting first, then the most recently ended.
 	all := append([]wait{}, waiting...)
@@ -815,11 +892,4 @@ func waitHistory(b *Board, events []record) Dict {
 	}
 	result["buckets"], result["bucket_s"] = buckets, size
 	return result
-}
-
-func averageOrNull(values []float64) any {
-	if len(values) == 0 {
-		return nil
-	}
-	return pySum(values) / float64(len(values))
 }

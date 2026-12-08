@@ -302,7 +302,7 @@ Any other value is an error.
 ## ATC tab
 
 What [ATC](../atc/README.md) knows about the Claude Code sessions on this
-machine, read-only:
+machine, read-only. First the board:
 
 - a pinned summary: builds running against the limit, the module-build slot,
   free disk space, and when the board was read. When low disk space is holding
@@ -311,20 +311,56 @@ machine, read-only:
 - **BUILDS**: each running Gradle build, how long it has run, and the session
   holding its worktree; then who is waiting for a build slot and for how long
 - **WORKTREES IN USE**: each worktree a session holds, when that session was
-  last active, and who is waiting for it. Leases that have lapsed are not
-  listed
+  last active, and who is waiting for it. Leases that have lapsed, or whose
+  session is gone, are only counted in the heading; `l` lists them under the
+  others, and `l` again hides them
 - **EMULATORS**: each attached emulator with its AVD, host memory and uptime
   as last measured, who is using it, and `restart due` when it is over the
   recycling thresholds
 - **MERGED, TO BE REMOVED**: worktrees of merged PRs that ATC has not removed
   yet, and why each is still waiting. Shown only when there are some
 
-The board is read when the tab opens, every three seconds while it is shown
-(`atcRefreshSeconds`), and on `r`. `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End` scroll
-it. Reading it takes ATC's lock briefly and writes nothing
-(`atc.Env.Snapshot`).
+Then what ATC's logs say happened lately (`atc.Env.History`):
 
-The same snapshot, taken on every collect, decides whether a PR's worktree is
+- **WAITS IN LINE, LAST 24H**: per kind of resource (build slot, module-build
+  slot, emulator, worktree), how many waits were granted and after how long on
+  average, how many ended otherwise, and who is in line now
+- **BUILD LIMIT**: why the tuner is leaving the limit where it is, by its
+  latest sample, then its last few decisions: each raise with its reason, and
+  each run of windows in which it held (`atcLimitRows`). A sample more than
+  three minutes old is flagged: the tuner is probably not running
+- **EMULATOR HISTORY**: one line per emulator (those attached, and any
+  measured or restarted in the last 24 hours that has gone since): its memory
+  over those hours as a row of bars (`memoryTrend`: each emulator on its own
+  scale, blank where nothing was measured) with its size now and its range,
+  and its last restart: when, why, how big it was and about how much that
+  freed. Memory is recorded only while the web dashboard runs: with no record
+  the section says so and draws no bars, and with one that has stopped it
+  says when. The charts are on
+  [the dashboard](../atc/README.md#seeing-the-board)
+- **RECENT EVENTS**: the latest decisions in the event log, newest first
+  (`atcEventRows`): denials, hand-offs and releases, grants and expiries from
+  a line, limit changes, emulator restarts, disk state, clean-ups, merged
+  worktrees. Routine lines (`acquire`, `queued`, `lane-build`, the
+  `deny-build` of every build refused while the disk is short) are left out.
+  `/` types a filter, which searches every line of the last thousand, routine
+  ones included, whatever the case: `enter` keeps it, `esc` clears it. While
+  it is typed, letters and digits go to the filter, not to the tabs; arrows
+  still scroll, and `tab` still leaves
+
+The board is read when the tab opens, every three seconds while it is shown
+(`atcRefreshSeconds`), and on `r`. Reading it takes ATC's lock briefly and
+writes nothing (`atc.Env.Snapshot`). The history is read apart from it, off
+the UI goroutine and without the lock, when the tab opens (unless it was read
+in the last thirty seconds), every thirty seconds while it is shown
+(`atcHistorySeconds`), and on `r`: it reads
+megabytes of logs, and every session's hook waits on the lock the board read
+takes. Until the first read comes back the tab says `reading the logs…`.
+
+Everything under the pinned summary scrolls as one (`atcScroll`): `↑`/`↓`,
+`PgUp`/`PgDn`, `Home`/`End`. Lines wider than the window are cut.
+
+The board's snapshot, taken on every collect as well, decides whether a PR's worktree is
 [leased](../core/jobs.md) before a job is started in it. If ATC cannot be
 opened, `watch` says so once at startup, the tab says it is not available, and
 the lease check falls back to the process test.
@@ -351,5 +387,5 @@ frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and jira he
 mux.go        the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
 host.go       jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
 rexjobs.go    rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling
-atctab.go     the ATC tab: board read (atcCmd/atcSnapshotMsg), keys, scrolling, and atcLines (snapshot -> lines); reporting merged PRs' worktrees to ATC
+atctab.go     the ATC tab: board read (atcCmd/atcSnapshotMsg) and history read (refreshATCHistory/atcHistoryMsg), keys (scrolling, events filter, lapsed-lease toggle), atcLines (snapshot -> lines) and atcHistoryLines (history -> lines); reporting merged PRs' worktrees to ATC
 ```

@@ -824,6 +824,67 @@ func TestEmptyBoardShape(t *testing.T) {
 	}
 }
 
+// TestDiskAndMergedWorktrees: the page is told how much disk is free, why builds are
+// held when they are, how far a clean-up has got, and which merged worktrees wait.
+func TestDiskAndMergedWorktrees(t *testing.T) {
+	d, w, _ := dash(t)
+	e := d.e
+	next := func() map[string]any { // past the cache
+		w.Sleep(dashCacheSeconds)
+		return state(t, d)
+	}
+	got := state(t, d)
+	want(t, "room on the disk", at(t, got, "disk"), map[string]any{"free_bytes": float64(500 << 30), "total_bytes": float64(1000 << 30),
+		"critical_bytes": float64(20 << 30), "critical": false, "cleaning": false, "progress": "", "hold": ""})
+	want(t, "nothing merged is a list, not null", at(t, got, "merged"), []any{})
+
+	w.free = 20 << 30
+	want(t, "exactly at the threshold is not under it", at(t, next(), "disk", "hold"), "")
+	w.free--
+	got = next()
+	want(t, "under the threshold", []any{at(t, got, "disk", "critical"), at(t, got, "disk", "cleaning")}, []any{true, false})
+	if hold := at(t, got, "disk", "hold").(string); !strings.Contains(hold, "critically low: 20.0 GB free") {
+		t.Errorf("builds are held, and why: %q", hold)
+	}
+
+	// A clean-up that is running holds builds even once there is room again.
+	w.free = 500 << 30
+	write(t, e.cleanupPath(), fmt.Sprintf(`{"pid": 4242, "started": %f, "step": "old worktrees", "last": "[7/9] x"}`, w.machine.now-120))
+	got = next()
+	want(t, "a clean-up under way", []any{at(t, got, "disk", "critical"), at(t, got, "disk", "cleaning"), at(t, got, "disk", "progress")},
+		[]any{false, true, "running for 2m, on old worktrees: [7/9] x"})
+	if hold := at(t, got, "disk", "hold").(string); !strings.Contains(hold, "clean-up is running") {
+		t.Errorf("builds are held while it runs: %q", hold)
+	}
+	w.dead[4242] = true
+	got = next()
+	want(t, "a clean-up that has ended", []any{at(t, got, "disk", "cleaning"), at(t, got, "disk", "progress"), at(t, got, "disk", "hold")}, []any{false, "", ""})
+
+	e.Disk.CriticalGB, w.free = 0, 1
+	got = next()
+	want(t, "the check turned off holds nothing", []any{at(t, got, "disk", "critical_bytes"), at(t, got, "disk", "hold")}, []any{0.0, ""})
+
+	write(t, e.mergedPath(), `[{"pr": 41, "repo": "/clone", "path": "/w/rigel/", "branch": "b1", "head": "abc", "since": 1799999100, "waiting": "in use by session s1"},
+		{"pr": 42, "repo": "/clone", "path": "/w/deneb", "branch": "b2", "head": "def", "since": 1799999970, "partial": true}]`)
+	want(t, "the worktrees in line, in order", at(t, next(), "merged"), []any{
+		map[string]any{"name": "rigel", "path": "/w/rigel/", "pr": 41.0, "since": 1799999100.0, "waiting": "in use by session s1", "partial": false},
+		map[string]any{"name": "deneb", "path": "/w/deneb", "pr": 42.0, "since": 1799999970.0, "waiting": "", "partial": true}})
+}
+
+// TestPageShowsDiskAndMergedWorktrees: the page reads the keys the state carries. (The
+// page's script is not run here; this catches a key renamed on one side only.)
+func TestPageShowsDiskAndMergedWorktrees(t *testing.T) {
+	page := string(dashboardPage)
+	for _, piece := range []string{`id="hold"`, `id="sec-merged"`, `id="tog-merged"`, `id="chev-merged"`, `id="body-merged"`, `id="sum-merged"`,
+		`{id: "merged", render: renderMerged, summary: sumMerged}`, "renderHold(d);", "diskTile(d),",
+		"k.free_bytes", "k.total_bytes", "k.critical_bytes", "k.hold", "k.cleaning", "k.progress",
+		"w.name", "w.pr", "w.since", "w.waiting", "w.partial", "w.path"} {
+		if !strings.Contains(page, piece) {
+			t.Errorf("the page lacks %q", piece)
+		}
+	}
+}
+
 func TestEventsNewestFirstAsLogged(t *testing.T) {
 	d, _, _ := dash(t)
 	text := ""
