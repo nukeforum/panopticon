@@ -305,8 +305,8 @@ func parseJiraStatus(s string) (jiraStatus, error) {
 var jiraReadTools = map[string]bool{"getJiraIssue": true, "listJiraIssueTransitions": true, "getJiraProjectVersions": true}
 
 // validatePlan accepts only the two writes this feature makes, on this ticket: a
-// transition (by id or name, nothing else), and an edit that sets exactly one Fix
-// Version and no other field.
+// transition (transition {"id"} or {"name"}, nothing else), and an edit that sets
+// exactly one Fix Version and no other field.
 func validatePlan(site, key string, writes []PlannedWrite) error {
 	if site == "" {
 		return errors.New("no Jira site is configured (config.json jiraSite)")
@@ -315,9 +315,9 @@ func validatePlan(site, key string, writes []PlannedWrite) error {
 		allowed := map[string]bool{"cloudId": true, "issueIdOrKey": true}
 		switch w.Tool {
 		case "transitionJiraIssue":
-			allowed["transitionId"], allowed["transitionName"] = true, true
-			if w.Args["transitionId"] == nil && w.Args["transitionName"] == nil {
-				return errors.New("transition names no transition")
+			allowed["transition"] = true
+			if err := checkTransition(w.Args["transition"]); err != nil {
+				return err
 			}
 		case "editJiraIssue":
 			allowed["fields"] = true
@@ -341,6 +341,26 @@ func validatePlan(site, key string, writes []PlannedWrite) error {
 	return nil
 }
 
+// checkTransition accepts transitionJiraIssue's transition argument as Barndoor's
+// schema has it: an object of exactly one non-empty string, id or name. (The flat
+// transitionId / transitionName keys it once took are now refused upstream.)
+func checkTransition(v any) error {
+	if v == nil {
+		return errors.New("transition names no transition")
+	}
+	bad := errors.New(`transition must be {"id":"<id>"} or {"name":"<name>"}, exactly one`)
+	t, ok := v.(map[string]any)
+	if !ok || len(t) != 1 {
+		return bad
+	}
+	for k, val := range t {
+		if s, isStr := val.(string); (k != "id" && k != "name") || !isStr || s == "" {
+			return bad
+		}
+	}
+	return nil
+}
+
 // jiraSteps is the walk through the ticket that the prepare and auto sessions share: the
 // transition to Done and, when Jira left it empty, the predicted Fix Version, each with
 // its exact tool arguments. act is what to do with a needed write: "plan" (prepare) or
@@ -359,7 +379,7 @@ func jiraSteps(u JiraUpdate, site, predicted, act string) string {
 		"Pull request: %s\nTitle: %q\nMerged into: %s\nTicket: %s\n\n"+
 			"1. getJiraIssue %s: note its current status and fixVersions.\n"+
 			"2. Status: if it is already Done, leave it. Otherwise listJiraIssueTransitions; if a transition goes directly to the status Done, "+
-			"%s transitionJiraIssue with args {\"cloudId\":%q,\"issueIdOrKey\":%q,\"transitionId\":\"<its id>\"}. If none goes directly to Done, leave it; name the current status in the summary.\n"+
+			"%s transitionJiraIssue with args {\"cloudId\":%q,\"issueIdOrKey\":%q,\"transition\":{\"id\":\"<its id>\"}}. If none goes directly to Done, leave it; name the current status in the summary.\n"+
 			"3. Fix Version: %s\n\n",
 		u.URL, u.Title, u.Base, u.Key, u.Key, act, site, u.Key, fix)
 }

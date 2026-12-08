@@ -31,7 +31,7 @@ func jiraStubTUI(markerDir string) string {
 
 // jiraPlanJSON is the stub's prepare reply: a valid two-write plan for ABC-7.
 const jiraPlanJSON = `{"status":"ready","summary":"In Development; fix version empty","writes":[` +
-	`{"tool":"transitionJiraIssue","args":{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-7","transitionId":"791"},"summary":"Transition ABC-7 to Done"},` +
+	`{"tool":"transitionJiraIssue","args":{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-7","transition":{"id":"791"}},"summary":"Transition ABC-7 to Done"},` +
 	`{"tool":"editJiraIssue","args":{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-7","fields":{"fixVersions":[{"id":"1001"}]}},"summary":"Set fixVersions on ABC-7"}]}`
 
 func runs(t *testing.T, markerDir, phase string) int {
@@ -144,7 +144,7 @@ func TestJiraMergeToApply(t *testing.T) {
 	drainBatch(t, &m, cmd)
 	var applied []core.PlannedWrite
 	b, _ := os.ReadFile(filepath.Join(mdir, "applied"))
-	if json.Unmarshal(b, &applied) != nil || len(applied) != 2 || applied[0].Args["transitionId"] != "791" {
+	if json.Unmarshal(b, &applied) != nil || len(applied) != 2 || applied[0].Args["transition"].(map[string]any)["id"] != "791" {
 		t.Errorf("apply must receive exactly the listed plan, got %q", b)
 	}
 	if u, _ := m.jira.Get(7); u.State != core.JiraDone || u.Writes != nil || u.Summary != "ABC-7 moved to Done" {

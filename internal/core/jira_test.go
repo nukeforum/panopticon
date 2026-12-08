@@ -217,7 +217,7 @@ func TestJiraStoreAddMerged(t *testing.T) {
 // transitionWrite / fixVersionWrite are valid planned writes for ABC-42.
 func transitionWrite() PlannedWrite {
 	return PlannedWrite{Tool: "transitionJiraIssue", Summary: "In Development -> Done",
-		Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-42", "transitionId": "791"}}
+		Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-42", "transition": map[string]any{"id": "791"}}}
 }
 
 func fixVersionWrite() PlannedWrite {
@@ -237,7 +237,7 @@ func TestJiraStorePersistAndCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	u, ok := a.LoadJira().Get(42)
-	if !ok || len(u.Writes) != 1 || validatePlan(testJiraSite, "ABC-42", u.Writes) != nil || u.Writes[0].Args["transitionId"] != "791" {
+	if !ok || len(u.Writes) != 1 || validatePlan(testJiraSite, "ABC-42", u.Writes) != nil || u.Writes[0].Args["transition"].(map[string]any)["id"] != "791" {
 		t.Errorf("round trip lost the plan: %+v", u)
 	}
 	if err := os.WriteFile(a.JiraPath, []byte("{not json"), 0o644); err != nil {
@@ -300,7 +300,7 @@ func TestValidatePlan(t *testing.T) {
 		nil,
 		{transitionWrite()},
 		{transitionWrite(), fixVersionWrite()},
-		{mod(transitionWrite(), func(a map[string]any) { delete(a, "transitionId"); a["transitionName"] = "Done" })},
+		{mod(transitionWrite(), func(a map[string]any) { a["transition"] = map[string]any{"name": "Done"} })},
 	}
 	for _, p := range ok {
 		if err := validatePlan(testJiraSite, "ABC-42", p); err != nil {
@@ -308,16 +308,26 @@ func TestValidatePlan(t *testing.T) {
 		}
 	}
 	bad := map[string]PlannedWrite{
-		"other ticket":       mod(transitionWrite(), func(a map[string]any) { a["issueIdOrKey"] = "ABC-1" }),
-		"other site":         mod(transitionWrite(), func(a map[string]any) { a["cloudId"] = "evil" }),
-		"no transition":      mod(transitionWrite(), func(a map[string]any) { delete(a, "transitionId") }),
-		"transition extras":  mod(transitionWrite(), func(a map[string]any) { a["fields"] = map[string]any{"resolution": "x"} }),
-		"edit other field":   mod(fixVersionWrite(), func(a map[string]any) { a["fields"] = map[string]any{"summary": "x"} }),
-		"edit extra field":   mod(fixVersionWrite(), func(a map[string]any) { a["fields"].(map[string]any)["labels"] = []any{"x"} }),
-		"two versions":       mod(fixVersionWrite(), func(a map[string]any) { a["fields"] = map[string]any{"fixVersions": []any{1, 2}} }),
-		"edit extra arg":     mod(fixVersionWrite(), func(a map[string]any) { a["additional_fields"] = map[string]any{} }),
-		"other write tool":   {Tool: "addOrEditJiraIssueComment", Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-42"}},
-		"no tool (old plan)": {Summary: "pending id"},
+		"other ticket":  mod(transitionWrite(), func(a map[string]any) { a["issueIdOrKey"] = "ABC-1" }),
+		"other site":    mod(transitionWrite(), func(a map[string]any) { a["cloudId"] = "evil" }),
+		"no transition": mod(transitionWrite(), func(a map[string]any) { delete(a, "transition") }),
+		// Barndoor's transitionJiraIssue refuses these flat keys (additionalProperties: false).
+		"legacy transitionId":   mod(transitionWrite(), func(a map[string]any) { delete(a, "transition"); a["transitionId"] = "791" }),
+		"legacy transitionName": mod(transitionWrite(), func(a map[string]any) { delete(a, "transition"); a["transitionName"] = "Done" }),
+		"empty transition":      mod(transitionWrite(), func(a map[string]any) { a["transition"] = map[string]any{} }),
+		"id and name":           mod(transitionWrite(), func(a map[string]any) { a["transition"] = map[string]any{"id": "791", "name": "Done"} }),
+		"transition extra key":  mod(transitionWrite(), func(a map[string]any) { a["transition"] = map[string]any{"id": "791", "fields": "x"} }),
+		"blank id":              mod(transitionWrite(), func(a map[string]any) { a["transition"] = map[string]any{"id": ""} }),
+		"numeric id":            mod(transitionWrite(), func(a map[string]any) { a["transition"] = map[string]any{"id": 791} }),
+		"transition as string":  mod(transitionWrite(), func(a map[string]any) { a["transition"] = "791" }),
+		"targetStatus instead":  mod(transitionWrite(), func(a map[string]any) { delete(a, "transition"); a["targetStatus"] = "Done" }),
+		"transition extras":     mod(transitionWrite(), func(a map[string]any) { a["fields"] = map[string]any{"resolution": "x"} }),
+		"edit other field":      mod(fixVersionWrite(), func(a map[string]any) { a["fields"] = map[string]any{"summary": "x"} }),
+		"edit extra field":      mod(fixVersionWrite(), func(a map[string]any) { a["fields"].(map[string]any)["labels"] = []any{"x"} }),
+		"two versions":          mod(fixVersionWrite(), func(a map[string]any) { a["fields"] = map[string]any{"fixVersions": []any{1, 2}} }),
+		"edit extra arg":        mod(fixVersionWrite(), func(a map[string]any) { a["additional_fields"] = map[string]any{} }),
+		"other write tool":      {Tool: "addOrEditJiraIssueComment", Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-42"}},
+		"no tool (old plan)":    {Summary: "pending id"},
 	}
 	for name, w := range bad {
 		if validatePlan(testJiraSite, "ABC-42", []PlannedWrite{transitionWrite(), w}) == nil {
@@ -342,17 +352,18 @@ func guardCall(tool, server, inner string, args string) []byte {
 func TestJiraGuard(t *testing.T) {
 	plan := []PlannedWrite{transitionWrite(), fixVersionWrite()}
 	read := guardCall(barndoorExecute, jiraServerID, "getJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42"}`)
-	tr := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"791","issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net"}`)
-	trString := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `"{\"cloudId\":\"example.atlassian.net\",\"issueIdOrKey\":\"ABC-42\",\"transitionId\":\"791\"}"`)
-	trOther := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"11","issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net"}`)
-	trExtra := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"791","issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net","fields":{}}`)
+	tr := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transition":{"id":"791"},"issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net"}`)
+	trString := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `"{\"cloudId\":\"example.atlassian.net\",\"issueIdOrKey\":\"ABC-42\",\"transition\":{\"id\":\"791\"}}"`)
+	trOther := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transition":{"id":"11"},"issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net"}`)
+	trExtra := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transition":{"id":"791"},"issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net","fields":{}}`)
 	fix := guardCall(barndoorExecute, jiraServerID, "editJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42","fields":{"fixVersions":[{"id":"1001"}]}}`)
 	otherServer := guardCall(barndoorExecute, "slack", "getJiraIssue", `{}`)
 	confirm := []byte(`{"tool_name":"` + barndoorConfirm + `","tool_input":{"pending_write_id":"pw"}}`)
-	trByName := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionName":"Done","issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net"}`)
-	trOtherTicket := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"791","issueIdOrKey":"ABC-1","cloudId":"example.atlassian.net"}`)
+	trByName := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transition":{"name":"Done"},"issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net"}`)
+	trOtherTicket := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transition":{"id":"791"},"issueIdOrKey":"ABC-1","cloudId":"example.atlassian.net"}`)
 	editSummary := guardCall(barndoorExecute, jiraServerID, "editJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42","fields":{"summary":"x"}}`)
 	comment := guardCall(barndoorExecute, jiraServerID, "addCommentToJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42","commentBody":"x"}`)
+	trLegacy := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"791","issueIdOrKey":"ABC-42","cloudId":"example.atlassian.net"}`)
 	unreadableArgs := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `"not json"`)
 	for _, c := range []struct {
 		name, phase string
@@ -390,6 +401,7 @@ func TestJiraGuard(t *testing.T) {
 		{"auto: confirm a held write", "auto", confirm, false},
 		{"auto: transition on another ticket", "auto", trOtherTicket, false},
 		{"auto: transition with extra argument", "auto", trExtra, false},
+		{"auto: legacy flat transitionId", "auto", trLegacy, false},
 		{"auto: edit another field", "auto", editSummary, false},
 		{"auto: comment", "auto", comment, false},
 		{"auto: unreadable tool_args", "auto", unreadableArgs, false},
@@ -410,7 +422,7 @@ func TestJiraGuard(t *testing.T) {
 	if allow, _ := JiraGuard("apply", testJiraSite, "ABC-42", nil, tr); allow {
 		t.Errorf("apply with an empty plan must refuse every write")
 	}
-	trNoTicket := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transitionId":"791","issueIdOrKey":"","cloudId":"example.atlassian.net"}`)
+	trNoTicket := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"transition":{"id":"791"},"issueIdOrKey":"","cloudId":"example.atlassian.net"}`)
 	for _, p := range [][]byte{tr, trNoTicket} {
 		if allow, _ := JiraGuard("auto", testJiraSite, "", nil, p); allow {
 			t.Errorf("auto with no ticket must refuse every write, even one naming no ticket: %s", p)
@@ -436,7 +448,7 @@ func TestRunJiraGuard(t *testing.T) {
 		}
 		return out.String()
 	}
-	tr := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42","transitionId":"791"}`)
+	tr := guardCall(barndoorExecute, jiraServerID, "transitionJiraIssue", `{"cloudId":"example.atlassian.net","issueIdOrKey":"ABC-42","transition":{"id":"791"}}`)
 	out := run("prepare", "", tr)
 	var d struct {
 		H map[string]string `json:"hookSpecificOutput"`
@@ -539,7 +551,7 @@ func TestPrepareJira(t *testing.T) {
 	base := JiraUpdate{PR: 42, Key: "ABC-42", Title: "[ABC-42] x", Base: "release-26.48", State: JiraPreparing}
 	plan, _ := json.Marshal([]PlannedWrite{transitionWrite(), fixVersionWrite()})
 	foreign, _ := json.Marshal([]PlannedWrite{{Tool: "transitionJiraIssue", Summary: "s",
-		Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-1", "transitionId": "1"}}})
+		Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-1", "transition": map[string]any{"id": "1"}}}})
 	cases := []struct {
 		name, body string
 		want       JiraState
@@ -623,8 +635,9 @@ func TestAutoJira(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	base := JiraUpdate{PR: 42, Key: "ABC-42", Title: "[ABC-42] x", Base: "develop", State: JiraPreparing}
 	held, _ := json.Marshal([]PlannedWrite{fixVersionWrite()})
+	heldTransition, _ := json.Marshal([]PlannedWrite{transitionWrite()})
 	foreign, _ := json.Marshal([]PlannedWrite{{Tool: "transitionJiraIssue", Summary: "s",
-		Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-1", "transitionId": "1"}}})
+		Args: map[string]any{"cloudId": testJiraSite, "issueIdOrKey": "ABC-1", "transition": map[string]any{"id": "1"}}}})
 	cases := []struct {
 		name, body string
 		want       JiraState
@@ -634,6 +647,7 @@ func TestAutoJira(t *testing.T) {
 		{"done", `{"status":"done","summary":"In Development → Done, fix 26.49.0"}`, JiraDone, 0, "In Development → Done"},
 		{"nothing", `{"status":"nothing","summary":"already Done"}`, JiraDone, 0, "already Done"},
 		{"held: falls back to approval", `{"status":"held","summary":"moved to Done; fix version held","writes":` + string(held) + `}`, JiraReady, 1, "needs your approval: moved to Done"},
+		{"held transition: falls back to approval", `{"status":"held","summary":"fix set; transition refused","writes":` + string(heldTransition) + `}`, JiraReady, 1, "needs your approval: fix set"},
 		{"held, but no writes listed", `{"status":"held","summary":"s","writes":[]}`, JiraFailed, 0, "check ABC-42"},
 		{"held write for another ticket", `{"status":"held","summary":"s","writes":` + string(foreign) + `}`, JiraFailed, 0, "not one panopticon allows"},
 		{"a plan is not an auto outcome", `{"status":"ready","writes":` + string(held) + `}`, JiraFailed, 0, "status ready"},
@@ -743,7 +757,7 @@ func TestJiraSessionsArgv(t *testing.T) {
 	if flag(args, "--model") != "haiku" || !strings.Contains(flag(args, "--allowedTools"), barndoorConfirm) {
 		t.Errorf("apply argv = %q", args)
 	}
-	if p := flag(args, "-p"); !strings.Contains(p, `"transitionId":"791"`) || !strings.Contains(p, "ABC-42") {
+	if p := flag(args, "-p"); !strings.Contains(p, `"transition":{"id":"791"}`) || !strings.Contains(p, "ABC-42") {
 		t.Errorf("apply prompt must spell out the approved write: %q", p)
 	}
 
