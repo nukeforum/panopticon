@@ -784,3 +784,25 @@ func TestATCHistoryIsReadApartFromTheBoard(t *testing.T) {
 		t.Error("a history that has gone stale is read on return")
 	}
 }
+
+func TestATCLinesDiskTrendAndLedger(t *testing.T) {
+	s := atcFixture()
+	s.Disk.FreeBytes, s.Disk.TotalBytes = 300<<30, 1000<<30
+	header, body := atcLines(s, atcShow{}, false)
+	if text := strings.Join(header, "\n") + strings.Join(body, "\n"); strings.Contains(text, "falling") || strings.Contains(text, "WHERE THE SPACE IS") {
+		t.Errorf("nothing is said of a rate or a ledger that is not known:\n%s", text)
+	}
+	s.Disk.Trend = "falling 12.0 GB an hour over the last 90m; builds would be held in about 23 h"
+	s.Disk.LedgerAt = s.Now - 7200
+	s.Disk.Ledger = []atc.LedgerRow{{Path: "/w/worktrees", GB: 310.5, ChangeGB: 12.1, Compared: true}, {Path: "/w/.gradle", GB: 120}}
+	header, body = atcLines(s, atcShow{}, false)
+	if !strings.Contains(header[0], "disk 300.0 GB free of 1000.0 GB, falling 12.0 GB an hour over the last 90m; builds would be held in about 23 h") {
+		t.Errorf("the summary carries the rate: %q", header[0])
+	}
+	text := strings.Join(body, "\n")
+	for _, want := range []string{"WHERE THE SPACE IS (measured 2h00m ago)", "      310.5 GB    +12.1  /w/worktrees", "      120.0 GB           /w/.gradle"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+}

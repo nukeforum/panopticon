@@ -510,7 +510,7 @@ func (d *dashboard) compute() Dict {
 	if len(restarts) > dashRestartCount {
 		restarts = restarts[:dashRestartCount]
 	}
-	disk := e.disk()
+	disk := e.diskDetail()
 	merged := []Dict{}
 	for _, w := range e.loadMerged() {
 		merged = append(merged, Dict{"name": w.Name(), "path": w.Path, "pr": w.PR, "since": w.Since,
@@ -542,7 +542,8 @@ func (d *dashboard) compute() Dict {
 		"memory":      memory,
 		"restarts":    restarts,
 		"disk": Dict{"free_bytes": disk.FreeBytes, "total_bytes": disk.TotalBytes, "critical_bytes": disk.CriticalBytes,
-			"critical": disk.Critical, "cleaning": disk.Cleaning, "progress": disk.Progress, "hold": disk.Hold},
+			"critical": disk.Critical, "cleaning": disk.Cleaning, "progress": disk.Progress, "hold": disk.Hold,
+			"trend": disk.Trend, "ledger": ledgerRows(disk.Ledger), "ledger_at": disk.LedgerAt},
 		"merged": merged,
 		"probes": Dict{"builds": d.fresh[psProbe], "adb": d.fresh[adbProbe]},
 	}
@@ -555,4 +556,17 @@ func sortedLeases(leases map[string]Dict) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// ledgerRows is the ledger for the page; change is null where there is nothing to compare with.
+func ledgerRows(rows []LedgerRow) []Dict {
+	out := []Dict{}
+	for _, row := range rows {
+		entry := Dict{"path": row.Path, "gb": row.GB, "change": nil}
+		if row.Compared {
+			entry["change"] = row.ChangeGB
+		}
+		out = append(out, entry)
+	}
+	return out
 }

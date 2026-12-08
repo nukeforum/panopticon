@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"panopticon/internal/wtstatus"
 )
 
 // Settings are one machine's choices. Every field has a default (DefaultSettings); the
@@ -105,7 +107,62 @@ type Settings struct {
 		CleanupMerged bool `json:"cleanup_merged"`
 		// MergedSeconds: how often the service tries the merged worktrees still waiting.
 		MergedSeconds float64 `json:"merged_seconds"`
+		// Reclaim: what the service deletes by itself, all of it regenerable (reclaim.go).
+		Reclaim Reclaim `json:"reclaim"`
+		// SampleSeconds: how often free space is recorded, for the rate it is falling at.
+		SampleSeconds float64 `json:"sample_seconds"`
+		// Ledger: the folders whose size is measured for the ledger, at most every
+		// LedgerSeconds and only while no build runs. 0 turns it off.
+		Ledger        []string `json:"ledger"`
+		LedgerSeconds float64  `json:"ledger_seconds"`
 	} `json:"disk"`
+}
+
+// Reclaim is the continuous clean-up: things that can be rebuilt or downloaded again,
+// deleted once they have sat unused long enough.
+type Reclaim struct {
+	// Seconds: how often the service looks. 0 turns all of it off.
+	Seconds float64 `json:"seconds"`
+	// Tiers: the less free space, the sooner an idle worktree loses its build output
+	// and the build cache its unused entries. With more free than every tier's
+	// BelowGB, neither is touched.
+	Tiers []ReclaimTier `json:"tiers"`
+	// BuildOutput: the folder names that hold build output. Only one that git
+	// ignores, with nothing tracked inside, is deleted. Empty turns it off.
+	BuildOutput []string `json:"build_output"`
+	// BuildCache: a folder of cache entries, one file each, whose modification time
+	// is its last use (Gradle's local build cache). "" turns it off.
+	BuildCache string `json:"build_cache"`
+	// Subagents: the folder-name pattern of worktrees made for subagents. One whose
+	// work is all in the base branch is removed once it is idle. "" turns it off.
+	Subagents string `json:"subagents"`
+	// RunFiles: the file-name pattern of large files copied into the device run
+	// directory (APKs). Identical copies are made to share their storage, and one
+	// older than RunFileDays is deleted unless its device is in use. "" turns it off.
+	RunFiles    string  `json:"run_files"`
+	RunFileDays float64 `json:"run_file_days"`
+	// Caches: folders kept one per version of a tool; checked every CacheSeconds.
+	Caches       []CacheRule `json:"caches"`
+	CacheSeconds float64     `json:"cache_seconds"`
+}
+
+// ReclaimTier: with less than BelowGB free, what has been idle IdleDays goes.
+type ReclaimTier struct {
+	BelowGB  float64 `json:"below_gb"`
+	IdleDays float64 `json:"idle_days"`
+}
+
+// CacheRule is a set of folders, one per version of a tool. A folder goes when nothing
+// in it (or in Activity, with {name} standing for the folder's name) has changed for
+// IdleDays, it is not among the KeepNewest newest by name, and, with GradleWrapper, no
+// worktree's Gradle wrapper asks for that version.
+type CacheRule struct {
+	Name          string  `json:"name"`
+	Glob          string  `json:"glob"`
+	KeepNewest    int     `json:"keep_newest"`
+	IdleDays      float64 `json:"idle_days"`
+	GradleWrapper bool    `json:"gradle_wrapper"`
+	Activity      string  `json:"activity"`
 }
 
 // CleanupStep is one part of the disk clean-up: Preview prints what would be removed
@@ -149,6 +206,24 @@ func DefaultSettings() Settings {
 	s.Disk.CheckSeconds = 60
 	s.Disk.CleanupMerged = true
 	s.Disk.MergedSeconds = 300
+	s.Disk.SampleSeconds = 300
+	s.Disk.LedgerSeconds = 24 * 3600
+	s.Disk.Ledger = []string{"~/.gradle/caches/build-cache-1", "~/.gradle", "~/.android/avd", "~/Library/Caches", "~/.npm"}
+	s.Disk.Reclaim = Reclaim{
+		Seconds:      900,
+		Tiers:        []ReclaimTier{{BelowGB: 400, IdleDays: 7}, {BelowGB: 200, IdleDays: 3}, {BelowGB: 100, IdleDays: 1}},
+		BuildOutput:  []string{"build", ".gradle"},
+		BuildCache:   "~/.gradle/caches/build-cache-1",
+		Subagents:    "agent-*",
+		RunFiles:     "*.apk",
+		RunFileDays:  2,
+		CacheSeconds: 24 * 3600,
+		Caches: []CacheRule{
+			{Name: "Gradle version caches", Glob: "~/.gradle/caches/[0-9]*.[0-9]*", IdleDays: 30, GradleWrapper: true,
+				Activity: "~/.gradle/daemon/{name}"},
+			{Name: "Android Studio caches", Glob: "~/Library/Caches/Google/AndroidStudio*", KeepNewest: 1, IdleDays: 30},
+		},
+	}
 	s.Disk.Cleanup = []CleanupStep{{
 		Name:    "worktrees whose work is merged, dead or dangling",
 		Preview: []string{"panopticon", "worktrees", "--gc", "--progress"},
@@ -203,6 +278,9 @@ type Env struct {
 	// removeMerged judges one merged worktree and removes it if that is safe; a seam,
 	// so tests of the sweep need no git.
 	removeMerged func(MergedWorktree) (mergedOutcome, string)
+	// finisher returns, for one sweep, what judges a worktree that has no pull
+	// request to go by and removes it if all its work is in the base branch.
+	finisher func() func(repo, path string) (mergedOutcome, string)
 
 	patterns *patterns
 }
@@ -223,7 +301,12 @@ func NewEnv(world World) (*Env, error) {
 		return nil, err
 	}
 	e := &Env{Settings: settings, World: world, Home: home, Dir: dir, Command: "panopticon atc"}
-	e.removeMerged = gitRemover{now: func() time.Time { return localTime(e.Now()) }}.remove
+	now := func() time.Time { return localTime(e.Now()) }
+	e.removeMerged = gitRemover{now: now}.remove
+	e.finisher = func() func(string, string) (mergedOutcome, string) {
+		// One read of the process table serves the whole sweep.
+		return gitRemover{now: now, scanner: wtstatus.NewScanner(false)}.removeFinished
+	}
 	if e.patterns, err = compilePatterns(e); err != nil {
 		return nil, err
 	}
@@ -233,18 +316,21 @@ func NewEnv(world World) (*Env, error) {
 func (e *Env) path(name string) string { return filepath.Join(e.Dir, name) }
 
 // The state files.
-func (e *Env) leasesPath() string  { return e.path("leases.json") }
-func (e *Env) lockPath() string    { return e.path("lock") }
-func (e *Env) eventsPath() string  { return e.path("events.jsonl") }
-func (e *Env) queuesPath() string  { return e.path("queues.json") }
-func (e *Env) grantsPath() string  { return e.path("build-grants.json") }
-func (e *Env) lanePath() string    { return e.path("module-builds.json") }
-func (e *Env) healthPath() string  { return e.path("emulator-health.json") }
-func (e *Env) diskPath() string    { return e.path("disk.json") }
-func (e *Env) cleanupPath() string { return e.path("cleanup.json") }
-func (e *Env) mergedPath() string  { return e.path("merged.json") }
-func (e *Env) tunePath() string    { return e.path("tune.log") }
-func (e *Env) sessionsDir() string { return filepath.Join(e.Home, ".claude", "sessions") }
+func (e *Env) leasesPath() string      { return e.path("leases.json") }
+func (e *Env) lockPath() string        { return e.path("lock") }
+func (e *Env) eventsPath() string      { return e.path("events.jsonl") }
+func (e *Env) queuesPath() string      { return e.path("queues.json") }
+func (e *Env) grantsPath() string      { return e.path("build-grants.json") }
+func (e *Env) lanePath() string        { return e.path("module-builds.json") }
+func (e *Env) healthPath() string      { return e.path("emulator-health.json") }
+func (e *Env) diskPath() string        { return e.path("disk.json") }
+func (e *Env) cleanupPath() string     { return e.path("cleanup.json") }
+func (e *Env) mergedPath() string      { return e.path("merged.json") }
+func (e *Env) reclaimPath() string     { return e.path("reclaim.json") }
+func (e *Env) diskSamplesPath() string { return e.path("disk-samples.jsonl") }
+func (e *Env) ledgerPath() string      { return e.path("disk-ledger.jsonl") }
+func (e *Env) tunePath() string        { return e.path("tune.log") }
+func (e *Env) sessionsDir() string     { return filepath.Join(e.Home, ".claude", "sessions") }
 
 // limitPath holds the build limit now in force, written by `limit` and by the tuner.
 func (e *Env) limitPath() string { return e.path("config.json") }

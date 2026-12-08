@@ -20,10 +20,12 @@ type machine struct {
 	devices []string
 	dead    map[int]bool
 	tickets int
-	free    uint64   // bytes free on the disk
-	idle    float64  // CPU idle %, as iostat reports it
-	ran     []string // commands other than ps and adb, as run
-	onLine  func()   // called after each line a streamed command prints
+	free    uint64             // bytes free on the disk
+	idle    float64            // CPU idle %, as iostat reports it
+	ran     []string           // commands other than ps and adb, as run
+	onLine  func()             // called after each line a streamed command prints
+	cwds    []string           // working directories of running processes, as lsof lists them
+	sizes   map[string]float64 // folder -> GB, as du measures it
 }
 
 func (w *machine) DiskSpace(string) (free, total uint64) { return w.free, 1000 << 30 }
@@ -77,6 +79,25 @@ func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
 		return fmt.Sprintf("    cpu\n us sy id\n  1  2 97\n 10 20 %v\n", w.idle), nil
 	case "sysctl":
 		return "{ 3.50 2.00 1.00 }\n", nil
+	}
+	switch argv[0] {
+	case "lsof":
+		out := ""
+		for _, dir := range w.cwds {
+			out += "p1\nn" + dir + "\n"
+		}
+		return out, nil
+	case "taskpolicy":
+		return "", fmt.Errorf("no taskpolicy on this machine") // du is then run plainly
+	case "du":
+		path := argv[len(argv)-1]
+		return fmt.Sprintf("%d\t%s\n", int64(w.sizes[path]*(1<<20)), path), nil
+	case "cp": // cp -c src dst
+		data, err := os.ReadFile(argv[2])
+		if err != nil {
+			return "", err
+		}
+		return "", os.WriteFile(argv[3], data, 0o644)
 	}
 	w.ran = append(w.ran, strings.Join(argv, " "))
 	if argv[0] == "remove" { // a clean-up step in a test: prints a line for each thing it removes

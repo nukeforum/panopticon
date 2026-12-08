@@ -259,6 +259,52 @@ func (g gitRemover) remove(w MergedWorktree) (mergedOutcome, string) {
 	if verdict.State != wtstatus.Merged {
 		return mergedWaiting, string(verdict.State) + ": " + verdict.Reason
 	}
+	return g.take(s, f, verdict)
+}
+
+// removeFinished is remove for a worktree with no pull request to go by: it goes only
+// if it has no commit that some other branch does not also have, nothing uncommitted,
+// and wtstatus finds nothing else against it.
+func (g gitRemover) removeFinished(repo, path string) (mergedOutcome, string) {
+	s := g.scanner
+	if s == nil {
+		s = wtstatus.NewScanner(false)
+	}
+	s.PRs = nil
+	facts, err := s.Repo(repo, map[string]bool{path: true})
+	if err != nil {
+		return mergedWaiting, "could not be examined: " + err.Error()
+	}
+	if len(facts) == 0 {
+		return mergedDropped, "git does not have it as a worktree"
+	}
+	f := facts[0]
+	// A subagent's worktree is usually cut from the branch its parent session is on,
+	// not from the base branch. If another branch or remote already holds its HEAD,
+	// it has no commit of its own, which is all "in the base branch" is asked for.
+	if !f.InBase && f.Head != "" {
+		for _, ref := range strings.Fields(git(repo, "", "for-each-ref", "--contains", f.Head, "--format=%(refname)")) {
+			if ref != "refs/heads/"+f.Branch {
+				f.InBase = true
+				break
+			}
+		}
+	}
+	// wtstatus gives a new branch with no commits two weeks before calling it
+	// finished, in case its work is yet to start. A subagent's is not: once it has
+	// sat untouched it holds nothing, so the wait is the "in use" one.
+	th := wtstatus.DefaultThresholds
+	th.Idle = th.Active
+	verdict := wtstatus.Classify(f, g.now(), th)
+	if verdict.State != wtstatus.Merged {
+		return mergedWaiting, string(verdict.State) + ": " + verdict.Reason
+	}
+	return g.take(s, f, verdict)
+}
+
+// take removes a worktree that has just been judged finished, with its branch.
+func (g gitRemover) take(s *wtstatus.Scanner, f wtstatus.Facts, verdict wtstatus.Verdict) (mergedOutcome, string) {
+	w := MergedWorktree{Repo: f.Repo, Path: f.Path}
 	steps := wtstatus.Plan([]wtstatus.Row{{Facts: f, Verdict: verdict}}, []wtstatus.State{wtstatus.Merged})
 	var log strings.Builder
 	skipped, failed := g.applier.Apply(steps, s.LiveRecheck(wtstatus.DefaultThresholds, time.Minute, g.now), &log)

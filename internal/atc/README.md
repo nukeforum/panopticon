@@ -99,7 +99,9 @@ panopticon atc disk                        free disk space, and whether builds a
 panopticon atc cleanup [--apply]           show what the disk clean-up would remove; --apply removes it
 panopticon atc merged                      merged pull requests' worktrees waiting to be removed
 panopticon atc merged-sweep                remove those that nothing uses any more
-panopticon atc serve                       run the tuner, recycler, disk monitor and merged clean-up
+panopticon atc reclaim                     one pass of the continuous clean-up (see Continuous clean-up)
+panopticon atc ledger                      measure the ledger's folders now, if a measurement is due
+panopticon atc serve                       run the tuner, recycler, disk monitor, merged clean-up and reclaim
 panopticon atc service [install|uninstall] the launchd job that keeps 'serve' running; bare: its status
 panopticon atc dashboard [--port N]        the web dashboard, on 127.0.0.1
 panopticon atc hook | stop-hook            called by Claude Code, with the tool call on stdin
@@ -148,6 +150,9 @@ error, not ignored.
 | `disk.cleanup` | `panopticon worktrees --gc --progress` | The clean-up's steps; each has a `name`, a `preview` command and an `apply` command. |
 | `disk.cleanup_merged` | true | Remove the worktree of a pull request that has merged once nothing uses it. See [Merged worktrees](#merged-worktrees). |
 | `disk.merged_seconds` | 300 | How often the service tries the merged worktrees still waiting. |
+| `disk.reclaim` | see [Continuous clean-up](#continuous-clean-up) | What the service removes by itself because it can be made again: `seconds`, `tiers`, `build_output`, `build_cache`, `subagents`, `run_files`, `run_file_days`, `caches`, `cache_seconds`. |
+| `disk.sample_seconds` | 300 | How often free space is recorded for the rate. 0 turns it off. |
+| `disk.ledger`, `disk.ledger_seconds` | Gradle, emulator, cache folders; a day | The folders measured for the ledger besides the worktree roots, and how often. 0 turns it off. |
 | `dashboard.port` | 8765 | The web dashboard's port. |
 
 `$ATC_DIR` moves the state folder (default `~/.claude/atc`).
@@ -167,7 +172,10 @@ and many worktrees each with a build folder fill a disk quickly.
   there is no telling when space will return.
 - **Clean-up.** `panopticon atc cleanup` prints what the clean-up would remove
   and removes nothing. `panopticon atc cleanup --apply` runs it. **ATC never
-  starts this clean-up on its own**: what it deletes is your decision. While a
+  starts this clean-up on its own**: what it deletes is your decision. (What
+  ATC does remove by itself is listed under [Merged worktrees](#merged-worktrees)
+  and [Continuous clean-up](#continuous-clean-up): finished work and things
+  that can be made again.) While a
   clean-up runs, builds stay held even if space has already returned, so a
   build does not start in a worktree that is being removed. A session
   refused then is told to wait, and a preview started meanwhile exits at once
@@ -235,25 +243,77 @@ this off). It is the one thing ATC deletes on its own.
 The board is read just before each removal, but a session that takes the
 worktree in the seconds the removal takes is not stopped by it.
 
+### Continuous clean-up
+
+Most of a full disk is things that can be made again. The service removes
+them as they go stale, every `disk.reclaim.seconds` (15 minutes), so the hold
+above is a last resort. `panopticon atc reclaim` runs one pass by hand;
+`disk.reclaim.seconds: 0` turns all of it off, and each part has its own
+switch. Nothing here deletes work.
+
+| What | Goes when | Setting |
+|---|---|---|
+| Build output in a checkout (`build`, `.gradle` folders) | The checkout has been idle for the tier's days, no session holds or waits for it, no build or other process runs in it. Only folders git ignores; a folder with a tracked file in it is not one. A folder that is not a git checkout is never touched. | `build_output` (the folder names; empty: off) |
+| Build-cache entries | Not used for the tier's days. Gradle's lock and bookkeeping files stay. | `build_cache` (the folder; `""`: off) |
+| A subagent's worktree (`agent-*`) | Nobody holds or waits for it, nothing has touched it for two hours, nothing is uncommitted, and it has no commit that another branch or a remote does not also have. Removed with its branch, by the same code as merged worktrees. | `subagents` (the name pattern; `""`: off) |
+| Run files (`*.apk` under the run directory) | Older than `run_file_days` (2), unless the device its run belongs to is held. Before that, identical copies are replaced by copy-on-write clones (`cp -c`), which take no room of their own. | `run_files` (the name pattern; `""`: off) |
+| Caches of unused tool versions | Checked once a day (`cache_seconds`). A folder goes when nothing in it has changed for the rule's `idle_days`, it is not among the `keep_newest` newest, and, for Gradle, no worktree's wrapper asks for that version and no daemon of that version has run in that time. | `caches` (the rules; empty: off) |
+
+**Tiers.** Build output and build-cache entries go sooner the less space is
+free. `disk.reclaim.tiers` is a list of `{below_gb, idle_days}`; the tier with
+the lowest `below_gb` that free space is under applies. The defaults: under
+400 GB free, idle 7 days; under 200 GB, 3 days; under 100 GB, 1 day. With
+more free than every tier, neither is touched.
+
+**How idle is judged.** By the holder's last move on the board, git's own
+files for the checkout (index, HEAD, reflog), and the build folders at its
+top. A checkout is gone through once and then left until one of those
+changes, so a sweep does not walk every worktree every time; a sweep takes at
+most 8 checkouts and 15 subagent worktrees and leaves the rest to the next.
+
+Each removal is logged (`reclaim-build-output`, `reclaim-build-cache`,
+`cleanup-subagent`, `reclaim-run-files`, `reclaim-run-files-shared`,
+`reclaim-cache`) and printed by the service as a `RECLAIM` or `CLEANUP` line.
+The sweep does nothing while the full clean-up runs. What it remembers
+between passes is in `reclaim.json`.
+
+### Where the space goes
+
+- **Rate.** The disk monitor records free space and the number of running
+  builds every `disk.sample_seconds` (5 minutes) in `disk-samples.jsonl`.
+  `panopticon atc disk`, the ATC tab and the dashboard say how fast free space
+  has been falling over the last three hours and, at that rate, when builds
+  would be held. A rise of more than 5 GB between two samples is taken for a
+  clean-up, and the rate is measured from after it.
+- **Ledger.** Every `disk.ledger_seconds` (a day), and only while no build is
+  running, the service measures the worktree roots and the folders in
+  `disk.ledger` with `du` at background priority, and appends the sizes to
+  `disk-ledger.jsonl`. `panopticon atc disk`, the tab and the dashboard list
+  the latest sizes with the change since the measurement before, which is
+  what says where the space went.
+
 ## The services
 
-`panopticon atc serve` runs four loops in one process:
+`panopticon atc serve` runs six loops in one process:
 
 | Loop | Every | Does |
 |---|---|---|
 | Tuner | minute | Samples builds, queue length and CPU idle into `tune.log`; raises the build limit by one when the machine has spent a full window at the limit with builds waiting and CPU to spare. Up only. |
 | Recycler | `recycle.sweep_seconds` | Measures each emulator's host memory and uptime; restarts one that is due and that nobody is using or waiting for, and notes the others so their holders are told. |
-| Disk monitor | `disk.check_seconds` | Warns once when free space goes under the threshold, and once when it recovers. |
+| Disk monitor | `disk.check_seconds` | Warns once when free space goes under the threshold, and once when it recovers. Records free space for the rate. |
 | Merged clean-up | `disk.merged_seconds` | Removes the worktrees of merged pull requests that nothing uses any more. See [Merged worktrees](#merged-worktrees). |
+| Reclaim | `disk.reclaim.seconds` | Removes stale build output, build-cache entries, finished subagent worktrees, old run files and caches of unused tool versions. See [Continuous clean-up](#continuous-clean-up). |
+| Ledger | half an hour | Measures folder sizes when a measurement is due and no build is running. See [Where the space goes](#where-the-space-goes). |
 
 One failed pass is printed (`TUNER error`, `RECYCLER error`, `DISK error`,
-`CLEANUP error`) and
+`CLEANUP error`, `RECLAIM error`, `LEDGER error`) and
 does not stop the loop. `panopticon atc service install` writes a launchd job
 (`~/Library/LaunchAgents/com.panopticon.atc.plist`) that starts `serve` at
 login and restarts it if it dies, with output in `~/.claude/atc/serve.log`.
 The hook works without the services; you only lose tuning, automatic emulator
-restarts, the disk warning (the disk hold itself is in the hook) and the
-removal of merged worktrees, which then wait in line.
+restarts, the disk warning (the disk hold itself is in the hook), the
+removal of merged worktrees, which then wait in line, and the continuous
+clean-up.
 
 ## Seeing the board
 
@@ -312,6 +372,9 @@ rename, under an exclusive `flock` on `lock`.
 | `emulator-health.json` | each emulator's last measured memory and uptime, and restart state |
 | `disk.json`, `cleanup.json` | the disk monitor's last state; the running clean-up's PID and progress |
 | `merged.json` | merged pull requests' worktrees waiting to be removed, each with why it is still waiting |
+| `reclaim.json` | what the continuous clean-up has already gone through: checkouts trimmed, subagent worktrees kept, run files hashed, the last cache check |
+| `disk-samples.jsonl` | free space and running builds, one line every five minutes |
+| `disk-ledger.jsonl` | folder sizes, one line per measurement |
 | `events.jsonl` | one line per decision (`deny`, `queued`, `granted-from-queue`, `release`, `limit`, `recycled`, `disk-critical`, `cleanup-merged`, `error`, …) |
 | `tune.log` | the tuner's samples |
 | `dashboard-samples.jsonl` | the web dashboard's own history (free slots, emulator states and memory, one line every 30 s, kept for 24 h); written only while the dashboard runs, read by the ATC tab too |
@@ -359,7 +422,9 @@ hook.go          the PreToolUse and Stop hooks
 recycle.go       emulator memory, restart, sweep
 disk.go          the disk hold, the monitor's check, the clean-up
 merged.go        merged pull requests' worktrees: the line, the sweep, the git remover
-serve.go         the services: tuner (and its rule, tuneRule), recycler loop, disk monitor, merged clean-up
+reclaim.go       the continuous clean-up: build output, build cache, subagent worktrees, run files, tool caches
+disk_trend.go    free-space samples and the rate; the ledger of folder sizes
+serve.go         the services: tuner (and its rule, tuneRule), recycler loop, disk monitor, merged clean-up, reclaim, ledger
 service.go       the launchd job
 snapshot.go      the read-only board for the TUI and the dispatcher
 history.go       the read-only history for the TUI: events, waits, build-limit decisions, emulators

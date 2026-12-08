@@ -242,6 +242,9 @@ func atcLines(s atc.Snapshot, show atcShow, color bool) (header, body []string) 
 	disk := "disk ?"
 	if s.Disk.TotalBytes > 0 {
 		disk = fmt.Sprintf("disk %s free of %s", gigabytes(s.Disk.FreeBytes), gigabytes(s.Disk.TotalBytes))
+		if s.Disk.Trend != "" {
+			disk += ", " + s.Disk.Trend
+		}
 	}
 	header = []string{fmt.Sprintf(" ATC    builds %d of %d (%d free)    module-build slot %d of %d    %s    read %s",
 		len(s.Builds), s.Limit, s.FreeSlots, countLane(s.Builds), s.LaneSlots, disk,
@@ -348,6 +351,17 @@ func atcLines(s atc.Snapshot, show atcShow, color bool) (header, body []string) 
 				why = "not tried yet"
 			}
 			body = append(body, fmt.Sprintf("   %-34s PR #%-6d merged %s ago  %s", w.Name(), w.PR, span(s.Now-w.Since), why))
+		}
+	}
+
+	if len(s.Disk.Ledger) > 0 {
+		body = append(body, "", title(fmt.Sprintf("WHERE THE SPACE IS (measured %s ago)", span(s.Now-s.Disk.LedgerAt))))
+		for _, row := range s.Disk.Ledger {
+			change := ""
+			if row.Compared {
+				change = fmt.Sprintf("%+.1f", row.ChangeGB)
+			}
+			body = append(body, fmt.Sprintf("   %8.1f GB  %7s  %s", row.GB, change, row.Path))
 		}
 	}
 	return header, body

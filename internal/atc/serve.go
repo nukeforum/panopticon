@@ -23,7 +23,7 @@ func (e *Env) Serve(out io.Writer) error {
 		defer mu.Unlock()
 		fmt.Fprintln(out, e.stamp("2006-01-02 15:04:05"), line)
 	})
-	fmt.Fprintln(say, "ATC services started: tuner, emulator recycler, disk monitor, merged-worktree clean-up")
+	fmt.Fprintln(say, "ATC services started: tuner, emulator recycler, disk monitor, merged-worktree clean-up, continuous reclaim")
 	every := func(seconds float64, name string, step func() error) {
 		for {
 			if err := guarded(step); err != nil {
@@ -37,6 +37,12 @@ func (e *Env) Serve(out io.Writer) error {
 	go every(e.Recycle.SweepSeconds, "RECYCLER", func() error { return e.RecycleSweep(say, false) })
 	if e.Disk.CleanupMerged && e.Disk.MergedSeconds > 0 {
 		go every(e.Disk.MergedSeconds, "CLEANUP", func() error { return e.MergedSweep(say) })
+	}
+	if e.Disk.Reclaim.Seconds > 0 {
+		go every(e.Disk.Reclaim.Seconds, "RECLAIM", func() error { return e.ReclaimSweep(say) })
+	}
+	if e.Disk.LedgerSeconds > 0 {
+		go every(1800, "LEDGER", func() error { return e.LedgerStep(say) })
 	}
 	every(e.Disk.CheckSeconds, "DISK", func() error { return e.DiskCheck(say) })
 	return nil

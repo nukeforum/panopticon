@@ -59,6 +59,9 @@ type DiskView struct {
 	Cleaning      bool   // a clean-up is running
 	Progress      string // how far that clean-up has got
 	Hold          string // why no build may start now, or ""
+	Trend         string // how fast free space is falling, or "" when not known
+	Ledger        []LedgerRow
+	LedgerAt      float64 // when the ledger was measured; 0 for never
 }
 
 // Snapshot is everything the board knows, already resolved for display.
@@ -167,7 +170,7 @@ func (e *Env) Snapshot() (snap Snapshot, err error) {
 		return nil
 	})
 	sort.SliceStable(snap.Builds, func(i, j int) bool { return snap.Builds[i].Name < snap.Builds[j].Name })
-	snap.Disk, snap.Merged = e.disk(), e.loadMerged()
+	snap.Disk, snap.Merged = e.diskDetail(), e.loadMerged()
 	return snap, err
 }
 

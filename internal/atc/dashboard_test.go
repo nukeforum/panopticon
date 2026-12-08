@@ -835,7 +835,8 @@ func TestDiskAndMergedWorktrees(t *testing.T) {
 	}
 	got := state(t, d)
 	want(t, "room on the disk", at(t, got, "disk"), map[string]any{"free_bytes": float64(500 << 30), "total_bytes": float64(1000 << 30),
-		"critical_bytes": float64(20 << 30), "critical": false, "cleaning": false, "progress": "", "hold": ""})
+		"critical_bytes": float64(20 << 30), "critical": false, "cleaning": false, "progress": "", "hold": "",
+		"trend": "", "ledger": []any{}, "ledger_at": float64(0)})
 	want(t, "nothing merged is a list, not null", at(t, got, "merged"), []any{})
 
 	w.free = 20 << 30
@@ -878,7 +879,9 @@ func TestPageShowsDiskAndMergedWorktrees(t *testing.T) {
 	for _, piece := range []string{`id="hold"`, `id="sec-merged"`, `id="tog-merged"`, `id="chev-merged"`, `id="body-merged"`, `id="sum-merged"`,
 		`{id: "merged", render: renderMerged, summary: sumMerged}`, "renderHold(d);", "diskTile(d),",
 		"k.free_bytes", "k.total_bytes", "k.critical_bytes", "k.hold", "k.cleaning", "k.progress",
-		"w.name", "w.pr", "w.since", "w.waiting", "w.partial", "w.path"} {
+		"w.name", "w.pr", "w.since", "w.waiting", "w.partial", "w.path",
+		`id="sec-space"`, `id="tog-space"`, `id="chev-space"`, `id="body-space"`, `id="sum-space"`, `id="space-def"`,
+		`{id: "space", render: renderSpace, summary: sumSpace}`, "k.trend", "k.ledger", "k.ledger_at", "r.path", "r.gb", "r.change"} {
 		if !strings.Contains(page, piece) {
 			t.Errorf("the page lacks %q", piece)
 		}

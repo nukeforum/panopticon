@@ -305,7 +305,7 @@ What [ATC](../atc/README.md) knows about the Claude Code sessions on this
 machine, read-only. First the board:
 
 - a pinned summary: builds running against the limit, the module-build slot,
-  free disk space, and when the board was read. When low disk space is holding
+  free disk space with how fast it is falling, and when the board was read. When low disk space is holding
   builds back, a red `BUILDS HELD` line says why, and while a clean-up runs
   the line under it says how far that has got
 - **BUILDS**: each running Gradle build, how long it has run, and the session
@@ -319,6 +319,8 @@ machine, read-only. First the board:
   recycling thresholds
 - **MERGED, TO BE REMOVED**: worktrees of merged PRs that ATC has not removed
   yet, and why each is still waiting. Shown only when there are some
+- **WHERE THE SPACE IS**: the folders ATC last measured, largest first, each
+  with its change since the measurement before. Shown once there is one
 
 Then what ATC's logs say happened lately (`atc.Env.History`):
 

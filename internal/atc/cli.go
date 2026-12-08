@@ -27,7 +27,9 @@ usage: panopticon atc [status]                      the board: builds, leases an
        panopticon atc cleanup [--apply]             show what the disk clean-up would remove; --apply removes it
        panopticon atc merged                        merged pull requests' worktrees waiting to be removed
        panopticon atc merged-sweep                  remove those that nothing uses any more
-       panopticon atc serve                         run the tuner, recycler, disk monitor and merged clean-up (for launchd)
+       panopticon atc reclaim                       one pass of the continuous clean-up: idle build output, finished subagent worktrees, old run files, unused caches
+       panopticon atc ledger                        measure the ledger's folders now, if a measurement is due
+       panopticon atc serve                         run the tuner, recycler, disk monitor, merged clean-up and reclaim (for launchd)
        panopticon atc service [install|uninstall]   the launchd job that keeps 'serve' running; bare: its status
        panopticon atc dashboard [--port N]          serve the read-only web dashboard on 127.0.0.1
        panopticon atc hook | stop-hook              called by Claude Code, with the tool call on stdin
@@ -121,6 +123,10 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		return report(env.MergedReport(out))
 	case "merged-sweep":
 		return report(env.MergedSweep(out))
+	case "reclaim":
+		return report(env.ReclaimSweep(out))
+	case "ledger":
+		return report(env.LedgerStep(out))
 	case "serve":
 		return report(env.Serve(out))
 	case "dashboard":

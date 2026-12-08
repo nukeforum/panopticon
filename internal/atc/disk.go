@@ -12,8 +12,8 @@ import (
 // of space fails in ways that look like anything but that. Under the critical threshold
 // the user is warned and no new build starts; builds resume once a clean-up has run and
 // there is room again. That clean-up is never started by ATC: the user starts it, and is
-// shown first what it would remove. The one thing removed unasked is the worktree of a
-// pull request that has merged (merged.go).
+// shown first what it would remove. What is removed unasked is the worktree of a pull
+// request that has merged (merged.go) and what can be made again (reclaim.go).
 
 const gigabyte = 1 << 30
 
@@ -71,14 +71,26 @@ func (e *Env) disk() DiskView {
 	return view
 }
 
+// diskDetail is disk with what only a viewer wants: the rate and the ledger. The hook
+// asks disk on every build, and must not read two more files to do it.
+func (e *Env) diskDetail() DiskView {
+	view := e.disk()
+	view.Trend = e.diskTrend(view)
+	view.Ledger, view.LedgerAt = e.ledger()
+	return view
+}
+
 // DiskReport prints the disk's state.
 func (e *Env) DiskReport(out io.Writer) error {
-	view := e.disk()
+	view := e.diskDetail()
 	fmt.Fprintf(out, "disk: %.1f GB free of %.1f GB", float64(view.FreeBytes)/gigabyte, float64(view.TotalBytes)/gigabyte)
 	if view.CriticalBytes > 0 {
 		fmt.Fprintf(out, " (builds are held back under %.0f GB)", e.Disk.CriticalGB)
 	}
 	fmt.Fprintln(out)
+	if view.Trend != "" {
+		fmt.Fprintf(out, "Free space is %s.\n", view.Trend)
+	}
 	if view.Hold != "" {
 		fmt.Fprintf(out, "BUILDS HELD: %s\n", view.Hold)
 		if view.Cleaning {
@@ -87,12 +99,25 @@ func (e *Env) DiskReport(out io.Writer) error {
 			fmt.Fprintf(out, "`%s cleanup` shows what the clean-up would remove; `%s cleanup --apply` removes it.\n", e.Command, e.Command)
 		}
 	}
+	if len(view.Ledger) > 0 {
+		fmt.Fprintf(out, "\nFolder sizes, measured %s (change since the measurement before):\n", localTime(view.LedgerAt).Format("Jan 2 15:04"))
+		for _, row := range view.Ledger {
+			change := ""
+			if row.Compared {
+				change = fmt.Sprintf("  %+.1f", row.ChangeGB)
+			}
+			fmt.Fprintf(out, "%8.1f GB%s  %s\n", row.GB, change, row.Path)
+		}
+	}
 	return nil
 }
 
 // DiskCheck is the monitor's step: it records the disk's state and reports a change in
 // it once (to the event log, to out, and to the user as a notification).
 func (e *Env) DiskCheck(out io.Writer) error {
+	if err := e.DiskSample(); err != nil {
+		return err
+	}
 	view := e.disk()
 	state := "ok"
 	if view.Critical {

@@ -233,6 +233,17 @@ summary { cursor: pointer; color: var(--text2); }
   </div>
 </section>
 
+<section id="sec-space">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-space" aria-expanded="true" aria-controls="body-space"><span class="chev" id="chev-space" aria-hidden="true">▾</span>Where the space is</button></h2>
+    <div class="summary" id="sum-space" hidden></div>
+  </div>
+  <div class="body" id="body-space">
+    <div class="scroll" id="space"></div>
+    <p class="def" id="space-def"></p>
+  </div>
+</section>
+
 <section id="sec-events">
   <div class="head">
     <h2><button type="button" class="toggle" id="tog-events" aria-expanded="true" aria-controls="body-events"><span class="chev" id="chev-events" aria-hidden="true">▾</span>Recent events</button></h2>
@@ -380,7 +391,8 @@ function diskTile(d) {
   if (!k.total_bytes) return tile("Disk free", "?", "the disk could not be read");
   return tile("Disk free (of " + bytesGB(k.total_bytes) + " GB)",
     [h("span", {style: k.hold ? "color:var(--critical)" : null}, bytesGB(k.free_bytes)), h("small", null, " GB")],
-    k.hold ? "BUILDS HELD" : k.critical_bytes ? "builds are held under " + bytesGB(k.critical_bytes) + " GB" : "the low-disk check is off");
+    (k.hold ? "BUILDS HELD" : k.critical_bytes ? "builds are held under " + bytesGB(k.critical_bytes) + " GB" : "the low-disk check is off") +
+      (k.trend ? " · " + k.trend : ""));
 }
 // Low disk stops every new build, so it is said above the board, not in a section that may be collapsed.
 function renderHold(d) {
@@ -674,6 +686,24 @@ function renderMerged(d) {
   $("merged-def").textContent = "Worktrees whose pull request has merged. ATC removes each once no session holds or waits for it, no build runs in it, " +
     "and it holds nothing the merge does not have; until then the last sweep's reason is shown. " +
     "Partial: git dropped the worktree but could not delete its folder, which the next sweep deletes.";
+}
+
+function renderSpace(d) {
+  const k = d.disk, signed = n => (n > 0 ? "+" : "") + n.toFixed(1);
+  fill("space", k.ledger.length ? table(["Folder", {t: "GB", c: "num"}, {t: "Change", c: "num"}],
+    k.ledger.map(r => h("tr", null,
+      h("td", null, r.path),
+      h("td", {class: "num"}, r.gb.toFixed(1)),
+      h("td", {class: "num"}, r.change == null ? h("span", {class: "muted"}, "–") : signed(r.change)))))
+    : empty("No folder has been measured yet."));
+  $("space-def").textContent = (k.trend ? "Free space is " + k.trend + ". " : "") +
+    (k.ledger_at ? "Folders measured " + ago(d.generated_at - k.ledger_at) + ", while no build was running; " +
+      "change is since the measurement before. " : "") +
+    "ATC removes build output from idle worktrees, unused build-cache entries, finished subagent worktrees, old run files " +
+    "and caches of unused tool versions by itself; the less space is free, the sooner.";
+}
+function sumSpace(d) {
+  return [part(d.disk.trend || (d.disk.ledger.length ? count(d.disk.ledger.length, "folder", "folders") + " measured" : "not measured yet"))];
 }
 
 const EVENT_CLASS = {"deny": "ev-deny", "deny-build": "ev-deny", "stop-blocked": "ev-stop", "error": "ev-error", "recycle-failed": "ev-error"};
@@ -1144,6 +1174,7 @@ const SECTIONS = [
   {id: "memory", render: renderMemory, summary: sumMemory, reset: () => { delete chartKeys["mem-svg"]; }},
   {id: "worktrees", render: renderWorktrees, summary: sumWorktrees},
   {id: "merged", render: renderMerged, summary: sumMerged},
+  {id: "space", render: renderSpace, summary: sumSpace},
   {id: "events", render: renderEvents, summary: sumEvents},
   {id: "idle", render: renderIdle, summary: sumIdle, reset: () => { delete chartKeys["idle-svg"]; }},
   {id: "waits", render: renderWaits, summary: sumWaits, reset: () => { delete chartKeys["wait-svg"]; }},
