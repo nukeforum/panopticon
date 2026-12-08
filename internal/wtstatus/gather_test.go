@@ -2,6 +2,7 @@ package wtstatus
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -397,6 +398,111 @@ func TestApply(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "branch -D dirty") {
 		t.Errorf("dirty: branch deletion attempted after a failed remove:\n%s", log.String())
+	}
+}
+
+// abandoning is git failing partway through `worktree remove`: the worktree is dropped,
+// its .git is gone, and the rest of its folder is still there.
+func (fx *fixture) abandoning() Applier {
+	return Applier{Run: func(c []string) ([]byte, error) {
+		if c[len(c)-2] != "remove" {
+			return exec.Command(c[0], c[1:]...).CombinedOutput()
+		}
+		path := c[len(c)-1]
+		for _, p := range []string{filepath.Join(path, ".git"), fx.admin(filepath.Base(path))} {
+			if err := os.RemoveAll(p); err != nil {
+				fx.t.Fatal(err)
+			}
+		}
+		return []byte("error: failed to delete '" + path + "': Directory not empty"), errors.New("exit status 255")
+	}}
+}
+
+func TestApplyFinishesARemovalGitAbandoned(t *testing.T) {
+	fx := newFixture(t)
+	left := fx.add("left", "left")
+	fx.write(filepath.Join(left, "build", "out.bin"), "x")
+	var log bytes.Buffer
+	skipped, failed := fx.abandoning().Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
+	if skipped != 0 || failed != 0 || !strings.Contains(log.String(), FinishedNote+" (exit status 255: error: failed to delete") {
+		t.Errorf("skipped=%d failed=%d, want a finished removal\n%s", skipped, failed, log.String())
+	}
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Error("the leftover folder is still on disk")
+	}
+	if strings.Contains(fx.run(fx.repo, "git", "branch", "--format=%(refname:short)"), "left") {
+		t.Error("the branch goes once the folder is gone")
+	}
+}
+
+func TestApplyReportsALeftoverItCannotDelete(t *testing.T) {
+	fx := newFixture(t)
+	left := fx.add("left", "left")
+	locked := filepath.Join(left, "locked")
+	fx.write(filepath.Join(locked, "file.txt"), "x")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	var log bytes.Buffer
+	_, failed := fx.abandoning().Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
+	if failed != 1 || !strings.Contains(log.String(), "Directory not empty; the rest could not be deleted: ") {
+		t.Errorf("failed=%d, want 1 with both reasons\n%s", failed, log.String())
+	}
+	if !strings.Contains(fx.run(fx.repo, "git", "branch", "--format=%(refname:short)"), "left") {
+		t.Error("the branch stays while its folder is still there")
+	}
+}
+
+func TestApplyNeverDeletesAFolderGitDidNotStartOn(t *testing.T) {
+	fx := newFixture(t)
+	// Not a checkout when its step runs: an unrelated folder at a path the scan saw.
+	plain := filepath.Join(fx.root, "wt", "plain")
+	fx.write(filepath.Join(plain, "notes.txt"), "x")
+	// Git refuses and still has the worktree: its .git is gone, its registration is not.
+	kept := fx.add("kept", "kept")
+	refusing := Applier{Run: func(c []string) ([]byte, error) {
+		if c[len(c)-1] == kept {
+			os.Remove(filepath.Join(kept, ".git"))
+		}
+		return []byte("fatal: refused"), errors.New("exit status 128")
+	}}
+	var log bytes.Buffer
+	_, failed := refusing.Apply([]Step{
+		{Repo: fx.repo, Path: plain, Branch: "plain", State: Merged},
+		{Repo: fx.repo, Path: kept, Branch: "kept", State: Merged},
+	}, nil, &log)
+	if failed != 2 || strings.Contains(log.String(), FinishedNote) {
+		t.Errorf("failed=%d, want both left as failures\n%s", failed, log.String())
+	}
+	for _, p := range []string{filepath.Join(plain, "notes.txt"), filepath.Join(kept, "tracked.txt")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s was deleted", p)
+		}
+	}
+}
+
+func TestRemoveLeftoverRefusesACheckout(t *testing.T) {
+	fx := newFixture(t)
+	live := fx.add("live", "live")
+	if err := RemoveLeftover(fx.repo, live); !errors.Is(err, ErrCheckout) {
+		t.Errorf("a live worktree: %v, want ErrCheckout", err)
+	}
+	if _, err := os.Stat(filepath.Join(live, "tracked.txt")); err != nil {
+		t.Error("the live worktree was deleted")
+	}
+	// Its .git gone but git still has it: git never got as far as dropping it.
+	if err := os.Remove(filepath.Join(live, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveLeftover(fx.repo, live); !errors.Is(err, ErrCheckout) {
+		t.Errorf("a worktree git still lists: %v, want ErrCheckout", err)
+	}
+	if err := RemoveLeftover(filepath.Join(fx.root, "nowhere"), live); err == nil || errors.Is(err, ErrCheckout) {
+		t.Errorf("a repo git cannot read: %v, want git's error", err)
+	}
+	if _, err := os.Stat(filepath.Join(live, "tracked.txt")); err != nil {
+		t.Error("the folder was deleted without git's word that it is no worktree")
 	}
 }
 

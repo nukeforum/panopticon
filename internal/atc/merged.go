@@ -1,11 +1,11 @@
 package atc
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -203,30 +203,29 @@ func (e *Env) MergedReport(out io.Writer) error {
 }
 
 // gitRemover is the real removeMerged: wtstatus decides, with the same rules as the
-// full clean-up, and git removes.
+// full clean-up, and removes, with the same code.
 type gitRemover struct {
 	now func() time.Time
 	// scanner is nil outside tests: each call then reads the live process table.
 	scanner *wtstatus.Scanner
-	// apply is wtstatus.Apply outside tests.
-	apply func([]wtstatus.Step, wtstatus.Recheck, io.Writer) (skipped, failed int)
+	// applier is the zero value outside tests: it runs the real git.
+	applier wtstatus.Applier
 }
 
-// finish deletes what git left of a worktree it had already dropped, and the branch.
-// `git worktree remove` can fail after that point ("Directory not empty" under load),
-// and git then has no way to be asked again. It is only called for a worktree that
-// had just passed every check, so the folder holds nothing that is not in the merge.
+// finish is the second try at a folder the sweep before could not delete: git dropped
+// the worktree then, so it is no longer there to be examined, and the mark on the entry
+// is all that says the folder was a finished worktree.
 func (g gitRemover) finish(w MergedWorktree) (mergedOutcome, string) {
-	if _, err := os.Lstat(filepath.Join(w.Path, ".git")); err == nil {
-		return mergedDropped, "it is a checkout again"
-	}
-	if err := os.RemoveAll(w.Path); err != nil {
+	switch err := wtstatus.RemoveLeftover(w.Repo, w.Path); {
+	case errors.Is(err, wtstatus.ErrCheckout):
+		return mergedDropped, err.Error()
+	case err != nil:
 		return mergedPartial, "git stopped partway and the rest could not be deleted: " + err.Error()
 	}
 	if out, err := exec.Command("git", "-C", w.Repo, "branch", "-D", w.Branch).CombinedOutput(); err != nil {
-		return mergedRemoved, "finished after git stopped partway; its branch is still there: " + strings.TrimSpace(string(out))
+		return mergedRemoved, wtstatus.FinishedNote + "; its branch is still there: " + strings.TrimSpace(string(out))
 	}
-	return mergedRemoved, "finished after git stopped partway"
+	return mergedRemoved, wtstatus.FinishedNote
 }
 
 func (g gitRemover) remove(w MergedWorktree) (mergedOutcome, string) {
@@ -262,20 +261,26 @@ func (g gitRemover) remove(w MergedWorktree) (mergedOutcome, string) {
 	}
 	steps := wtstatus.Plan([]wtstatus.Row{{Facts: f, Verdict: verdict}}, []wtstatus.State{wtstatus.Merged})
 	var log strings.Builder
-	apply := g.apply
-	if apply == nil {
-		apply = wtstatus.Apply
-	}
-	skipped, failed := apply(steps, s.LiveRecheck(wtstatus.DefaultThresholds, time.Minute, g.now), &log)
+	skipped, failed := g.applier.Apply(steps, s.LiveRecheck(wtstatus.DefaultThresholds, time.Minute, g.now), &log)
+	lines := strings.Split(strings.TrimSpace(log.String()), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	finished := strings.Contains(log.String(), wtstatus.FinishedNote)
 	if skipped+failed > 0 {
-		// A removal that failed after git dropped the worktree has left a plain folder.
+		// Git dropped the worktree and then failed. Either its folder could not be
+		// deleted, which the next sweep tries again, or only its branch is left.
 		if left, err := s.Repo(w.Repo, map[string]bool{w.Path: true}); failed > 0 && err == nil && len(left) == 0 {
-			if _, err := os.Stat(w.Path); err == nil {
-				return g.finish(w)
+			const undeleted = "the rest could not be deleted"
+			if at := strings.LastIndex(last, undeleted); at >= 0 {
+				return mergedPartial, "git stopped partway and " + last[at:]
+			}
+			if finished {
+				return mergedRemoved, wtstatus.FinishedNote + "; its branch is still there: " + last
 			}
 		}
-		lines := strings.Split(strings.TrimSpace(log.String()), "\n")
-		return mergedWaiting, strings.TrimSpace(lines[len(lines)-1])
+		return mergedWaiting, last
+	}
+	if finished {
+		return mergedRemoved, wtstatus.FinishedNote
 	}
 	return mergedRemoved, verdict.Reason
 }

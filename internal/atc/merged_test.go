@@ -1,8 +1,7 @@
 package atc
 
 import (
-	"fmt"
-	"io"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -386,24 +385,26 @@ func TestGitRemoverForgetsAWorktreeMovedToAnotherBranch(t *testing.T) {
 }
 
 // abandon stands in for a `git worktree remove` that fails partway: git has dropped the
-// worktree, and part of its folder is still there.
-func (g *gitRepo) abandon(w MergedWorktree) func([]wtstatus.Step, wtstatus.Recheck, io.Writer) (int, int) {
-	return func(_ []wtstatus.Step, _ wtstatus.Recheck, log io.Writer) (int, int) {
+// worktree, and part of its folder is still there. Every other command runs for real.
+func (g *gitRepo) abandon(w MergedWorktree) wtstatus.Applier {
+	return wtstatus.Applier{Run: func(c []string) ([]byte, error) {
+		if c[len(c)-2] != "remove" {
+			return exec.Command(c[0], c[1:]...).CombinedOutput()
+		}
 		for _, path := range []string{filepath.Join(w.Path, ".git"), filepath.Join(g.repo, ".git", "worktrees", filepath.Base(w.Path))} {
 			if err := os.RemoveAll(path); err != nil {
 				g.t.Fatal(err)
 			}
 		}
-		fmt.Fprintf(log, "  FAILED: exit status 255: error: failed to delete '%s': Directory not empty\n", w.Path)
-		return 0, 1
-	}
+		return []byte("error: failed to delete '" + w.Path + "': Directory not empty"), errors.New("exit status 255")
+	}}
 }
 
 func TestGitRemoverFinishesARemovalGitAbandoned(t *testing.T) {
 	g := newGitRepo(t)
 	w := g.pushed("feature")
 	r := g.remover(3 * time.Hour)
-	r.apply = g.abandon(w)
+	r.applier = g.abandon(w)
 	outcome, why := r.remove(w)
 	if outcome != mergedRemoved || why != "finished after git stopped partway" {
 		t.Fatalf("outcome %d (%s), want removed", outcome, why)
@@ -417,10 +418,9 @@ func TestGitRemoverLeavesAFailedRemovalThatGitStillHas(t *testing.T) {
 	g := newGitRepo(t)
 	w := g.pushed("feature")
 	r := g.remover(3 * time.Hour)
-	r.apply = func(_ []wtstatus.Step, _ wtstatus.Recheck, log io.Writer) (int, int) {
-		fmt.Fprintln(log, "  FAILED: exit status 128: fatal: contains modified or untracked files")
-		return 0, 1
-	}
+	r.applier = wtstatus.Applier{Run: func([]string) ([]byte, error) {
+		return []byte("fatal: contains modified or untracked files"), errors.New("exit status 128")
+	}}
 	outcome, why := r.remove(w)
 	if outcome != mergedWaiting || !strings.Contains(why, "contains modified or untracked files") {
 		t.Errorf("outcome %d (%s), want waiting with git's reason", outcome, why)
@@ -444,7 +444,7 @@ func TestGitRemoverRetriesAFolderItCouldNotDelete(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	r := g.remover(3 * time.Hour)
-	r.apply = g.abandon(w)
+	r.applier = g.abandon(w)
 	outcome, why := r.remove(w)
 	if outcome != mergedPartial || !strings.Contains(why, "could not be deleted") || !exists(locked) {
 		t.Fatalf("outcome %d (%s), want partial with the folder still there", outcome, why)
@@ -467,7 +467,7 @@ func TestGitRemoverRetriesAFolderItCouldNotDelete(t *testing.T) {
 func TestGitRemoverLeavesAPartialFolderThatIsACheckoutAgain(t *testing.T) {
 	g := newGitRepo(t)
 	w := g.pushed("feature")
-	g.abandon(w)(nil, nil, io.Discard)
+	g.abandon(w).Run([]string{"git", "worktree", "remove", w.Path})
 	write(t, filepath.Join(w.Path, ".git"), "gitdir: elsewhere")
 	w.Partial = true
 	outcome, why := g.remover(3 * time.Hour).remove(w)

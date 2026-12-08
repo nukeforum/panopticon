@@ -56,7 +56,19 @@ re-checks the signals that change in minutes (process cwd, read at most every
 30s, and activity), since the scan can be minutes old by then, and skips the
 worktree if either shows life. `git worktree remove` itself refuses a worktree
 with uncommitted changes, and a failed removal skips that worktree's branch
-deletion. A full scan of a repo the size of android with ~500 worktrees takes
+deletion.
+
+One failure is finished instead of reported. `git worktree remove` checks the
+worktree, drops it as a worktree, and only then deletes its files; on a large
+worktree that last part can fail ("Directory not empty"), and git can then no
+longer be asked to remove it. The clean-up deletes the rest of the folder
+itself (the log says `finished after git stopped partway`) and goes on to the
+branch. It does this only for a folder that was a checkout when the removal
+began, has lost its `.git`, and is no longer in `git worktree list`; a
+removal git refused is never finished behind its back. If the rest cannot be
+deleted, the step counts as failed and the branch stays.
+
+A full scan of a repo the size of android with ~500 worktrees takes
 several minutes, most of it `git status` in each worktree.
 
 ## Files

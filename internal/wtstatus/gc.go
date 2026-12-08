@@ -1,8 +1,10 @@
 package wtstatus
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -119,10 +121,56 @@ func (s *Scanner) LiveRecheck(th Thresholds, refresh time.Duration, now func() t
 	}
 }
 
+// FinishedNote marks, in Apply's log, a removal that git abandoned and Apply finished.
+const FinishedNote = "finished after git stopped partway"
+
+// ErrCheckout is RemoveLeftover's refusal: the folder is, or is again, a checkout.
+var ErrCheckout = errors.New("it is a checkout again")
+
+// RemoveLeftover deletes the folder a failed `git worktree remove` left behind. Git
+// checks that a worktree is clean, drops it as a worktree, and only then deletes its
+// files; on a large worktree the last part can fail ("Directory not empty"), and git
+// can then not be asked again because it no longer knows the worktree. What is left is
+// files git had already agreed to delete. A folder that has a .git entry, or that repo
+// still lists as a worktree, is refused with ErrCheckout: git never got that far, or
+// someone has put the folder to use since.
+func RemoveLeftover(repo, path string) error {
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+		return ErrCheckout
+	}
+	list, err := gitOut(repo, "worktree", "list", "--porcelain")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(list, "\n") {
+		if line == "worktree "+path {
+			return ErrCheckout
+		}
+	}
+	return os.RemoveAll(path)
+}
+
+// Applier runs clean-up steps. Run runs one command and returns its combined output;
+// nil runs it for real.
+type Applier struct {
+	Run func(argv []string) ([]byte, error)
+}
+
+// Apply runs steps with the real git.
+func Apply(steps []Step, recheck Recheck, log io.Writer) (skipped, failed int) {
+	return Applier{}.Apply(steps, recheck, log)
+}
+
 // Apply runs steps in order, logging each command to log. A step whose recheck
 // objects is skipped, and a failed `worktree remove` skips that step's branch
-// deletion. It returns how many steps were skipped or failed.
-func Apply(steps []Step, recheck Recheck, log io.Writer) (skipped, failed int) {
+// deletion, unless git had already dropped the worktree: the removal is then finished
+// with RemoveLeftover and the branch goes as usual. It returns how many steps were
+// skipped or failed.
+func (a Applier) Apply(steps []Step, recheck Recheck, log io.Writer) (skipped, failed int) {
+	run := a.Run
+	if run == nil {
+		run = func(c []string) ([]byte, error) { return exec.Command(c[0], c[1:]...).CombinedOutput() }
+	}
 	for i, st := range steps {
 		if recheck != nil {
 			if why := recheck(st); why != "" {
@@ -131,14 +179,31 @@ func Apply(steps []Step, recheck Recheck, log io.Writer) (skipped, failed int) {
 				continue
 			}
 		}
-		for _, c := range st.Cmds() {
+		// Only a folder that was a checkout when its removal began can be a leftover.
+		checkout := false
+		if st.Path != "" {
+			_, err := os.Lstat(filepath.Join(st.Path, ".git"))
+			checkout = err == nil
+		}
+		for n, c := range st.Cmds() {
 			fmt.Fprintf(log, "[%d/%d] %s\n", i+1, len(steps), strings.Join(c, " "))
-			out, err := exec.Command(c[0], c[1:]...).CombinedOutput()
-			if err != nil {
-				fmt.Fprintf(log, "  FAILED: %v: %s\n", err, strings.TrimSpace(string(out)))
-				failed++
-				break
+			out, err := run(c)
+			if err == nil {
+				continue
 			}
+			said := fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out)))
+			if n == 0 && checkout {
+				switch left := RemoveLeftover(st.Repo, st.Path); {
+				case left == nil:
+					fmt.Fprintf(log, "  %s (%s)\n", FinishedNote, said)
+					continue
+				case !errors.Is(left, ErrCheckout):
+					said += "; the rest could not be deleted: " + left.Error()
+				}
+			}
+			fmt.Fprintf(log, "  FAILED: %s\n", said)
+			failed++
+			break
 		}
 	}
 	return skipped, failed
