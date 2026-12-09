@@ -55,7 +55,8 @@ type patterns struct {
 	buildCommand *regexp.Regexp
 	worktreePath *regexp.Regexp
 	deviceTool   *regexp.Regexp
-	enteredRun   *regexp.Regexp // nil without a run directory
+	enteredRun   *regexp.Regexp   // nil without a run directory
+	plugins      []*regexp.Regexp // one per configured plugin
 }
 
 func compilePatterns(e *Env) (*patterns, error) {
@@ -85,6 +86,9 @@ func compilePatterns(e *Env) (*patterns, error) {
 	}
 	if run := e.Devices.RunDirectory; run != "" {
 		p.enteredRun = regexp.MustCompile(`\bcd\s+\S*/` + regexp.QuoteMeta(run) + `/(emulator-\d{4})`)
+	}
+	if p.plugins, err = compilePlugins(e.Plugins); err != nil {
+		return nil, err
 	}
 	return p, nil
 }

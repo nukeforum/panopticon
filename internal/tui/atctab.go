@@ -318,7 +318,7 @@ func atcLines(s atc.Snapshot, show atcShow, color bool) (header, body []string) 
 	}
 
 	body = append(body, "", title(fmt.Sprintf("EMULATORS (%d)", len(s.Emulators))))
-	if len(s.Emulators) == 0 {
+	if len(s.Emulators) == 0 && len(s.Roster) == 0 {
 		body = append(body, "   none attached")
 	}
 	for _, e := range s.Emulators {
@@ -341,6 +341,9 @@ func atcLines(s atc.Snapshot, show atcShow, color bool) (header, body []string) 
 			line += "  ← waiting: " + waitersText(e.Queue)
 		}
 		body = append(body, line)
+	}
+	for _, down := range s.Roster {
+		body = append(body, fmt.Sprintf("   %-14s ", down.Serial)+sgr(color, "1;33", down.Text))
 	}
 
 	if len(s.Merged) > 0 {

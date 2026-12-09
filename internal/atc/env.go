@@ -58,6 +58,12 @@ type Settings struct {
 		// ToolPatterns are regular expressions for commands, other than adb and Gradle
 		// installs, that drive a device.
 		ToolPatterns []string `json:"tool_patterns"`
+		// Roster is the emulators the machine is meant to have running. The service
+		// starts one that has been gone for RosterGraceSeconds (see roster.go).
+		Roster []RosterEntry `json:"roster"`
+		// RosterGraceSeconds: how long a roster emulator may be gone before it is started,
+		// so that someone restarting it by hand is not raced.
+		RosterGraceSeconds float64 `json:"roster_grace_seconds"`
 		// ParkedLeaseSeconds: a session waiting in line for a build slot cannot be about
 		// to use its emulator. While it waits, an emulator it holds lapses after this long
 		// idle, so it does not sit unused while other sessions need one.
@@ -116,6 +122,8 @@ type Settings struct {
 		Ledger        []string `json:"ledger"`
 		LedgerSeconds float64  `json:"ledger_seconds"`
 	} `json:"disk"`
+	// Plugins teach the hook about tools it does not know (plugin.go).
+	Plugins []Plugin `json:"plugins"`
 }
 
 // Reclaim is the continuous clean-up: things that can be rebuilt or downloaded again,
@@ -187,6 +195,7 @@ func DefaultSettings() Settings {
 	s.Builds.LaneSlots = 1
 	s.Builds.GrantPendingSeconds = 60
 	s.Devices.ParkedLeaseSeconds = 5 * 60
+	s.Devices.RosterGraceSeconds = 2 * 60
 	s.Devices.ClaimSeconds = 2 * 60
 	s.Devices.BumpPlaces = 2
 	s.Devices.MaxMisses = 3
@@ -308,6 +317,9 @@ func NewEnv(world World) (*Env, error) {
 		return gitRemover{now: now, scanner: wtstatus.NewScanner(false)}.removeFinished
 	}
 	if e.patterns, err = compilePatterns(e); err != nil {
+		return nil, err
+	}
+	if err = checkRoster(e.Devices.Roster); err != nil {
 		return nil, err
 	}
 	return e, nil

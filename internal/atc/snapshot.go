@@ -75,6 +75,7 @@ type Snapshot struct {
 	LaneQueue  []Waiter
 	Worktrees  []ResourceView // every lease on record, held or not, sorted by key
 	Emulators  []EmulatorView // attached emulators, sorted by serial
+	Roster     []RosterView   // roster emulators that are not attached, in roster order
 	Disk       DiskView
 	Merged     []MergedWorktree // merged pull requests' worktrees waiting to be removed
 }
@@ -167,6 +168,7 @@ func (e *Env) Snapshot() (snap Snapshot, err error) {
 			}
 			snap.Emulators = append(snap.Emulators, view)
 		}
+		snap.Roster = quiet.rosterViews(attached, b.now)
 		return nil
 	})
 	sort.SliceStable(snap.Builds, func(i, j int) bool { return snap.Builds[i].Name < snap.Builds[j].Name })

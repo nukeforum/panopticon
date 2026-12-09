@@ -16,6 +16,7 @@ the worktree and build-limit rules apply to any repository.
 - [Setting it up](#setting-it-up)
 - [Commands](#commands)
 - [Settings](#settings)
+- [Plugins](#plugins)
 - [Disk space](#disk-space)
 - [The services](#the-services)
 - [Seeing the board](#seeing-the-board)
@@ -86,7 +87,7 @@ in `CLAUDE.md`.
 
 ```
 panopticon atc [status]                    the board: builds, leases and queues
-panopticon atc emulators                   which emulators are free
+panopticon atc emulators                   which emulators are free, and which roster ones are down
 panopticon atc wait <ticket>               block until the ticket's turn comes
 panopticon atc leave <ticket>              give up a place in line
 panopticon atc release <key>               give up a worktree or emulator
@@ -141,6 +142,8 @@ error, not ignored.
 | `devices.parked_lease_seconds` | 300 | Lease length for an emulator whose holder is waiting for a build slot. |
 | `devices.claim_seconds`, `bump_places`, `max_misses` | 120, 2, 3 | The emulator line: time to take a turn, places lost for missing it, misses allowed. |
 | `devices.idle_boost_seconds`, `boost_max_overtakes` | 600, 2 | When a build waiting with an idle emulator moves up the build line, and how often any one build can be overtaken. |
+| `devices.roster` | `[]` | The emulators the machine is meant to have running: `{"serial": "emulator-5556", "command": ["~/…/emulator", "-avd", "<name>", "-port", "5556"]}` each. The service starts one that is gone with its command, which must bring it up on that serial's port. See [The roster](#the-roster). |
+| `devices.roster_grace_seconds` | 120 | How long a roster emulator may be gone before the service starts it, so that someone restarting it by hand is not raced. |
 | `recycle.footprint_mb`, `uptime_seconds` | 16384, 86400 | An emulator over either is due a restart. |
 | `recycle.quiet_seconds` | 600 | A due emulator is restarted only once nobody has used or queued for it for this long. |
 | `recycle.sweep_seconds` | 300 | How often the service measures emulators. |
@@ -154,8 +157,63 @@ error, not ignored.
 | `disk.sample_seconds` | 300 | How often free space is recorded for the rate. 0 turns it off. |
 | `disk.ledger`, `disk.ledger_seconds` | Gradle, emulator, cache folders; a day | The folders measured for the ledger besides the worktree roots, and how often. 0 turns it off. |
 | `dashboard.port` | 8765 | The web dashboard's port. |
+| `plugins` | `[]` | Programs that tell the hook about tools it does not know. See [Plugins](#plugins). |
 
 `$ATC_DIR` moves the state folder (default `~/.claude/atc`).
+
+## Plugins
+
+ATC knows worktrees, builds and `adb`. A tool of your own that starts emulators,
+or drives several at once, or should be limited in some way ATC has no rule
+for, is taught to it with a plugin: a program outside this one that the hook
+asks about the commands you choose. Nothing about any such tool is built in.
+
+```json
+{"plugins": [{"name": "sim",
+              "match": "\\bsimtool\\s+(setup|start)\\b",
+              "command": ["python3", "~/.claude/atc/plugins/sim/plugin.py"],
+              "timeout_seconds": 10}]}
+```
+
+| Key | Meaning |
+|---|---|
+| `name` | What the plugin is called in refusals and in the event log. |
+| `match` | A regular expression. The plugin is started only for a Bash command that matches, or that runs a script whose text matches, so other commands cost nothing. |
+| `command` | The program and its arguments. A leading `~/` is the home folder. The request is added as the last argument. |
+| `timeout_seconds` | How long the hook waits. Default 10. |
+
+The request is one JSON object:
+
+| Key | Value |
+|---|---|
+| `version` | 1 |
+| `plugin` | The plugin's `name`. |
+| `session` | The Claude Code session id. |
+| `command` | The command, with heredoc bodies removed. |
+| `script` | The text of the scripts the command runs, two levels deep; empty when it runs none. |
+| `cwd` | The session's working directory. |
+| `state_dir` | ATC's state folder. |
+| `atc` | How a session runs ATC (`panopticon atc`), for use in messages. |
+
+The plugin prints one JSON object. Every key is optional; `{}` means the command
+is none of its business.
+
+| Key | Effect |
+|---|---|
+| `deny` | The command is refused and the session is told this text. Logged as a `deny` event on `plugin:<name>`. Nothing is leased. |
+| `resources` | What the command uses: emulator serials (`emulator-5554`) and paths inside worktrees. Each goes through the same leases and lines as if the command had named it: it is taken for the session, or the command is refused and given a ticket when another session holds it. |
+| `what` | What the command does to those resources, for the refusal another session sees ("running a simulation"). |
+| `notes` | Told to the session alongside an allowed command. |
+
+Every matching plugin is asked, in the order listed; the first refusal ends it.
+A plugin that cannot be run, runs out of time or prints something else is
+logged as a `plugin-error` event and ignored, as is a resource that is neither
+a serial nor in a worktree: plugins fail open like the rest of the hook.
+
+A plugin runs before the board is locked, so it may be slow without holding up
+other sessions, and it must not write ATC's state files. It decides from what
+it can read itself. It cannot hold a resource for longer than the usual lease,
+and it sees Bash commands only.
 
 ## Disk space
 
@@ -294,26 +352,55 @@ between passes is in `reclaim.json`.
 
 ## The services
 
-`panopticon atc serve` runs six loops in one process:
+`panopticon atc serve` runs seven loops in one process:
 
 | Loop | Every | Does |
 |---|---|---|
 | Tuner | minute | Samples builds, queue length and CPU idle into `tune.log`; raises the build limit by one when the machine has spent a full window at the limit with builds waiting and CPU to spare. Up only. |
 | Recycler | `recycle.sweep_seconds` | Measures each emulator's host memory and uptime; restarts one that is due and that nobody is using or waiting for, and notes the others so their holders are told. |
+| Roster | 30 s | Starts a roster emulator that has been gone for the grace. Only runs when `devices.roster` is set. See [The roster](#the-roster). |
 | Disk monitor | `disk.check_seconds` | Warns once when free space goes under the threshold, and once when it recovers. Records free space for the rate. |
 | Merged clean-up | `disk.merged_seconds` | Removes the worktrees of merged pull requests that nothing uses any more. See [Merged worktrees](#merged-worktrees). |
 | Reclaim | `disk.reclaim.seconds` | Removes stale build output, build-cache entries, finished subagent worktrees, old run files and caches of unused tool versions. See [Continuous clean-up](#continuous-clean-up). |
 | Ledger | half an hour | Measures folder sizes when a measurement is due and no build is running. See [Where the space goes](#where-the-space-goes). |
 
-One failed pass is printed (`TUNER error`, `RECYCLER error`, `DISK error`,
+One failed pass is printed (`TUNER error`, `RECYCLER error`, `ROSTER error`, `DISK error`,
 `CLEANUP error`, `RECLAIM error`, `LEDGER error`) and
 does not stop the loop. `panopticon atc service install` writes a launchd job
 (`~/Library/LaunchAgents/com.panopticon.atc.plist`) that starts `serve` at
 login and restarts it if it dies, with output in `~/.claude/atc/serve.log`.
 The hook works without the services; you only lose tuning, automatic emulator
-restarts, the disk warning (the disk hold itself is in the hook), the
+restarts, the roster, the disk warning (the disk hold itself is in the hook), the
 removal of merged worktrees, which then wait in line, and the continuous
 clean-up.
+
+### The roster
+
+Leases and queues only help when there is an emulator to lease. `devices.roster`
+names the emulators the machine should always have, each with the command that
+starts it; ATC knows nothing else about them, so any kind of emulator can be
+on it. Every 30 seconds the service looks at each one:
+
+- Listed by adb as ready: nothing to do.
+- Gone for less than `devices.roster_grace_seconds`, being restarted by the
+  recycler, or listed by adb but not ready (someone is booting it): left alone.
+- Gone for the grace: started with its command, output in
+  `~/.claude/atc/roster-<serial>.log`. One boot at a time. It counts as up once
+  it reports that it has booted.
+- Not booted within `recycle.restart_seconds`, or the command could not be run:
+  a failure, tried again after that long, doubling with each failure in a row
+  up to an hour.
+- Its AVD (the `-avd` name in the command) is already running on another
+  serial: not started, since a second start of the same AVD fails. It is
+  started once the other one is gone.
+
+The roster only starts emulators. It never stops one, and it does not stop
+other emulators from being started beside it. A roster emulator that is down is
+listed by `panopticon atc emulators`, the ATC tab and the web dashboard with
+where it stands, and a session whose command names it is told that ATC is
+bringing it back. The events are `roster-starting`, `roster-started` and
+`roster-failed`. A change to the roster takes effect when the service is
+restarted.
 
 ## Seeing the board
 
@@ -370,6 +457,7 @@ rename, under an exclusive `flock` on `lock`.
 | `module-builds.json` | builds running in the module-build slot |
 | `config.json` | the build limit in force |
 | `emulator-health.json` | each emulator's last measured memory and uptime, and restart state |
+| `roster.json` | where each roster emulator stood at the last sweep; `roster-<serial>.log` is the output of its start command |
 | `disk.json`, `cleanup.json` | the disk monitor's last state; the running clean-up's PID and progress |
 | `merged.json` | merged pull requests' worktrees waiting to be removed, each with why it is still waiting |
 | `reclaim.json` | what the continuous clean-up has already gone through: checkouts trimmed, subagent worktrees kept, run files hashed, the last cache check |
@@ -419,12 +507,14 @@ state.go         the state files, the event log, the lock
 board.go         Board: leases and queues loaded under the lock; who holds what; the lines and their rules
 messages.go      what a session is told
 hook.go          the PreToolUse and Stop hooks
+plugin.go        plugins: programs the hook asks about commands it does not know
 recycle.go       emulator memory, restart, sweep
+roster.go        the roster: emulators the service keeps running
 disk.go          the disk hold, the monitor's check, the clean-up
 merged.go        merged pull requests' worktrees: the line, the sweep, the git remover
 reclaim.go       the continuous clean-up: build output, build cache, subagent worktrees, run files, tool caches
 disk_trend.go    free-space samples and the rate; the ledger of folder sizes
-serve.go         the services: tuner (and its rule, tuneRule), recycler loop, disk monitor, merged clean-up, reclaim, ledger
+serve.go         the services: tuner (and its rule, tuneRule), recycler loop, roster loop, disk monitor, merged clean-up, reclaim, ledger
 service.go       the launchd job
 snapshot.go      the read-only board for the TUI and the dispatcher
 history.go       the read-only history for the TUI: events, waits, build-limit decisions, emulators

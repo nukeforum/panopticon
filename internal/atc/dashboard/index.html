@@ -460,7 +460,8 @@ function stateCell(r, isEmulator) {
   else if (isEmulator) { cls = "free"; text = "FREE"; }
   else text = {lapsed: "lapsed", gone: "holder gone", free: "free"}[r.state] || r.state;
   return h("td", null, h("span", {class: "state st-" + cls}, h("span", {class: "dot"}, dot), text),
-    r.attached === false ? h("span", {class: "muted"}, " (not attached)") : null);
+    r.attached === false ? h("span", {class: "muted"}, " (not attached)") : null,
+    r.roster ? h("div", {class: "sub"}, "Roster: " + r.roster) : null);
 }
 function holderCell(r) {
   if (!r.holder) return h("td", {class: "muted"}, "–");

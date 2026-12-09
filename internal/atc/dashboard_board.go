@@ -339,6 +339,11 @@ func (d *dashboard) compute() Dict {
 			attached[serial], shown[serial] = true, true
 		}
 	}
+	// A roster emulator is shown while it is down: that it is missing is the thing to see.
+	roster, rosterState := map[string]bool{}, e.loadRoster()
+	for _, entry := range e.Devices.Roster {
+		roster[entry.Serial], shown[entry.Serial] = true, true
+	}
 	samples := d.history.all()
 	health := map[string]any{}
 	if !readJSON(e.healthPath(), &health) || health == nil {
@@ -369,7 +374,9 @@ func (d *dashboard) compute() Dict {
 			view["memory"] = memory
 			midRestart = memory["state"] == "restarting" || memory["state"] == "failed"
 		})
-		if view["attached"] == false && view["state"] != "held" && view["state"] != "reserved" && !midRestart {
+		if view["attached"] == false && roster[serial] {
+			view["roster"] = e.rosterText(serial, rosterState[serial], b.now)
+		} else if view["attached"] == false && view["state"] != "held" && view["state"] != "reserved" && !midRestart {
 			continue // an old lease on an emulator that is no longer there
 		}
 		emulators = append(emulators, view)

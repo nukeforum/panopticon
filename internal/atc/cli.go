@@ -14,7 +14,7 @@ import (
 const Usage = `Air traffic control for concurrent Claude Code sessions on one machine.
 
 usage: panopticon atc [status]                      the board: builds, leases and queues
-       panopticon atc emulators                     which emulators are free
+       panopticon atc emulators                     which emulators are free, and which roster ones are down
        panopticon atc wait <ticket>                 block until the ticket's turn comes
        panopticon atc leave <ticket>                give up a place in line
        panopticon atc release <key>                 give up a worktree or emulator
@@ -318,7 +318,7 @@ func (e *Env) Status(out io.Writer) (err error) {
 	})
 }
 
-// Emulators prints which attached emulators are free.
+// Emulators prints which attached emulators are free, and the roster emulators that are down.
 func (e *Env) Emulators(out io.Writer) (err error) {
 	defer catch(&err)
 	return e.locked(func() error {
@@ -338,6 +338,13 @@ func (e *Env) Emulators(out io.Writer) (err error) {
 				waiting = fmt.Sprintf(", %d waiting", len(queue))
 			}
 			fmt.Fprintf(out, "%s  %s%s\n", serial, state, waiting)
+		}
+		attached := map[string]bool{}
+		for _, serial := range devices {
+			attached[serial] = true
+		}
+		for _, down := range e.rosterViews(attached, b.now) {
+			fmt.Fprintf(out, "%s  %s\n", down.Serial, down.Text)
 		}
 		b.save()
 		return nil

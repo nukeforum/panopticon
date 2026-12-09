@@ -345,6 +345,11 @@ func (e *Env) logEvent(event string, fields ...field) error {
 	if e.Quiet {
 		return nil
 	}
+	// An event can be the first thing ATC ever writes: a refusal made before the board
+	// is opened, on a machine whose state folder does not exist yet.
+	if err := os.MkdirAll(e.Dir, 0o755); err != nil {
+		return err
+	}
 	record := append([]field{F("t", e.stamp("2006-01-02T15:04:05")), F("event", event)}, fields...)
 	return appendLine(e.eventsPath(), pyObject(record))
 }

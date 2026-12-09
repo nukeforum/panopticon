@@ -308,12 +308,12 @@ func TestReclaimLooksAfterRunFiles(t *testing.T) {
 		aged(t, days, path)
 		return path
 	}
-	old := file("emulator-5554/MOB-1/apk/develop.apk", "develop build", 3)
-	inUse := file("emulator-5556/MOB-2/apk/develop.apk", "develop build", 3)
-	log := file("emulator-5554/MOB-1/run.log", "a log, however old", 30)
-	first := file("emulator-5554/MOB-3/apk/base.apk", "same bytes!", 1)
-	second := file("emulator-5554/MOB-3/apk/pr.apk", "same bytes!", 0.5)
-	other := file("emulator-5554/MOB-3/apk/p79.apk", "other bytes", 0.5)
+	old := file("emulator-5554/run-1/apk/develop.apk", "develop build", 3)
+	inUse := file("emulator-5556/run-2/apk/develop.apk", "develop build", 3)
+	log := file("emulator-5554/run-1/run.log", "a log, however old", 30)
+	first := file("emulator-5554/run-3/apk/base.apk", "same bytes!", 1)
+	second := file("emulator-5554/run-3/apk/pr.apk", "same bytes!", 0.5)
+	other := file("emulator-5554/run-3/apk/p79.apk", "other bytes", 0.5)
 	w.devices = []string{"emulator-5554", "emulator-5556"}
 	if reason := bash(t, e, "sess-1", "adb -s emulator-5556 shell input tap 1 2", e.Home); reason != "" {
 		t.Fatal(reason)

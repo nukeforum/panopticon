@@ -51,6 +51,14 @@ func (e *Env) queuedAnywhere(session string) bool {
 	return false
 }
 
+// sessionName is the name a session goes by in the event log, read outside the board.
+func (e *Env) sessionName(session string) string {
+	if live, ok := e.liveSessions()[session]; ok {
+		return live.name
+	}
+	return session[:min(8, len(session))]
+}
+
 // PreToolUse decides one tool call and returns what to print for Claude Code.
 func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 	defer catch(&err)
@@ -64,6 +72,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 	var targets keyed
 	serials := map[string]bool{}
 	var what, command, cwd string
+	var plugged pluginVerdict
 	switch call.Tool {
 	case "Edit", "Write", "NotebookEdit":
 		path := call.ToolInput.FilePath
@@ -93,11 +102,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 			devices, err := e.attachedDevices()
 			must(err)
 			if len(devices) > 1 {
-				name := session[:min(8, len(session))]
-				if live, ok := e.liveSessions()[session]; ok {
-					name = live.name
-				}
-				must(e.logEvent("deny", F("worktree", "all-devices"), F("session", name), F("holder", "-"), F("what", "an unscoped Gradle install")))
+				must(e.logEvent("deny", F("worktree", "all-devices"), F("session", e.sessionName(session)), F("holder", "-"), F("what", "an unscoped Gradle install")))
 				return hookOutput(fmt.Sprintf("ATC: this Gradle install/connected-test task names no device, and %d are "+
 					"attached (%s), so it would run on all of them, including ones other sessions are using. Prefix the "+
 					"command with ANDROID_SERIAL=<serial> for one emulator. `%s emulators` shows which are free.",
@@ -111,11 +116,27 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				}
 			}
 		}
+		plugged = e.consult(session, command, cwd)
+		if plugged.deny != "" {
+			must(e.logEvent("deny", F("worktree", "plugin:"+plugged.denier), F("session", e.sessionName(session)),
+				F("holder", "-"), F("what", "a command the "+plugged.denier+" plugin refused")))
+			return hookOutput("ATC: "+plugged.deny, nil), nil
+		}
+		for _, key := range plugged.targets.keys {
+			if !targets.has(key) {
+				targets.set(key, plugged.targets.dirs[key])
+			}
+			if isSerial(key) {
+				serials[key] = true
+			}
+		}
 		switch {
 		case isGradle:
 			what = "a Gradle build"
 		case gitWrite:
 			what = "a git state change"
+		case !driving && plugged.what != "":
+			what = plugged.what
 		default:
 			what = "driving the emulator"
 		}
@@ -124,17 +145,21 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 	}
 
 	if targets.empty() && !(len(serials) > 0 && watching) && !e.queuedAnywhere(session) && !isGradle {
-		return "", nil
+		return hookOutput("", plugged.notes), nil
 	}
 
 	err = e.locked(func() error {
 		b := e.newBoard()
 		me := b.name(session)
-		var denials, notes []string
+		var denials []string
+		notes := append([]string(nil), plugged.notes...)
 
 		health := e.loadHealth()
 		for _, key := range targets.keys {
 			directory := targets.dirs[key]
+			if note := e.rosterNote(key, b.now); note != "" {
+				notes = append(notes, note)
+			}
 			if restarting := num(health[key], "restarting_until"); restarting > b.now {
 				b.log("deny", F("worktree", key), F("session", me), F("holder", "restarting"), F("what", what))
 				denials = append(denials, fmt.Sprintf("ATC: %s is being restarted to free host memory and should be back by "+

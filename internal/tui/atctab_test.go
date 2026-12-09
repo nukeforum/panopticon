@@ -70,7 +70,8 @@ func atcFixture() atc.Snapshot {
 				AVD: "pixel_8", FootprintMB: 17408, Uptime: 90000, Due: true, Measured: true},
 			{ResourceView: atc.ResourceView{Key: "emulator-5558", State: "free"}},
 		},
-		Disk: atc.DiskView{FreeBytes: 30 << 30, TotalBytes: 926 << 30},
+		Roster: []atc.RosterView{{Serial: "emulator-5560", State: "down", Text: "DOWN for 1m; ATC starts it in about 1m"}},
+		Disk:   atc.DiskView{FreeBytes: 30 << 30, TotalBytes: 926 << 30},
 	}
 }
 
@@ -92,6 +93,7 @@ func TestATCLines(t *testing.T) {
 		"RESERVED for dubhe-e0", "waiting: dubhe-e0 (20s, its turn)",
 		"EMULATORS (2)", "emulator-5556  pixel_8            17.0 GB  up 1d01h  in use by android-c9, active 30s ago  restart due",
 		"emulator-5558  not measured  free",
+		"emulator-5560  DOWN for 1m; ATC starts it in about 1m",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in:\n%s", want, text)

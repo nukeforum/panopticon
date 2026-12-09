@@ -26,6 +26,16 @@ type machine struct {
 	onLine  func()             // called after each line a streamed command prints
 	cwds    []string           // working directories of running processes, as lsof lists them
 	sizes   map[string]float64 // folder -> GB, as du measures it
+	// plugins: what a plugin program prints, by program; "!" for one that cannot be run.
+	plugins map[string]string
+	asked   []string // each request a plugin was run with
+	// Emulators beyond the ready ones in devices.
+	offline  []string          // listed by adb, not ready
+	booting  map[string]bool   // ready for adb, not yet booted
+	avds     map[string]string // serial -> the AVD its process runs
+	started  [][]string        // each command Start was given
+	startErr error
+	onStart  func(argv []string)
 }
 
 func (w *machine) DiskSpace(string) (free, total uint64) { return w.free, 1000 << 30 }
@@ -35,7 +45,14 @@ func (w *machine) Now() float64          { return w.now }
 func (w *machine) Sleep(seconds float64) { w.now += seconds }
 func (w *machine) Alive(pid int) bool    { return !w.dead[pid] }
 func (w *machine) Signal(pid, _ int)     { w.dead[pid] = true }
-func (w *machine) Start([]string, string) error {
+func (w *machine) Start(argv []string, _ string) error {
+	if w.startErr != nil {
+		return w.startErr
+	}
+	w.started = append(w.started, argv)
+	if w.onStart != nil {
+		w.onStart(argv)
+	}
 	return nil
 }
 func (w *machine) Random(n int) []byte {
@@ -66,13 +83,34 @@ func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
 			}
 			out += line
 		}
+		if argv[2] != "command=" {
+			pid := 5000
+			for _, avd := range w.avds {
+				pid++
+				out += fmt.Sprintf("%d 01:00 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -avd %s\n", pid, avd)
+			}
+		}
 		return out, nil
 	case "adb devices":
 		out := "List of devices attached\n"
 		for _, serial := range w.devices {
 			out += serial + "\tdevice\n"
 		}
+		for _, serial := range w.offline {
+			out += serial + "\toffline\n"
+		}
 		return out, nil
+	}
+	if len(argv) > 3 && argv[0] == "adb" && argv[1] == "-s" {
+		switch strings.Join(argv[3:], " ") {
+		case "shell getprop sys.boot_completed":
+			if w.booting[argv[2]] {
+				return "\n", nil
+			}
+			return "1\n", nil
+		case "emu avd name":
+			return w.avds[argv[2]] + "\nOK\n", nil
+		}
 	}
 	switch argv[0] {
 	case "iostat":
@@ -98,6 +136,13 @@ func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
 			return "", err
 		}
 		return "", os.WriteFile(argv[3], data, 0o644)
+	}
+	if answer, ok := w.plugins[argv[0]]; ok {
+		w.asked = append(w.asked, argv[len(argv)-1])
+		if answer == "!" {
+			return "", fmt.Errorf("%s did not answer within 10s", argv[0])
+		}
+		return answer, nil
 	}
 	w.ran = append(w.ran, strings.Join(argv, " "))
 	if argv[0] == "remove" { // a clean-up step in a test: prints a line for each thing it removes
