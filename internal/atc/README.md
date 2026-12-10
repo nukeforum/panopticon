@@ -44,7 +44,11 @@ not holding an emulator, each of which is overtaken at most twice.
 
 A session never loses work to ATC: it only ever refuses a call before it runs.
 And ATC fails open. If the hook itself hits an error, it logs an `error` event
-and lets the call through.
+and lets the call through. The one exception is a build ATC runs out of time to
+judge (the process list does not answer, or its state stays locked past
+`builds.hook_deadline_seconds`): that build is refused and told to retry,
+logged as `deny-build` for `atc`, because letting it through is how a busy
+machine gets busier.
 
 What counts as a build is decided from the command text: a `gradlew` or
 `gradle` invocation in command position (not inside a quoted string or a
@@ -69,10 +73,10 @@ command named, which could be the script's own folder.
      "hooks": {
        "PreToolUse": [
          {"matcher": "Edit|Write|NotebookEdit|Bash",
-          "hooks": [{"type": "command", "command": "/path/to/panopticon atc hook", "timeout": 5}]}
+          "hooks": [{"type": "command", "command": "/path/to/panopticon atc hook", "timeout": 30}]}
        ],
        "Stop": [
-         {"hooks": [{"type": "command", "command": "/path/to/panopticon atc stop-hook", "timeout": 5}]}
+         {"hooks": [{"type": "command", "command": "/path/to/panopticon atc stop-hook", "timeout": 30}]}
        ]
      }
    }
@@ -81,6 +85,10 @@ command named, which could be the script's own folder.
    The Stop hook stops a session that is in a line from ending its turn and
    being forgotten there: if its turn has come it is told to use it, and
    otherwise to leave a `wait` running (so it is woken) or give up its place.
+
+   Claude Code runs a command whose hook has not answered by its `timeout`,
+   so a short one lets builds past the limit when the machine is overloaded.
+   Keep it well above `builds.hook_deadline_seconds`.
 3. Start the services: `panopticon atc service install`
    (see [The services](#the-services)).
 
@@ -140,6 +148,7 @@ error, not ignored.
 | `builds.limit` | 4 | Concurrent builds. `panopticon atc limit N` and the tuner change the limit in force (`config.json`); this is only its starting value. |
 | `builds.command_pattern` | `^(gradlew\|gradle\|build\w*\.sh)$` | Basenames that are a build command. |
 | `builds.lane_slots` | 1 | Slots kept for module builds. |
+| `builds.hook_deadline_seconds` | 20 | A build the hook cannot judge within this long is refused and told to retry. Keep it under the hook's `timeout` in `settings.json`. 0 for no deadline. |
 | `builds.heavy_modules` | `[]` | Modules whose tasks do not qualify for the module-build slot. |
 | `devices.run_directory` | — | A folder under a root holding one sub-folder per emulator serial; working in `…/<run_directory>/emulator-5554` counts as using that emulator. |
 | `devices.tool_patterns` | `[]` | Regular expressions for commands, other than `adb`, that drive the emulator they name. |

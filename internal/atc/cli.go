@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Usage is printed for an unknown subcommand.
@@ -36,6 +37,9 @@ usage: panopticon atc [status]                      the board: builds, leases an
 `
 
 var lastActivityRE = regexp.MustCompile(`last activity \d+m ago`)
+
+// processStart is as near as this package gets to when the process was started.
+var processStart = time.Now()
 
 // Main runs one `panopticon atc` subcommand and returns the exit status.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
@@ -68,6 +72,7 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	}
 	switch command {
 	case "hook", "stop-hook":
+		env.began = processStart
 		run := env.PreToolUse
 		if command == "stop-hook" {
 			run = env.Stop

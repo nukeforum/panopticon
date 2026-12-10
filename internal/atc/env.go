@@ -50,6 +50,10 @@ type Settings struct {
 		// GrantPendingSeconds: a granted build counts against the limit for this long
 		// before its process shows up.
 		GrantPendingSeconds float64 `json:"grant_pending_seconds"`
+		// HookDeadlineSeconds: a build the hook cannot judge within this long of starting
+		// is refused. Claude Code runs a command whose hook has not answered by the hook's
+		// own timeout, so this must be shorter than that. 0 for no deadline.
+		HookDeadlineSeconds float64 `json:"hook_deadline_seconds"`
 	} `json:"builds"`
 	Devices struct {
 		// RunDirectory names a folder, under a worktree root, that holds one run directory
@@ -194,6 +198,7 @@ func DefaultSettings() Settings {
 	s.Builds.CommandPattern = `^(gradlew|gradle|build\w*\.sh)$`
 	s.Builds.LaneSlots = 1
 	s.Builds.GrantPendingSeconds = 60
+	s.Builds.HookDeadlineSeconds = 20
 	s.Devices.ParkedLeaseSeconds = 5 * 60
 	s.Devices.RosterGraceSeconds = 2 * 60
 	s.Devices.ClaimSeconds = 2 * 60
@@ -283,6 +288,9 @@ type Env struct {
 	// Quiet drops event-log writes. A read-only viewer sets it: working out a queue's
 	// state logs expiries and bumps, and only the process that saves them may log them.
 	Quiet bool
+	// began is when the hook process started, if it says; lockBy, when set, is when
+	// locked gives up waiting for the state lock.
+	began, lockBy time.Time
 
 	// removeMerged judges one merged worktree and removes it if that is safe; a seam,
 	// so tests of the sweep need no git.

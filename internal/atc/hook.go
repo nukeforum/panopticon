@@ -2,6 +2,7 @@ package atc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -61,14 +62,28 @@ func (e *Env) sessionName(session string) string {
 
 // PreToolUse decides one tool call and returns what to print for Claude Code.
 func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
+	began := e.began
+	if began.IsZero() {
+		began = time.Now()
+	}
+	isGradle := false
+	var session string
+	defer func() {
+		// Out of time is not a reason to let a build through: Claude Code would run it.
+		e.lockBy = time.Time{}
+		var slow slowError
+		if isGradle && errors.As(err, &slow) {
+			output, err = e.undecided(session, slow), nil
+		}
+	}()
 	defer catch(&err)
 	call := readCall(in)
-	session := call.Session
+	session = call.Session
 	if session == "" {
 		return "", nil
 	}
 
-	isGradle, watching := false, false
+	watching := false
 	var targets keyed
 	serials := map[string]bool{}
 	var what, command, cwd string
@@ -95,6 +110,9 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 					targets = e.worktreeKeys(cwd)
 				}
 			}
+		}
+		if isGradle && e.Builds.HookDeadlineSeconds > 0 {
+			e.lockBy = began.Add(time.Duration(e.Builds.HookDeadlineSeconds * float64(time.Second)))
 		}
 		// A command can name the folder its wrapper is kept in. The build runs, and holds
 		// its slot, in the worktree the wrapper changes into.
@@ -159,6 +177,12 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 
 	err = e.locked(func() error {
 		b := e.newBoard()
+		if !e.lockBy.IsZero() {
+			b.running() // the slow read, before anything is decided or saved
+			if time.Now().After(e.lockBy) {
+				fail(slowError{fmt.Sprintf("it took longer than %.0fs", e.Builds.HookDeadlineSeconds)})
+			}
+		}
 		me := b.name(session)
 		var denials []string
 		notes := append([]string(nil), plugged.notes...)

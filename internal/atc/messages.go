@@ -167,6 +167,14 @@ func (b *Board) turnNotes(session string) []string {
 	return notes
 }
 
+// undecided refuses a build ATC ran out of time to judge, and logs that it did.
+func (e *Env) undecided(session string, slow slowError) string {
+	_ = e.logEvent("deny-build", F("worktree", "atc"), F("session", e.sessionName(session)), F("why", "busy"), F("what", slow.what))
+	return hookOutput("ATC: could not decide in time whether this build may start ("+slow.what+"). That happens when the "+
+		"machine is overloaded. Your build was not started, and you hold no slot or place in line for it. Run the same "+
+		"command again in a minute. Do not start the build another way, and do not retry in a loop.", nil)
+}
+
 // hookOutput is what the PreToolUse hook prints: a refusal with its reason, or notes for
 // the model alongside an allowed call, or nothing.
 func hookOutput(reason string, notes []string) string {

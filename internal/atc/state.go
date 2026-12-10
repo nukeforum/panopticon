@@ -413,8 +413,17 @@ func (e *Env) locked(fn func() error) error {
 		return err
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return err
+	if e.lockBy.IsZero() {
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			return err
+		}
+		return fn()
+	}
+	for syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		if time.Now().After(e.lockBy) {
+			return slowError{"ATC's state was in use by other sessions for too long"}
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	return fn()
 }

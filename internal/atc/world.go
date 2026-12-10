@@ -70,6 +70,12 @@ func (realWorld) Sleep(seconds float64) {
 	time.Sleep(time.Duration(seconds * float64(time.Second)))
 }
 
+// slowError is ATC running out of time: a command that did not answer, or the state lock
+// not coming free. The hook refuses a build on one and lets anything else through.
+type slowError struct{ what string }
+
+func (s slowError) Error() string { return s.what }
+
 func (realWorld) Run(timeout time.Duration, argv ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -77,7 +83,7 @@ func (realWorld) Run(timeout time.Duration, argv ...string) (string, error) {
 	if ctx.Err() != nil {
 		// Name the command: under load it is ps or adb that runs out of time, and the
 		// event log should say which.
-		return "", fmt.Errorf("%s did not answer within %s", strings.Join(argv, " "), timeout)
+		return "", slowError{fmt.Sprintf("%s did not answer within %s", strings.Join(argv, " "), timeout)}
 	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {

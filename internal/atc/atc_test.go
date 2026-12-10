@@ -35,6 +35,7 @@ type machine struct {
 	avds     map[string]string // serial -> the AVD its process runs
 	started  [][]string        // each command Start was given
 	startErr error
+	slow     bool // the process list does not answer in time
 	onStart  func(argv []string)
 }
 
@@ -75,6 +76,9 @@ func (w *machine) Stream(timeout time.Duration, line func(string), argv ...strin
 func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
 	switch strings.Join(argv, " ") {
 	case "ps -axo pid=,etime=,command=", "ps -axo command=":
+		if w.slow {
+			return "", slowError{"ps did not answer within 4s"}
+		}
 		out := ""
 		for dir, pid := range w.builds {
 			line := "/usr/bin/java -Xmx64m -jar " + dir + "/gradle/wrapper/gradle-wrapper.jar assembleDebug\n"
@@ -359,6 +363,80 @@ func TestLaneSlotIsHeldWhereAWrapperScriptBuilds(t *testing.T) {
 	if lease := e.loadLeases()["gamma"]; str(lease, "session") != "sess-1" {
 		t.Errorf("the worktree the wrapper builds in is leased to the session: %v", lease)
 	}
+}
+
+// Claude Code runs a command whose hook does not answer in time. A build ATC cannot judge
+// in time is refused, so that the limit holds on an overloaded machine.
+func TestBuildIsRefusedWhenATCCannotDecideInTime(t *testing.T) {
+	const build = "./gradlew assembleDebug"
+	untouched := func(t *testing.T, e *Env) {
+		t.Helper()
+		if len(e.loadLeases()) != 0 || len(e.loadGrants()) != 0 || len(e.loadQueues().lines) != 0 {
+			t.Errorf("a build refused for want of time takes no lease, slot or place in line")
+		}
+		if !strings.Contains(events(t, e), `"event": "deny-build", "worktree": "atc"`) {
+			t.Errorf("the refusal is logged: %s", events(t, e))
+		}
+	}
+	t.Run("the process list does not answer", func(t *testing.T) {
+		e, w := fixture(t)
+		alpha := worktree(e, "alpha")
+		w.slow = true
+		if reason := bash(t, e, "sess-1", build, alpha); !strings.Contains(reason, "could not decide in time") {
+			t.Errorf("a build is refused: %q", reason)
+		}
+		untouched(t, e)
+		if reason := edit(t, e, "sess-1", alpha); reason != "" {
+			t.Errorf("an edit needs no process list and goes on: %s", reason)
+		}
+		w.slow = false
+		if reason := bash(t, e, "sess-1", build, alpha); reason != "" {
+			t.Errorf("the build starts once ATC answers again: %s", reason)
+		}
+	})
+	t.Run("the hook started too long ago", func(t *testing.T) {
+		e, _ := fixture(t)
+		alpha := worktree(e, "alpha")
+		e.began = time.Now().Add(-time.Duration(e.Builds.HookDeadlineSeconds+1) * time.Second)
+		if reason := bash(t, e, "sess-1", build, alpha); !strings.Contains(reason, "could not decide in time") {
+			t.Errorf("a build is refused: %q", reason)
+		}
+		untouched(t, e)
+		if reason := edit(t, e, "sess-1", alpha); reason != "" {
+			t.Errorf("only builds are refused for being late: %s", reason)
+		}
+		e.Builds.HookDeadlineSeconds = 0
+		if reason := bash(t, e, "sess-1", build, alpha); reason != "" {
+			t.Errorf("no deadline, no refusal: %s", reason)
+		}
+	})
+	t.Run("the state lock is not free", func(t *testing.T) {
+		e, _ := fixture(t)
+		alpha := worktree(e, "alpha")
+		e.Builds.HookDeadlineSeconds = 0.2
+		held := make(chan struct{})
+		released := make(chan error)
+		go func() {
+			released <- e.locked(func() error { held <- struct{}{}; <-held; return nil })
+		}()
+		<-held
+		asked := time.Now()
+		reason := bash(t, e, "sess-1", build, alpha)
+		if !strings.Contains(reason, "could not decide in time") {
+			t.Errorf("a build is refused when the lock stays taken: %q", reason)
+		}
+		if waited := time.Since(asked); waited > 5*time.Second {
+			t.Errorf("the hook gave up at its deadline, not after %s", waited)
+		}
+		held <- struct{}{}
+		if err := <-released; err != nil {
+			t.Fatal(err)
+		}
+		untouched(t, e)
+		if reason := bash(t, e, "sess-1", build, alpha); reason != "" {
+			t.Errorf("the build starts once the lock is free: %s", reason)
+		}
+	})
 }
 
 func TestEmulatorGoesToOneSessionAtATime(t *testing.T) {
