@@ -51,7 +51,11 @@ What counts as a build is decided from the command text: a `gradlew` or
 heredoc, and not a query: `--status`, `--stop`, `--version`, `-v` or `help`
 as its first argument), directly or through a wrapper (`timeout`, `nohup`,
 `env`, `bash`, …), or inside a shell script the command runs, up to three
-scripts deep.
+scripts deep. A build started by a script counts as running in the worktree
+the script changes into (its first `cd` that names one), wherever the script
+is kept: that worktree is leased, and the build's slot is held there until
+the build ends. The Python original recorded it under the first worktree the
+command named, which could be the script's own folder.
 
 ## Setting it up
 

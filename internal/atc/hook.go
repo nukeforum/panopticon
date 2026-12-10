@@ -72,6 +72,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 	var targets keyed
 	serials := map[string]bool{}
 	var what, command, cwd string
+	var buildsIn string // the worktree a wrapper script changes into before it builds
 	var plugged pluginVerdict
 	switch call.Tool {
 	case "Edit", "Write", "NotebookEdit":
@@ -93,6 +94,14 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				if targets = e.worktreeKeys(wrapper); targets.empty() {
 					targets = e.worktreeKeys(cwd)
 				}
+			}
+		}
+		// A command can name the folder its wrapper is kept in. The build runs, and holds
+		// its slot, in the worktree the wrapper changes into.
+		if isGradle {
+			var key string
+			if key, buildsIn = e.wrapperWorktree(wrapper); buildsIn != "" && !targets.has(key) {
+				targets.set(key, buildsIn)
 			}
 		}
 		var driving, unscoped bool
@@ -267,7 +276,10 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 			} else if isGradle {
 				waiting := b.queue(BuildSlot)
 				mine := entryOf(waiting, session)
-				buildDir := targets.firstDir()
+				buildDir := buildsIn
+				if buildDir == "" {
+					buildDir = targets.firstDir()
+				}
 				if buildDir == "" {
 					buildDir = strings.TrimRight(cwd, "/")
 				}

@@ -328,6 +328,39 @@ func TestScriptThatRunsABuildIsABuild(t *testing.T) {
 	}
 }
 
+// A wrapper kept in one folder that changes into another worktree builds in that
+// worktree. Its place in the module lane is held while that build runs, wherever the
+// script is kept.
+func TestLaneSlotIsHeldWhereAWrapperScriptBuilds(t *testing.T) {
+	e, w := fixture(t)
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	w.builds[worktree(e, "alpha")] = 5000 // the general line's one slot is taken
+	scratch, beta, gamma := worktree(e, "scratch"), worktree(e, "beta"), worktree(e, "gamma")
+	wrapper := func(name, into string) string {
+		path := filepath.Join(scratch, name)
+		write(t, path, "cd "+into+"\n./gradlew \"$@\" > "+scratch+"/out.log 2>&1\n")
+		return path
+	}
+	first, second := wrapper("first.sh", beta), wrapper("second.sh", gamma)
+	if reason := bash(t, e, "sess-1", first+" :feature:test", scratch); reason != "" {
+		t.Fatalf("the first module build takes the lane: %s", reason)
+	}
+	w.builds[beta] = 5001
+	w.now += e.Builds.GrantPendingSeconds + 1
+	if reason := bash(t, e, "sess-1", second+" :feature:test", scratch); !strings.Contains(reason, "module") {
+		t.Errorf("the lane is taken while the first wrapper's build runs in the worktree it changed into: %q", reason)
+	}
+	delete(w.builds, beta)
+	if reason := bash(t, e, "sess-1", second+" :feature:test", scratch); reason != "" {
+		t.Errorf("the lane is free once that build has ended: %s", reason)
+	}
+	if lease := e.loadLeases()["gamma"]; str(lease, "session") != "sess-1" {
+		t.Errorf("the worktree the wrapper builds in is leased to the session: %v", lease)
+	}
+}
+
 func TestEmulatorGoesToOneSessionAtATime(t *testing.T) {
 	e, w := fixture(t)
 	w.devices = []string{"emulator-5554", "emulator-5556"}

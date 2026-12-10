@@ -292,6 +292,17 @@ func (k *keyed) firstDir() string {
 	return ""
 }
 
+// wrapperWorktree is the worktree a wrapper script changes into, and so builds in,
+// wherever the script itself is kept: the first `cd` in its text that names one.
+func (e *Env) wrapperWorktree(wrapper string) (key, dir string) {
+	for _, m := range cdRE.FindAllStringSubmatch(stripHeredocs(wrapper), -1) {
+		if found := e.worktreeKeys(m[1]); !found.empty() {
+			return found.keys[0], found.dirs[found.keys[0]]
+		}
+	}
+	return "", ""
+}
+
 // worktreeKeys are the worktrees named by absolute paths in text.
 func (e *Env) worktreeKeys(text string) keyed {
 	var found keyed
