@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -803,7 +804,7 @@ func TestEmptyBoardShape(t *testing.T) {
 	want(t, "constants", at(t, got, "constants"), map[string]any{
 		"ttl_s": 1800.0, "offer_s": 600.0, "queue_ttl_s": 1200.0, "parked_emulator_ttl_s": 300.0, "emulator_claim_s": 120.0, "cache_s": 5.0,
 		"boost_idle_s": 600.0, "boost_max_overtakes": 2.0, "recycle_footprint_mb": 16384.0, "recycle_uptime_s": 86400.0,
-		"recycle_quiet_s": 600.0, "recycle_s": 600.0, "memory_probe_s": 120.0,
+		"recycle_quiet_s": 600.0, "recycle_s": 600.0, "memory_probe_s": 120.0, "cpus": float64(runtime.NumCPU()),
 	})
 	want(t, "memory", at(t, got, "memory"), map[string]any{"t": []any{}, "series": map[string]any{}, "since": nil, "interval_s": 120.0, "threshold_mb": 16384.0})
 	want(t, "idle buckets", at(t, got, "idle", "buckets"), []any{})
@@ -876,8 +877,8 @@ func TestDiskAndMergedWorktrees(t *testing.T) {
 // page's script is not run here; this catches a key renamed on one side only.)
 func TestPageShowsDiskAndMergedWorktrees(t *testing.T) {
 	page := string(dashboardPage)
-	for _, piece := range []string{`id="hold"`, `id="sec-merged"`, `id="tog-merged"`, `id="chev-merged"`, `id="body-merged"`, `id="sum-merged"`,
-		`{id: "merged", render: renderMerged, summary: sumMerged}`, "renderHold(d);", "diskTile(d),",
+	for _, piece := range []string{`id="hold"`, `id="merged-title"`, `id="merged"`, `id="merged-def"`, "renderMerged(d);", "concat(sumMerged(d))",
+		"renderHold(d);", "diskTile(d),",
 		"k.free_bytes", "k.total_bytes", "k.critical_bytes", "k.hold", "k.cleaning", "k.progress",
 		"w.name", "w.pr", "w.since", "w.waiting", "w.partial", "w.path",
 		`id="sec-space"`, `id="tog-space"`, `id="chev-space"`, `id="body-space"`, `id="sum-space"`, `id="space-def"`,
@@ -885,6 +886,63 @@ func TestPageShowsDiskAndMergedWorktrees(t *testing.T) {
 		if !strings.Contains(page, piece) {
 			t.Errorf("the page lacks %q", piece)
 		}
+	}
+}
+
+// TestPageOpensAnEmulatorToItsRestartsAndMemory: an emulator's restarts and memory
+// history are under its row, not in sections of their own, and read the keys the state
+// carries. (The page's script is not run here.)
+func TestPageOpensAnEmulatorToItsRestartsAndMemory(t *testing.T) {
+	page := string(dashboardPage)
+	for _, piece := range []string{`row.addEventListener("click", () => toggleEmulator(r.key))`, `"aria-expanded": String(open)`,
+		`emulatorDetail(d, r, W)`, `(d.restarts || []).filter(x => x.serial === serial)`, `m.series[serial]`, "m.threshold_mb", "m.interval_s",
+		`restartsTable(gone, true)`, `out.concat(sumRestarts(d), sumMemory(d))`, `"atc-board-open-emulators"`} {
+		if !strings.Contains(page, piece) {
+			t.Errorf("the page lacks %q", piece)
+		}
+	}
+	for _, gone := range []string{`id="sec-restarts"`, `id="sec-memory"`, `{id: "restarts"`, `{id: "memory"`, `$("mem-svg")`} {
+		if strings.Contains(page, gone) {
+			t.Errorf("the page still has %q", gone)
+		}
+	}
+}
+
+// TestPageKeepsTheLaneWithBuildsAndMergedWithWorktrees: the module-build lane is drawn in
+// the builds section and the merged worktrees in the worktrees section; neither has a
+// section of its own, which the page's start-up would look for and fail on.
+func TestPageKeepsTheLaneWithBuildsAndMergedWithWorktrees(t *testing.T) {
+	page := string(dashboardPage)
+	for _, piece := range []string{`id="lane-title"`, `id="lane-note"`, `id="lane"`, "renderLane(d, lane);", "concat(sumLane(d))", "d.lane_queue"} {
+		if !strings.Contains(page, piece) {
+			t.Errorf("the page lacks %q", piece)
+		}
+	}
+	for _, gone := range []string{`id="sec-lane"`, `id="sec-merged"`, `{id: "lane"`, `{id: "merged"`} {
+		if strings.Contains(page, gone) {
+			t.Errorf("the page still has %q", gone)
+		}
+	}
+	builds := page[strings.Index(page, `<section id="sec-builds">`):strings.Index(page, `<section id="sec-emulators">`)]
+	worktrees := page[strings.Index(page, `<section id="sec-worktrees">`):strings.Index(page, `<section id="sec-space">`)]
+	if !strings.Contains(builds, `id="lane"`) || !strings.Contains(worktrees, `id="merged"`) {
+		t.Errorf("the lane is not in the builds section, or the merged worktrees not in the worktrees section")
+	}
+}
+
+// TestPageSummariesAndLoad: the space summary reads the disk's size, the events summary
+// counts warnings and errors, and load is explained against the core count the state carries.
+func TestPageSummariesAndLoad(t *testing.T) {
+	page := string(dashboardPage)
+	for _, piece := range []string{`sizeText(k.total_bytes - k.free_bytes) + " / " + sizeText(k.total_bytes) + " used"`,
+		`WARNING_EVENTS.includes(e.event)`, `ERROR_EVENTS.includes(e.event)`, `d.constants.cpus`, `id="tune-def"`, `$("tune-def").textContent`,
+		`title: loadText(d)`} {
+		if !strings.Contains(page, piece) {
+			t.Errorf("the page lacks %q", piece)
+		}
+	}
+	if strings.Contains(page, `" stop-blocks in the last hour"`) {
+		t.Error("the events summary still counts denials and stop-blocks")
 	}
 }
 

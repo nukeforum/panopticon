@@ -416,7 +416,11 @@ clean-up's progress, merged worktrees waiting to be removed) and what the logs
 say happened lately (recent events with a filter, how long sessions waited in
 line per kind of resource, the tuner, each emulator's restarts and memory).
 The page draws the histories as charts; the tab gives each a line or two,
-and for the tuner its decisions, not its samples.
+and for the tuner its decisions, not its samples. On the page an emulator's
+restarts and its memory over time are under its row in the emulators table:
+select the row to open it. Rows stay open across refreshes and reloads. The
+module build lane is in the builds section, and merged worktrees waiting to
+be removed are in the worktrees section.
 
 `status` works the board out under ATC's lock, as the hook does, and saves
 nothing. The tab and the page only read, and the tab does it in two reads:

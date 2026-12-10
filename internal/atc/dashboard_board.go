@@ -3,6 +3,7 @@ package atc
 import (
 	"math"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -535,6 +536,7 @@ func (d *dashboard) compute() Dict {
 			"boost_idle_s": e.Devices.IdleBoostSeconds, "boost_max_overtakes": e.Devices.BoostMaxOvertakes,
 			"recycle_footprint_mb": e.Recycle.FootprintMB, "recycle_uptime_s": e.Recycle.UptimeSeconds,
 			"recycle_quiet_s": e.Recycle.QuietSeconds, "recycle_s": e.Recycle.RestartSeconds, "memory_probe_s": dashMemorySeconds,
+			"cpus": runtime.NumCPU(), // what a load average is read against
 		},
 		"header":      header,
 		"builds":      running,

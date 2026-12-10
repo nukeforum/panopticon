@@ -133,6 +133,12 @@ tr[class^="ev-"] td.evname { font-weight: 700; }
 .tip .row b { display: inline-block; min-width: 2.6em; margin-right: 4px; }
 .tip .row span { color: var(--text2); }
 details { margin-top: 8px; }
+tr.emu-row { cursor: pointer; }
+tr.emu-row:hover td { background: var(--grid); }
+tr.emu-row.open td { border-bottom: 0; }
+tr.emu-detail > td { padding: 2px 0 14px 1.2em; }
+#lane-title, #merged-title { margin-top: 16px; }
+.detail h3 { font-size: 12px; font-weight: 600; color: var(--text2); margin: 10px 0 4px; }
 summary { cursor: pointer; color: var(--text2); }
 </style>
 </head>
@@ -161,15 +167,6 @@ summary { cursor: pointer; color: var(--text2); }
       <div><h3 id="running-title">Running</h3><div class="scroll" id="running"></div></div>
       <div><h3 id="bq-title">Waiting for a general build slot</h3><div class="scroll" id="build-queue"></div></div>
     </div>
-  </div>
-</section>
-
-<section id="sec-lane">
-  <div class="head">
-    <h2><button type="button" class="toggle" id="tog-lane" aria-expanded="true" aria-controls="body-lane"><span class="chev" id="chev-lane" aria-hidden="true">▾</span>Module-build lane</button></h2>
-    <div class="summary" id="sum-lane" hidden></div>
-  </div>
-  <div class="body" id="body-lane">
     <h3 id="lane-title">Module-build lane</h3><div id="lane-note" class="sub"></div><div class="scroll" id="lane"></div>
   </div>
 </section>
@@ -181,33 +178,7 @@ summary { cursor: pointer; color: var(--text2); }
   </div>
   <div class="body" id="body-emulators">
     <div class="scroll" id="emulators"></div>
-  </div>
-</section>
-
-<section id="sec-restarts">
-  <div class="head">
-    <h2><button type="button" class="toggle" id="tog-restarts" aria-expanded="true" aria-controls="body-restarts"><span class="chev" id="chev-restarts" aria-hidden="true">▾</span>Recent emulator restarts</button></h2>
-    <div class="summary" id="sum-restarts" hidden></div>
-  </div>
-  <div class="body" id="body-restarts">
-    <div class="scroll table-box" id="restarts"></div>
-    <p class="def" id="restart-def"></p>
-  </div>
-</section>
-
-<section id="sec-memory">
-  <div class="head">
-    <h2><button type="button" class="toggle" id="tog-memory" aria-expanded="true" aria-controls="body-memory"><span class="chev" id="chev-memory" aria-hidden="true">▾</span>Emulator memory over time</button></h2>
-    <div class="summary" id="sum-memory" hidden></div>
-  </div>
-  <div class="body" id="body-memory">
-    <div class="bar"><span class="muted" id="mem-range"></span></div>
-    <div class="chart"><div id="mem-svg"></div><div class="tip" id="mem-tip"></div></div>
-    <p class="def" id="mem-def"></p>
-    <details>
-      <summary>Measurements as a table</summary>
-      <div class="scroll table-box"><div id="mem-table"></div></div>
-    </details>
+    <p class="def">Select an emulator to see its restarts and its memory over time.</p>
   </div>
 </section>
 
@@ -219,15 +190,7 @@ summary { cursor: pointer; color: var(--text2); }
   <div class="body" id="body-worktrees">
     <div class="bar"><label><input type="checkbox" id="show-lapsed"> <span id="lapsed-label">show lapsed / gone</span></label></div>
     <div class="scroll" id="worktrees"></div>
-  </div>
-</section>
-
-<section id="sec-merged">
-  <div class="head">
-    <h2><button type="button" class="toggle" id="tog-merged" aria-expanded="true" aria-controls="body-merged"><span class="chev" id="chev-merged" aria-hidden="true">▾</span>Merged, to be removed</button></h2>
-    <div class="summary" id="sum-merged" hidden></div>
-  </div>
-  <div class="body" id="body-merged">
+    <h3 id="merged-title">Merged, to be removed</h3>
     <div class="scroll" id="merged"></div>
     <p class="def" id="merged-def"></p>
   </div>
@@ -298,6 +261,7 @@ summary { cursor: pointer; color: var(--text2); }
   <div class="body" id="body-tuner">
     <div class="bar"><span class="muted" id="tune-range"></span></div>
     <div class="chart" id="chart"><div id="chart-svg"></div><div class="tip" id="tip"></div></div>
+    <p class="def" id="tune-def"></p>
     <details>
       <summary>Samples as a table</summary>
       <div class="scroll" id="tune-table-box"><div id="tune-table"></div></div>
@@ -377,7 +341,9 @@ function renderTiles(d) {
       "general line + module-lane line"),
     tile("CPU idle", t ? [String(Math.round(t.idle)), h("small", null, "%")] : "–",
       t ? "sample " + t.t + (t.age_s > 180 ? " (" + dur(t.age_s) + " old)" : "") : "no tune.log samples"),
-    tile("Load (1 min)", t ? String(t.load1) : "–", t ? "sample " + t.t : ""),
+    h("div", {class: "tile", title: loadText(d)}, h("div", {class: "label"}, "Load (1 min)"),
+      h("div", {class: "value"}, t ? [String(t.load1), d.constants.cpus ? h("small", null, " / " + d.constants.cpus + " cores") : null] : "–"),
+      h("div", {class: "note"}, "processes running or waiting for a CPU" + (t ? " · sample " + t.t : ""))),
     tile("Tuner", [h("span", {style: x.tuner_running === false ? "color:var(--critical)" : null}, tuner)],
       x.tuner_pids.length ? "pid " + x.tuner_pids.join(", ") : x.tuner_running === false ? "no tune.py process" : ""),
     memoryTile(d),
@@ -386,6 +352,12 @@ function renderTiles(d) {
 }
 
 const bytesGB = n => (n / 2 ** 30).toFixed(1);
+// A size for a one-line summary: whole GB, or TB from 1024 GB up (the same binary units as the rest of the page).
+const sizeText = n => n >= 2 ** 40 ? (n / 2 ** 40).toFixed(1) + " TB" : Math.round(n / 2 ** 30) + " GB";
+const cores = d => d.constants.cpus ? "there are " + d.constants.cpus + " CPU cores" : "the number of CPU cores is not known";
+const loadText = d => "Load is the one-minute load average: how many processes were running or waiting for a CPU, on average, over the last minute. " +
+  "On this machine " + cores(d) + ", so a load near that number means the CPUs are fully used and above it work is waiting for a CPU. " +
+  "Unlike CPU idle it also counts work that is queued, which is why it can keep rising after idle reaches zero.";
 function diskTile(d) {
   const k = d.disk;
   if (!k.total_bytes) return tile("Disk free", "?", "the disk could not be read");
@@ -422,9 +394,10 @@ function renderBuilds(d) {
         : h("span", {class: "muted"}, "no lease"))))) : empty("No Gradle builds running."));
   $("bq-title").textContent = "Waiting for a general build slot (" + d.build_queue.length + ")";
   fill("build-queue", d.build_queue.length ? buildQueueTable(d.build_queue, true) : empty("General build queue is empty."));
+  renderLane(d, lane);
 }
-function renderLane(d) {
-  const x = d.header, lane = d.builds.filter(b => b.lane);
+function renderLane(d, lane) {
+  const x = d.header;
   $("lane-title").textContent = "Module-build lane (" + (x.lane_running == null ? "?" : x.lane_running) + " running of " + x.lane_slots + ", " + d.lane_queue.length + " waiting)";
   $("lane-note").textContent = "Builds whose every task names a module (:module:task), none in " + (x.heavy_modules.join(", ") || "the heavy list") +
     ". Its slot is separate from the general limit, so general + lane can exceed the limit." +
@@ -532,114 +505,141 @@ function restartCell(r, d) {
   return h("td", null, h("span", {class: "state st-" + m.state}, h("span", {class: "dot"}, dot), text),
     detail ? h("div", {class: "sub"}, detail) : null, h("div", {class: "sub"}, last));
 }
+// ---- emulators: a row opens to that emulator's restarts and its memory over time ----
+const OPEN_KEY = "atc-board-open-emulators";
+let openEmulators = new Set();
+try {
+  const saved = JSON.parse(localStorage.getItem(OPEN_KEY) || "[]");
+  openEmulators = new Set(Array.isArray(saved) ? saved : []);
+} catch (error) { /* private mode or bad value: start with every row shut */ }
+// What an open row shows, by serial, kept while nothing in it changed: a poll must not close a hover or a table the reader opened.
+let emulatorDetails = {}, goneRestarts = {key: "", node: null};
+function toggleEmulator(serial) {
+  if (openEmulators.has(serial)) openEmulators.delete(serial); else openEmulators.add(serial);
+  try { localStorage.setItem(OPEN_KEY, JSON.stringify([...openEmulators])); } catch (error) { /* state then lasts only for this page load */ }
+  if (state && state.header) renderAll();
+}
 function renderEmulators(d) {
-  fill("emulators", d.emulators.length ? table(["Serial", "State", "Holder", "Last activity", "Queue", "Memory", "Up", "Restart"],
-    d.emulators.map(r => h("tr", null,
-      h("td", {class: "mono"}, r.key, r.memory && r.memory.avd ? h("div", {class: "sub"}, r.memory.avd) : null),
+  const heads = ["Serial", "State", "Holder", "Last activity", "Queue", "Memory", "Up", "Restart"];
+  const W = Math.max(320, ($("emulators").clientWidth || 800) - 24), listed = new Set(d.emulators.map(r => r.key));
+  for (const k in emulatorDetails) if (!openEmulators.has(k) || !listed.has(k)) delete emulatorDetails[k];
+  const rows = d.emulators.flatMap(r => {
+    const open = openEmulators.has(r.key), id = "emu-detail-" + r.key;
+    const row = h("tr", {class: "emu-row" + (open ? " open" : "")},
+      h("td", {class: "mono"},
+        h("button", {type: "button", class: "toggle", "aria-expanded": String(open), "aria-controls": id,
+          title: (open ? "Hide" : "Show") + " the restarts and memory history of " + r.key},
+          h("span", {class: "chev", "aria-hidden": "true"}, open ? "▾" : "▸"), r.key),
+        r.memory && r.memory.avd ? h("div", {class: "sub"}, r.memory.avd) : null),
       stateCell(r, true), holderCell(r),
       h("td", {class: r.state === "held" ? "" : "muted"}, ago(r.idle_s),
         r.boosted && r.boosted >= r.last_seen ? h("div", {class: "sub"}, "its idleness moved a build up the line at " + clock(r.boosted)) : null),
-      h("td", null, queueText(r.queue)), memoryCell(r, d), uptimeCell(r, d), restartCell(r, d)))) : empty("No emulators attached (or adb is not answering)."));
+      h("td", null, queueText(r.queue)), memoryCell(r, d), uptimeCell(r, d), restartCell(r, d));
+    row.addEventListener("click", () => toggleEmulator(r.key));   // the button's click arrives here too
+    return open ? [row, h("tr", {class: "emu-detail", id}, h("td", {colspan: heads.length}, emulatorDetail(d, r, W)))] : [row];
+  });
+  // Restarts of emulators that are no longer listed have no row to open.
+  const gone = (d.restarts || []).filter(x => !listed.has(x.serial));
+  const goneKey = gone.length + "|" + (gone.length ? gone[0].serial + gone[0].start + gone[0].outcome : "");
+  if (goneRestarts.key !== goneKey) {
+    goneRestarts = {key: goneKey, node: gone.length ? h("details", null,
+      h("summary", null, "Restarts of emulators that are no longer listed (" + gone.length + ")"),
+      h("div", {class: "scroll table-box"}, restartsTable(gone, true))) : null};
+  }
+  fill("emulators", d.emulators.length ? table(heads, rows) : empty("No emulators attached (or adb is not answering)."), goneRestarts.node);
 }
-function renderRestarts(d) {
-  const rows = d.restarts || [];
-  fill("restarts", rows.length ? table(["When", "Emulator", {t: "Before", c: "num"}, {t: "After", c: "num"}, {t: "Freed (est.)", c: "num"}, {t: "Boot", c: "num"}, "Trigger", "Result"],
+const RESTART_DEF = "Before is the size ATC measured just before the restart (the log calls it freed_mb, but it is the whole size, not the net gain). " +
+  "After is this dashboard's first measurement within 30 min of the emulator coming back, when it has one; Freed is the difference.";
+function emulatorDetail(d, r, W) {
+  const serial = r.key, m = d.memory, restarts = (d.restarts || []).filter(x => x.serial === serial), n = m ? m.t.length : -1;
+  const key = [W, n, n > 0 ? m.t[n - 1] : "", r.memory && r.memory.avd, JSON.stringify(restarts)].join("|");
+  const kept = emulatorDetails[serial];
+  if (kept && kept.key === key) return kept.node;
+  const node = h("div", {class: "detail"},
+    h("h3", null, "Restarts"),
+    restarts.length ? [h("div", {class: "scroll table-box"}, restartsTable(restarts, false)), h("p", {class: "def"}, RESTART_DEF)]
+      : empty("No restart of " + serial + " in the event log."),
+    h("h3", null, "Memory over time"), memoryPanel(d, r, W));
+  emulatorDetails[serial] = {key, node};
+  return node;
+}
+function restartsTable(rows, withEmulator) {
+  return table(["When", withEmulator ? "Emulator" : null, {t: "Before", c: "num"}, {t: "After", c: "num"}, {t: "Freed (est.)", c: "num"}, {t: "Boot", c: "num"}, "Trigger", "Result"].filter(Boolean),
     rows.map(x => h("tr", {class: x.outcome === "failed" ? "ev-error" : null},
       h("td", {class: "time"}, eventTime(isoLocal(x.end != null ? x.end : x.start))),
-      h("td", {class: "mono"}, x.serial, x.avd ? h("div", {class: "sub"}, x.avd) : null),
+      withEmulator ? h("td", {class: "mono"}, x.serial, x.avd ? h("div", {class: "sub"}, x.avd) : null) : null,
       h("td", {class: "num"}, x.before_mb != null ? gb(x.before_mb) : "–"),
       h("td", {class: "num"}, x.after_mb != null ? gb(x.after_mb) : "–"),
       h("td", {class: "num"}, x.after_mb != null && x.before_mb != null ? gb(x.before_mb - x.after_mb) : "–"),
       h("td", {class: "num"}, x.boot_seconds != null ? dur(x.boot_seconds) : "–"),
       h("td", null, x.why === "requested" ? "requested by a session" : x.why ? "automatic sweep" : "not logged"),
-      h("td", {class: "evname"}, {recycled: "restarted", failed: "FAILED: did not finish booting", running: "in progress", unknown: "no result logged"}[x.outcome] || x.outcome))))
-    : empty("No emulator restarts in the event log."));
-  $("restart-def").textContent = "Before is the size ATC measured just before the restart (the log calls it freed_mb, but it is the whole size, not the net gain). " +
-    "After is this dashboard's first measurement within 30 min of the emulator coming back, when it has one; Freed is the difference.";
+      h("td", {class: "evname"}, {recycled: "restarted", failed: "FAILED: did not finish booting", running: "in progress", unknown: "no result logged"}[x.outcome] || x.outcome))));
 }
 function isoLocal(epoch) {
   const t = new Date(epoch * 1000);
   return t.getFullYear() + "-" + two(t.getMonth() + 1) + "-" + two(t.getDate()) + "T" + two(t.getHours()) + ":" + two(t.getMinutes()) + ":" + two(t.getSeconds());
 }
 
-// ---- emulator memory: one small panel per emulator on a shared time axis and a shared y-scale ----
-function renderMemory(d) {
-  const m = d.memory, box = $("mem-svg"), tip = $("mem-tip"), W = Math.max(320, box.clientWidth || 800);
-  if (!m) { fill("mem-svg", empty("Memory history is unavailable (see the notice at the top).")); return; }
-  const serials = Object.keys(m.series), n = m.t.length, limit = m.threshold_mb, probe = dur(m.interval_s);
-  const restarts = (d.restarts || []).filter(x => x.end != null && x.outcome !== "unknown");
-  const key = W + "|" + n + "|" + (n ? m.t[n - 1] : "") + "|" + restarts.length;
-  $("mem-def").textContent =
-    "Host memory footprint of each emulator process, as Activity Monitor counts it, measured by this dashboard every " + probe +
-    " and kept for 24 h. " + (m.since != null ? "History starts " + clock(m.since, true) + ", when this measurement was added; there is no earlier record. "
-      : "History starts with the first measurement, about a minute after the server starts; there is no earlier record. ") +
-    "An emulator is due a restart at " + gb(limit) + " (dashed line) or after " + dur(d.constants.recycle_uptime_s) + " up. " +
-    "A break in a line means the emulator was not running or could not be measured, as during a restart; a restart also shows as a marked drop. " +
-    "All panels share one scale so emulators can be compared; anything above the top of the scale is drawn at the top edge, with the real number in the tooltip and table.";
-  if (chartKeys["mem-svg"] === key) return;
-  chartKeys["mem-svg"] = key;
-  tip.style.display = "none";
-  if (!n) { box.replaceChildren(empty("No memory measurements yet. The first one lands within about a minute of the server starting, then one every " + probe + ".")); $("mem-range").textContent = ""; fill("mem-table"); return; }
-
+// One emulator's memory over time. Every emulator's panel has the same time axis and the same scale, so open rows can be compared.
+function memoryPanel(d, r, W) {
+  const m = d.memory, serial = r.key;
+  if (!m) return empty("Memory history is unavailable (see the notice at the top).");
+  const n = m.t.length, limit = m.threshold_mb, probe = dur(m.interval_s), vals = m.series[serial] || [];
+  if (!n) return empty("No memory measurements yet. The first one lands within about a minute of the server starting, then one every " + probe + ".");
+  if (!vals.some(v => v != null)) return empty("No memory measurement of " + serial + " in the last 24 h" + (r.attached === false ? ": it is not running." : " yet; one is taken every " + probe + "."));
+  const restarts = (d.restarts || []).filter(x => x.serial === serial && x.end != null && x.outcome !== "unknown");
   const x1 = d.generated_at, x0 = Math.min(m.t[0], x1 - 600);
-  const peak = Math.max(0, ...serials.flatMap(k => m.series[k].filter(v => v != null)));
+  const peak = Math.max(0, ...Object.keys(m.series).flatMap(k => m.series[k].filter(v => v != null)));
+  const own = Math.max(...vals.filter(v => v != null));
   const max = Math.min(limit * 4, niceMax(Math.max(peak, limit * 1.25) / 1024) * 1024);
-  const L = 56, R = 16, PH = 64, TITLE = 20, GAP = 8, AXIS = 22, H = serials.length * (TITLE + PH + GAP) + AXIS;
-  const x = t => L + ((t - x0) / (x1 - x0)) * (W - L - R);
+  const L = 56, R = 16, PH = 96, TOP = 8, AXIS = 22, H = TOP + PH + AXIS, bottom = TOP + PH;
+  const x = t => L + ((t - x0) / (x1 - x0)) * (W - L - R), y = v => bottom - (Math.min(v, max) / max) * PH;
   const svg = s("svg", {viewBox: "0 0 " + W + " " + H, height: H, tabindex: 0, role: "img",
-    "aria-label": "Memory of each emulator over time against the restart threshold. The same numbers are in the table below."});
+    "aria-label": "Memory of " + serial + " over time against the restart threshold. The same numbers are in the table below."});
   const step = [600, 900, 1800, 3600, 7200, 10800, 21600].find(t => (x1 - x0) / t <= 8) || 21600;
-  const ys = [];
-  serials.forEach((k, i) => {
-    const top = i * (TITLE + PH + GAP) + TITLE, bottom = top + PH, y = v => bottom - (Math.min(v, max) / max) * PH;
-    ys.push(y);
-    const vals = m.series[k], lastV = [...vals].reverse().find(v => v != null);
-    const row = d.emulators.find(r => r.key === k), avd = row && row.memory && row.memory.avd;
-    svg.append(s("text", {x: L, y: top - 7, class: "ptitle"}, k + (avd ? " · " + avd : "") + (vals[n - 1] != null ? " · " + gb(vals[n - 1]) + " at the last measurement" : lastV != null ? " · not measured at the last pass" : "")));
-    for (const v of [0, max]) {
-      svg.append(s("line", {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v ? "var(--grid)" : "var(--axis)", "stroke-width": 1}));
-      svg.append(s("text", {x: L - 6, y: y(v) + 4, "text-anchor": "end"}, v ? Math.round(v / 1024) + " GB" : "0"));
-    }
-    svg.append(s("line", {x1: L, x2: W - R, y1: y(limit), y2: y(limit), stroke: "var(--text2)", "stroke-width": 1.5, "stroke-dasharray": "5 4"}));
-    svg.append(s("text", {x: L - 6, y: y(limit) + 4, "text-anchor": "end"}, Math.round(limit / 1024) + " GB"));
-    for (let t = Math.ceil(x0 / step) * step; t <= x1; t += step) svg.append(s("line", {x1: x(t), x2: x(t), y1: bottom, y2: bottom + 3, stroke: "var(--axis)"}));
-    for (const r of restarts.filter(r => r.serial === k && r.end >= x0 && r.end <= x1)) {
-      svg.append(s("line", {x1: x(r.end), x2: x(r.end), y1: top, y2: bottom, stroke: r.outcome === "failed" ? "var(--critical)" : "var(--serious)", "stroke-width": 1.5, "stroke-dasharray": "2 3"}));
-      svg.append(s("text", {x: x(r.end) + 4, y: top + 10}, r.outcome === "failed" ? "restart failed" : "restarted"));
-    }
-    let path = "", pen = false, prev = null, ends = [];
-    vals.forEach((v, j) => {
-      if (v == null) { pen = false; return; }
-      if (pen && m.t[j] - prev > 3 * m.interval_s) pen = false;
-      path += (pen ? "L" : "M") + x(m.t[j]).toFixed(1) + " " + y(v).toFixed(1);
-      if (!pen) ends.push(j); else ends[ends.length - 1] = j;
-      pen = true; prev = m.t[j];
-    });
-    if (path) svg.append(s("path", {d: path, fill: "none", stroke: "var(--series-1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
-    for (const j of ends) svg.append(s("circle", {cx: x(m.t[j]), cy: y(vals[j]), r: 3.5, fill: "var(--series-1)", stroke: "var(--surface)", "stroke-width": 2}));
+  for (const v of [0, max]) {
+    svg.append(s("line", {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v ? "var(--grid)" : "var(--axis)", "stroke-width": 1}));
+    svg.append(s("text", {x: L - 6, y: y(v) + 4, "text-anchor": "end"}, v ? Math.round(v / 1024) + " GB" : "0"));
+  }
+  svg.append(s("line", {x1: L, x2: W - R, y1: y(limit), y2: y(limit), stroke: "var(--text2)", "stroke-width": 1.5, "stroke-dasharray": "5 4"}));
+  svg.append(s("text", {x: L - 6, y: y(limit) + 4, "text-anchor": "end"}, Math.round(limit / 1024) + " GB"));
+  for (let t = Math.ceil(x0 / step) * step; t <= x1; t += step) {
+    svg.append(s("line", {x1: x(t), x2: x(t), y1: bottom, y2: bottom + 3, stroke: "var(--axis)"}));
+    svg.append(s("text", {x: x(t), y: H - 6, "text-anchor": "middle"}, clock(t)));
+  }
+  for (const e of restarts.filter(e => e.end >= x0 && e.end <= x1)) {
+    svg.append(s("line", {x1: x(e.end), x2: x(e.end), y1: TOP, y2: bottom, stroke: e.outcome === "failed" ? "var(--critical)" : "var(--serious)", "stroke-width": 1.5, "stroke-dasharray": "2 3"}));
+    svg.append(s("text", {x: x(e.end) + 4, y: TOP + 10}, e.outcome === "failed" ? "restart failed" : "restarted"));
+  }
+  let path = "", pen = false, prev = null, ends = [];
+  vals.forEach((v, j) => {
+    if (v == null) { pen = false; return; }
+    if (pen && m.t[j] - prev > 3 * m.interval_s) pen = false;
+    path += (pen ? "L" : "M") + x(m.t[j]).toFixed(1) + " " + y(v).toFixed(1);
+    if (!pen) ends.push(j); else ends[ends.length - 1] = j;
+    pen = true; prev = m.t[j];
   });
-  for (let t = Math.ceil(x0 / step) * step; t <= x1; t += step) svg.append(s("text", {x: x(t), y: H - 6, "text-anchor": "middle"}, clock(t)));
-  const cross = s("line", {y1: TITLE, y2: H - AXIS, stroke: "var(--text2)", "stroke-width": 1, visibility: "hidden"});
-  const dots = serials.map(() => s("circle", {r: 4, fill: "var(--series-1)", stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden"}));
-  svg.append(cross, ...dots);
+  svg.append(s("path", {d: path, fill: "none", stroke: "var(--series-1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+  for (const j of ends) svg.append(s("circle", {cx: x(m.t[j]), cy: y(vals[j]), r: 3.5, fill: "var(--series-1)", stroke: "var(--surface)", "stroke-width": 2}));
+  const cross = s("line", {y1: TOP, y2: bottom, stroke: "var(--text2)", "stroke-width": 1, visibility: "hidden"});
+  const dot = s("circle", {r: 4, fill: "var(--series-1)", stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden"});
+  svg.append(cross, dot);
 
+  const tip = h("div", {class: "tip"}), box = h("div", null);
   let index = -1;
   function show(j) {
     index = Math.max(0, Math.min(n - 1, j));
-    const px = x(m.t[index]);
+    const px = x(m.t[index]), v = vals[index];
     cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("visibility", "visible");
-    serials.forEach((k, i) => {
-      const v = m.series[k][index];
-      dots[i].setAttribute("visibility", v == null ? "hidden" : "visible");
-      if (v != null) { dots[i].setAttribute("cx", px); dots[i].setAttribute("cy", ys[i](v)); }
-    });
-    tip.replaceChildren(h("div", {class: "t"}, clock(m.t[index], true)), ...serials.map(k => h("div", {class: "row"},
-      h("b", null, m.series[k][index] == null ? "–" : gb(m.series[k][index])), h("span", null, k + (m.series[k][index] >= limit ? " · over the threshold" : "")))));
+    dot.setAttribute("visibility", v == null ? "hidden" : "visible");
+    if (v != null) { dot.setAttribute("cx", px); dot.setAttribute("cy", y(v)); }
+    tip.replaceChildren(h("div", {class: "t"}, clock(m.t[index], true)),
+      h("div", {class: "row"}, h("b", null, v == null ? "–" : gb(v)), h("span", null, v == null ? "not measured" : v >= limit ? "over the threshold" : "memory footprint")));
     tip.style.display = "block";
     const left = px * (svg.getBoundingClientRect().width / W);
     tip.style.left = (left + 14 + tip.offsetWidth > box.clientWidth ? left - 14 - tip.offsetWidth : left + 14) + "px";
   }
-  function hide() { index = -1; cross.setAttribute("visibility", "hidden"); dots.forEach(o => o.setAttribute("visibility", "hidden")); tip.style.display = "none"; }
+  function hide() { index = -1; cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); tip.style.display = "none"; }
   svg.addEventListener("pointermove", ev => {
     const rect = svg.getBoundingClientRect(), px = (ev.clientX - rect.left) * (W / rect.width);
     let best = 0;
@@ -652,17 +652,27 @@ function renderMemory(d) {
   svg.addEventListener("keydown", ev => {
     if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { show((index < 0 ? n - 1 : index) + (ev.key === "ArrowLeft" ? -1 : 1)); ev.preventDefault(); }
   });
-  const legend = h("div", {class: "legend"},
+  box.append(h("div", {class: "legend"},
     h("span", null, h("i", {style: "border-color:var(--series-1)"}), "memory footprint"),
     h("span", null, h("i", {class: "dash", style: "border-color:var(--text2)"}), "restart threshold, " + gb(limit)),
-    h("span", null, h("i", {class: "dash", style: "border-color:var(--serious)"}), "restart (labelled on the panel)"),
-    peak > max ? h("span", {class: "none"}, "peak " + gb(peak) + " is above the scale and drawn at the top edge") : null);
-  box.replaceChildren(legend, svg);
-  $("mem-range").textContent = clock(m.t[0]) + " to " + clock(m.t[n - 1]) + " · " + count(n, "measurement", "measurements") + " · hover or use ← → for values";
-  const shown = m.t.map((t, j) => j).reverse().slice(0, 300);
-  fill("mem-table", table(["Time"].concat(serials.map(k => ({t: k, c: "num"}))),
-    shown.map(j => h("tr", null, h("td", {class: "time"}, clock(m.t[j], true)),
-      ...serials.map(k => h("td", {class: "num"}, m.series[k][j] == null ? "–" : gb(m.series[k][j])))))));
+    h("span", null, h("i", {class: "dash", style: "border-color:var(--serious)"}), "restart (labelled on the chart)"),
+    own > max ? h("span", {class: "none"}, "peak " + gb(own) + " is above the scale and drawn at the top edge") : null), svg);
+  const measured = m.t.map((t, j) => j).filter(j => vals[j] != null), first = measured[0], lastJ = measured[measured.length - 1];
+  const panel = h("div", null,
+    h("div", {class: "bar"}, h("span", {class: "muted"}, clock(m.t[first]) + " to " + clock(m.t[lastJ]) + " · " + count(measured.length, "measurement", "measurements") +
+      (vals[n - 1] != null ? " · " + gb(vals[n - 1]) + " at the last one" : " · not measured at the last pass") + " · hover or use ← → for values")),
+    h("div", {class: "chart"}, box, tip),
+    h("p", {class: "def"},
+      "Host memory footprint of the emulator process, as Activity Monitor counts it, measured by this dashboard every " + probe + " and kept for 24 h. " +
+      (m.since != null ? "History starts " + clock(m.since, true) + ", when this measurement was added; there is no earlier record. "
+        : "History starts with the first measurement, about a minute after the server starts; there is no earlier record. ") +
+      "An emulator is due a restart at " + gb(limit) + " (dashed line) or after " + dur(d.constants.recycle_uptime_s) + " up. " +
+      "A break in the line means the emulator was not running or could not be measured, as during a restart; a restart also shows as a marked drop. " +
+      "Every emulator's chart has the same time axis and the same scale, so they can be compared; anything above the top of the scale is drawn at the top edge, with the real number in the tooltip and table."),
+    h("details", null, h("summary", null, "Measurements as a table"),
+      h("div", {class: "scroll table-box"}, table(["Time", {t: "Memory", c: "num"}],
+        measured.reverse().slice(0, 300).map(j => h("tr", null, h("td", {class: "time"}, clock(m.t[j], true)), h("td", {class: "num"}, gb(vals[j]))))))));
+  return panel;
 }
 
 function renderWorktrees(d) {
@@ -674,9 +684,11 @@ function renderWorktrees(d) {
       h("td", {title: r.dir || ""}, r.key), stateCell(r, false), holderCell(r),
       h("td", {class: r.state === "held" ? "" : "muted"}, ago(r.idle_s)),
       buildCell(r), h("td", null, queueText(r.queue))))) : empty("No active worktree leases."));
+  renderMerged(d);
 }
 
 function renderMerged(d) {
+  $("merged-title").textContent = "Merged, to be removed (" + d.merged.length + ")";
   fill("merged", d.merged.length ? table(["Worktree", "Pull request", "Merge reported", "Still here because"],
     d.merged.map(w => h("tr", null,
       h("td", {title: w.path}, w.name),
@@ -704,10 +716,16 @@ function renderSpace(d) {
     "and caches of unused tool versions by itself; the less space is free, the sooner.";
 }
 function sumSpace(d) {
-  return [part(d.disk.trend || (d.disk.ledger.length ? count(d.disk.ledger.length, "folder", "folders") + " measured" : "not measured yet"))];
+  const k = d.disk;
+  return [k.total_bytes ? part(sizeText(k.total_bytes - k.free_bytes) + " / " + sizeText(k.total_bytes) + " used") : alertPart("the disk could not be read"),
+    part(d.disk.trend || (d.disk.ledger.length ? count(d.disk.ledger.length, "folder", "folders") + " measured" : "not measured yet"))];
 }
 
-const EVENT_CLASS = {"deny": "ev-deny", "deny-build": "ev-deny", "stop-blocked": "ev-stop", "error": "ev-error", "recycle-failed": "ev-error"};
+// Events that mean something went wrong, and events that mean a session was held back or something needs attention.
+const ERROR_EVENTS = ["error", "plugin-error", "recycle-failed", "roster-failed"];
+const WARNING_EVENTS = ["deny", "deny-build", "stop-blocked", "queue-expired", "bumped", "recycle-due", "disk-critical"];
+const EVENT_CLASS = {"deny": "ev-deny", "deny-build": "ev-deny", "stop-blocked": "ev-stop"};
+for (const name of ERROR_EVENTS) EVENT_CLASS[name] = "ev-error";
 function renderEvents(d) {
   const needle = $("filter").value.trim().toLowerCase();
   const rows = d.events.filter(e => !needle || JSON.stringify(e).toLowerCase().includes(needle));
@@ -746,6 +764,8 @@ function clockOfDay(sec) { sec = ((sec % 86400) + 86400) % 86400; return two(Mat
 
 function renderChart(d, force) {
   const data = d.tune, box = $("chart-svg"), W = Math.max(320, box.clientWidth || 800);
+  $("tune-def").textContent = "CPU idle is the share of CPU time nothing used, over five seconds. " + loadText(d) +
+    " The tuner raises the build limit only when builds are waiting and CPU idle stays high; it does not read load.";
   const key = W + "|" + data.length + "|" + (data.length ? data[data.length - 1].t : "");
   if (!force && key === chartKey) return;
   chartKey = key;
@@ -1048,13 +1068,13 @@ function sumBuilds(d) {
   out.push(part(d.build_queue.length ? count(d.build_queue.length, "session", "sessions") + " queued" + (reserved ? " (" + reserved + " with a slot reserved)" : "") +
     ", longest wait " + dur(Math.max(...d.build_queue.map(e => e.waiting_s || 0))) : "nobody queued"));
   if (d.builds.length) out.push(part("longest build " + dur(longest)));
-  return out;
+  return out.concat(sumLane(d));
 }
 function sumLane(d) {
   const x = d.header, lane = d.builds.filter(b => b.lane);
-  if (x.lane_running == null) return [alertPart("process list unavailable")];
-  return [part(x.lane_running + " of " + x.lane_slots + " running" + (lane.length ? ": " + lane.map(b => b.worktree + (b.pid == null ? " (starting)" : "")).join(", ") : "")),
-    part(d.lane_queue.length ? count(d.lane_queue.length, "session", "sessions") + " queued" + (d.lane_queue.some(e => e.reserved) ? " (slot reserved for " + d.lane_queue[0].name + ")" : "") : "nobody queued")];
+  if (x.lane_running == null) return [];   // sumBuilds has said the process list is unavailable
+  return [part("module lane: " + x.lane_running + " of " + x.lane_slots + " running" + (lane.length ? ": " + lane.map(b => b.worktree + (b.pid == null ? " (starting)" : "")).join(", ") : "")),
+    part(d.lane_queue.length ? count(d.lane_queue.length, "session", "sessions") + " queued for the module lane" + (d.lane_queue.some(e => e.reserved) ? " (slot reserved for " + d.lane_queue[0].name + ")" : "") : "nobody queued for the module lane")];
 }
 function sumEmulators(d) {
   const es = d.emulators, out = [], c = d.constants, short = r => r.key;
@@ -1073,17 +1093,17 @@ function sumEmulators(d) {
     const top = sized.reduce((a, b) => b.memory.mb > a.memory.mb ? b : a), oldest = Math.max(...sized.map(r => r.memory.age_s || 0));
     out.push(part("largest " + gb(top.memory.mb) + " of " + gb(c.recycle_footprint_mb) + " (" + short(top) + ")" + (oldest > 900 ? " · readings up to " + dur(oldest) + " old" : "")));
   } else out.push(part("memory not measured yet"));
-  return out;
+  return out.concat(sumRestarts(d), sumMemory(d));
 }
 function sumRestarts(d) {
   const rows = d.restarts || [], out = [], today = isoLocal(d.generated_at).slice(0, 10);
-  if (!rows.length) return [part("none in the event log")];
+  if (!rows.length) return [part("no restarts in the event log")];
   const when = x => x.end != null ? x.end : x.start, todays = rows.filter(x => isoLocal(when(x)).slice(0, 10) === today);
   const failed = todays.filter(x => x.outcome === "failed"), running = rows.filter(x => x.outcome === "running"), last = rows.find(x => x.outcome !== "running") || rows[0];
   if (failed.length) out.push(alertPart(count(failed.length, "restart", "restarts") + " FAILED today, latest " + failed[0].serial + " at " + clock(when(failed[0]))));
-  for (const x of running) out.push(part("in progress: " + x.serial + ", started " + clock(x.start)));
-  out.push(part(todays.length + " today" + (rows.length > todays.length ? ", " + rows.length + " in the log" : "")));
-  out.push(part("last: " + last.serial + " " + eventTime(isoLocal(when(last))) + ", " + ({recycled: "restarted", failed: "FAILED", unknown: "no result logged"}[last.outcome] || last.outcome) +
+  for (const x of running) out.push(part("restart in progress: " + x.serial + ", started " + clock(x.start)));
+  out.push(part("restarts: " + todays.length + " today" + (rows.length > todays.length ? ", " + rows.length + " in the log" : "")));
+  out.push(part("last restart: " + last.serial + " " + eventTime(isoLocal(when(last))) + ", " + ({recycled: "restarted", failed: "FAILED", unknown: "no result logged"}[last.outcome] || last.outcome) +
     (last.before_mb != null ? ", was " + gb(last.before_mb) : "") + (last.boot_seconds != null && last.outcome === "recycled" ? ", booted in " + dur(last.boot_seconds) : "")));
   return out;
 }
@@ -1091,7 +1111,7 @@ function sumMemory(d) {
   const m = d.memory;
   if (!m) return [alertPart("memory history unavailable")];
   const serials = Object.keys(m.series), limit = m.threshold_mb;
-  if (!m.t.length) return [part("no measurements yet")];
+  if (!m.t.length) return [part("no memory measurements yet")];
   const peak = Math.max(limit * 1.25, ...serials.flatMap(k => m.series[k].filter(v => v != null)));
   const items = serials.map(k => {
     const vals = m.series[k], now = vals[vals.length - 1], over = now != null && now >= limit;
@@ -1104,13 +1124,13 @@ function sumWorktrees(d) {
   const w = d.worktrees, n = k => w.filter(r => r.state === k).length;
   const queued = w.filter(r => r.queue.length).length, building = w.filter(r => r.build).length;
   return [part(n("held") + " held · " + n("reserved") + " reserved · " + queued + " with sessions queued · " + building + " running a build"),
-    part(w.filter(r => !r.active).length + " lapsed or gone")];
+    part(w.filter(r => !r.active).length + " lapsed or gone")].concat(sumMerged(d));
 }
 function sumMerged(d) {
   const m = d.merged, partial = m.filter(w => w.partial).length;
-  if (!m.length) return [part("none waiting")];
-  return [partial ? alertPart(count(partial, "removal", "removals") + " left partial") : null,
-    part(count(m.length, "worktree", "worktrees") + " waiting, the oldest merged " + ago(d.generated_at - Math.min(...m.map(w => w.since))))];
+  if (!m.length) return [part("no merged worktree waiting to be removed")];
+  return [partial ? alertPart(count(partial, "removal", "removals") + " of merged worktrees left partial") : null,
+    part(count(m.length, "merged worktree", "merged worktrees") + " waiting to be removed, the oldest merged " + ago(d.generated_at - Math.min(...m.map(w => w.since))))];
 }
 const NOTABLE = ["deny", "deny-build", "stop-blocked", "error", "recycle-failed", "recycle-due", "recycling", "recycled", "boosted", "bumped", "queue-expired", "limit"];
 function eventAge(e, d) { const t = new Date(e.t).getTime() / 1000; return isNaN(t) ? null : d.generated_at - t; }
@@ -1128,7 +1148,10 @@ function sumEvents(d) {
   const notable = ev.find(e => NOTABLE.includes(e.event));
   out.push(part(notable ? "last notable: " + eventBrief(notable, d) : "nothing notable in the last " + ev.length + " events"));
   out.push(part("latest: " + eventBrief(ev[0], d)));
-  out.push(part(hour.filter(e => e.event === "deny" || e.event === "deny-build").length + " denials, " + hour.filter(e => e.event === "stop-blocked").length + " stop-blocks in the last hour"));
+  // The page holds the latest events only; when they do not reach back an hour, say how far they do reach.
+  const oldest = eventAge(ev[ev.length - 1], d), envelope = oldest != null && oldest < 3600 ? "the last " + dur(oldest) + " (the " + ev.length + " events held)" : "the last hour";
+  out.push(part(count(hour.filter(e => WARNING_EVENTS.includes(e.event)).length, "warning", "warnings") + ", " +
+    count(hour.filter(e => ERROR_EVENTS.includes(e.event)).length, "error", "errors") + " in " + envelope));
   return out;
 }
 function sumIdle(d) {
@@ -1169,12 +1192,8 @@ function sumTuner(d) {
 
 const SECTIONS = [
   {id: "builds", render: renderBuilds, summary: sumBuilds},
-  {id: "lane", render: renderLane, summary: sumLane},
-  {id: "emulators", render: renderEmulators, summary: sumEmulators},
-  {id: "restarts", render: renderRestarts, summary: sumRestarts},
-  {id: "memory", render: renderMemory, summary: sumMemory, reset: () => { delete chartKeys["mem-svg"]; }},
+  {id: "emulators", render: renderEmulators, summary: sumEmulators, reset: () => { emulatorDetails = {}; }},
   {id: "worktrees", render: renderWorktrees, summary: sumWorktrees},
-  {id: "merged", render: renderMerged, summary: sumMerged},
   {id: "space", render: renderSpace, summary: sumSpace},
   {id: "events", render: renderEvents, summary: sumEvents},
   {id: "idle", render: renderIdle, summary: sumIdle, reset: () => { delete chartKeys["idle-svg"]; }},
