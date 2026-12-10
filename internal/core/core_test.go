@@ -381,9 +381,6 @@ func TestStatePersistenceRoundTrip(t *testing.T) {
 	}
 }
 
-// testJiraSite is the Jira site newTestApp is configured with.
-const testJiraSite = "example.atlassian.net"
-
 func newTestApp(dir string) *App {
 	return &App{
 		Dir:           dir,
@@ -395,10 +392,8 @@ func newTestApp(dir string) *App {
 		BegPath:       filepath.Join(dir, "beg.json"),
 		HoldsPath:     filepath.Join(dir, "holds.json"),
 		DroppedPath:   filepath.Join(dir, "dropped.json"),
-		JiraPath:      filepath.Join(dir, "jira.json"),
 		QueuePath:     filepath.Join(dir, "queue.json"),
-		JiraSite:      testJiraSite, // Jira updates on, as with a jiraSite in config.json
-		BaseBranch:    "develop",    // the fixtures' git-flow integration branch
+		BaseBranch:    "develop", // the fixtures' git-flow integration branch
 		WorktreeDir:   filepath.Join(dir, "worktrees"),
 		MaxJobs:       2,
 		AutoFix:       "confirm",

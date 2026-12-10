@@ -19,15 +19,18 @@ const (
 	setModel
 	setAutoReview
 	setReviewModel
-	setJira
+	setTickets
 	setAutoQueue
 	setColor
 	setNotify
 	setPadding
 	setClone
 	setRepo
-	numSettings
+	numSettings // the active ticketing provider's own rows follow (ticketSettings)
 )
+
+// settingsRows is the number of rows: the fixed ones, then the ticketing provider's.
+func (m Model) settingsRows() int { return numSettings + len(m.tickets.settings) }
 
 // handleSettingsKey routes keys while the settings overlay is open. ↑/↓ (k/j) move
 // the selection; ←/→ change the selected value (enums cycle, toggles flip, numerics
@@ -45,24 +48,26 @@ func (m Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "down", "j":
-		if m.settingsSel < numSettings-1 {
+		if m.settingsSel < m.settingsRows()-1 {
 			m.settingsSel++
 		}
 		return m, nil
 	case "left":
-		(&m).applySetting(-1)
-		return m, nil
+		return m, (&m).applySetting(-1)
 	case "right", "enter":
-		(&m).applySetting(+1)
-		return m, nil
+		return m, (&m).applySetting(+1)
 	}
 	return m, nil
 }
 
 // applySetting mutates the selected setting by dir (+1 forward / -1 back), applies
 // it to the live App (and the model's interval/countdown) immediately, and persists
-// the full config. The repo row is read-only.
-func (m *Model) applySetting(dir int) {
+// the full config. The repo row is read-only. The tickets row switches the ticketing
+// provider, and the provider's own rows go to it: both may start work.
+func (m *Model) applySetting(dir int) tea.Cmd {
+	if m.settingsSel >= numSettings {
+		return m.applyTicketSetting(m.settingsSel-numSettings, dir)
+	}
 	switch m.settingsSel {
 	case setInterval:
 		m.interval = clampInt(m.interval+dir*60, 60, 3600)
@@ -84,8 +89,8 @@ func (m *Model) applySetting(dir int) {
 		m.app.AutoReview = !m.app.AutoReview
 	case setReviewModel:
 		m.app.ReviewModel = cycle(m.app.ReviewModel, reviewModels, dir)
-	case setJira:
-		m.app.JiraApproval = cycle(m.app.JiraApproval, jiraApprovalModes, dir)
+	case setTickets:
+		return m.switchTickets(cycle(m.tickets.choice, m.app.Ticketing.Choices(), dir))
 	case setAutoQueue:
 		m.app.AutoQueue = !m.app.AutoQueue
 	case setColor:
@@ -102,18 +107,74 @@ func (m *Model) applySetting(dir int) {
 		// Free-text path: open the clone-path editor instead of stepping. The value is
 		// set + persisted when the editor's Enter fires, so no persist here.
 		m.openClonePrompt()
-		return
+		return nil
 	case setRepo:
-		return // read-only — no change, no persist
+		return nil // read-only — no change, no persist
 	}
 	m.persistSettings()
+	return nil
+}
+
+// switchTickets makes choice the active ticketing provider, persists it, and starts it.
+func (m *Model) switchTickets(choice string) tea.Cmd {
+	m.app.Ticketing.Provider = choice
+	if err := m.app.SaveTicketing(); err != nil {
+		m.setTransient("could not save the ticketing choice: " + err.Error())
+	}
+	cmds := m.startTickets(choice)
+	if m.settingsSel >= m.settingsRows() {
+		m.settingsSel = m.settingsRows() - 1
+	}
+	switch {
+	case m.tickets.err != "":
+		m.setTransient("tickets: " + m.tickets.err)
+	case m.tickets.p == nil:
+		m.setTransient("tickets off — merged PRs update no tickets")
+	default:
+		m.setTransient("tickets: " + m.tickets.p.Title())
+	}
+	return tea.Batch(cmds...)
+}
+
+// applyTicketSetting steps the ticketing provider's own setting i through its choices.
+func (m *Model) applyTicketSetting(i, dir int) tea.Cmd {
+	p := m.tickets.p
+	if p == nil || i < 0 || i >= len(m.tickets.settings) {
+		return nil
+	}
+	st := m.tickets.settings[i]
+	if len(st.Choices) == 0 {
+		return nil
+	}
+	o, err := p.Set(st.Key, cycle(st.Value, st.Choices, dir))
+	if err != nil {
+		m.setTransient(fmt.Sprintf("%s: %s", p.Title(), err))
+		return nil
+	}
+	cmds := m.ticketOutcome(o)
+	m.refreshTickets()
+	return tea.Batch(cmds...)
+}
+
+// ticketsChoiceLabel shows the active choice; a side-loaded provider is named by what it
+// told panopticon, a failed one is marked.
+func (m Model) ticketsChoiceLabel() string {
+	label := m.tickets.choice
+	if label == "" {
+		label = "off"
+	}
+	if label == "exec" && m.tickets.p != nil {
+		label += " (" + m.tickets.p.Name() + ")"
+	}
+	if m.tickets.err != "" && m.tickets.p == nil {
+		label += "  (not running — J for why)"
+	}
+	return label
 }
 
 var (
 	autofixModes = []string{"off", "confirm", "auto"}
 	begSendModes = []string{"direct", "draft"}
-	// jiraApprovalModes are core.App.JiraApproval's values.
-	jiraApprovalModes = []string{"auto", "approve"}
 	// fixModels are the claude --model aliases the model rows cycle through; "" leaves
 	// the choice to claude (shown as "default"). A full model id set via
 	// PANOPTICON_FIX_MODEL / PANOPTICON_REVIEW_MODEL or config.json is honored but is not
@@ -159,7 +220,6 @@ func (m Model) persistSettings() {
 	c.MaxJobs = m.app.MaxJobs
 	c.FixModel = m.app.FixModel
 	c.ReviewModel = m.app.ReviewModel
-	c.JiraApproval = m.app.JiraApproval
 	aq := m.app.AutoQueue
 	c.AutoQueue = &aq
 	ar := m.app.AutoReview
@@ -199,8 +259,8 @@ func (m Model) settingsPanel(budget int) []string {
 			"Starts a re-review session on others' PRs you reviewed or commented on once they get a new commit (the 🔁 list), within the autofix mode and max jobs. Off stops new re-reviews from starting; a re-review already running is left alone."},
 		{"review model", orDefault(m.app.ReviewModel),
 			"The Claude model re-review sessions on others' PRs start in, set apart from your own PRs' jobs: fable, opus (the default), sonnet or haiku. A running or re-attached session keeps the model it started with."},
-		{"jira", m.app.JiraApproval,
-			"How a merged SELF PR's Jira ticket is updated (moved to Done, Fix Version filled in if empty): auto applies it right away, falling back to your approval (J) for any write that does not go through; approve waits for your accept in the J panel every time."},
+		{"tickets", m.ticketsChoiceLabel(),
+			"The ticketing provider merged SELF PRs are reported to (its items are in the J panel): off, one compiled into this build, or exec, the program config.json's ticketing.exec names. Switching stops the current provider (work it was running is picked up again the next time it starts) and starts the chosen one. Its own settings, if any, are the rows at the bottom."},
 		{"auto-queue", onOff(m.app.AutoQueue),
 			"Adds your PRs that target " + m.app.BaseBranch + " to the merge queue once they are approved with nothing blocking them (merge state clean, no failing check, not a draft, not held). A PR GitHub takes back out of the queue is not re-added until you push a new commit."},
 		{"color", onOff(m.app.Color),
@@ -213,6 +273,14 @@ func (m Model) settingsPanel(budget int) []string {
 			"The local git clone panopticon reads with `git worktree list` to resolve each SELF row's worktree directory (and passes to remediation sessions as a hint). Press →/enter to edit; leave empty to disable (SELF rows then show \"(no worktree)\")."},
 		{"repo", orDash(m.app.RepoDisp) + "  (read-only)",
 			"The GitHub repository being watched. Read-only here — set it with `panopticon start --repo owner/name`."},
+	}
+	for _, st := range m.tickets.settings {
+		help := st.Help
+		if help == "" {
+			help = st.Label + " (" + m.ticketsTitle() + ")."
+		}
+		rows = append(rows, struct{ label, val, desc string }{
+			strings.ToLower(m.ticketsTitle()) + " " + st.Label, st.Value, help})
 	}
 	const labelW = 14
 	var inner []string
@@ -283,8 +351,14 @@ func (m Model) handleClonePromptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "enter":
 		path := core.ExpandHome(strings.TrimSpace(m.cloneInput.Value()))
+		changed := path != m.app.ClonePath
 		m.app.ClonePath = path
 		(&m).persistSettings()
+		var cmds []tea.Cmd
+		if changed && m.tickets.p != nil {
+			// The provider was told the clone when it opened: reopen it on the new one.
+			cmds = (&m).startTickets(m.tickets.choice)
+		}
 		if path == "" {
 			(&m).setTransient("clone cleared — SELF rows show (no worktree)")
 		} else {
@@ -292,7 +366,7 @@ func (m Model) handleClonePromptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.clonePromptOpen = false
 		m.cloneInput.Blur()
-		return m, nil
+		return m, tea.Batch(cmds...)
 	default:
 		var cmd tea.Cmd
 		m.cloneInput, cmd = m.cloneInput.Update(msg)

@@ -10,8 +10,9 @@ waiting on you, and which PRs you reviewed have since gotten new commits.
 It can also act on what it finds. It can start an interactive `claude` session
 per PR to rebase it, triage a failing build, address review feedback, or
 re-review someone else's PR, and you watch and steer each session from the
-dashboard. It can also ask for reviews in Slack, update the Jira ticket when a PR
-merges, and add approved PRs to the merge queue.
+dashboard. It can also ask for reviews in Slack, hand each merged PR to a
+ticketing plugin that updates its ticket, and add approved PRs to the merge
+queue.
 
 The watch ticks don't run a model. They are plain `gh` calls, so they cost
 nothing and finish fast. A model runs only for a job you can see.
@@ -21,7 +22,7 @@ nothing and finish fast. A model runs only for a job you can see.
 - Go 1.26+ to build
 - [`gh`](https://cli.github.com/), authenticated
 - Optional:
-  - `claude` (Claude Code), for remediation, re-review, beg and Jira sessions
+  - `claude` (Claude Code), for remediation, re-review and beg sessions
   - the `worktree` CLI, so job sessions start in the PR's worktree
   - [Rex](#rex), to host job sessions as Rex tabs
   - `terminal-notifier`, for clickable notifications
@@ -85,7 +86,7 @@ corrupt-file rules, is in [internal/core/README.md](internal/core/README.md#comm
 | Remediation jobs | `claude` sessions that rebase, triage CI, or address feedback on your PRs. They push only when you say so, unless `PANOPTICON_AUTOFIX=auto` | [internal/core/jobs.md](internal/core/jobs.md) |
 | Re-review | A `claude` review session when a PR you reviewed gets a new commit | [internal/core/jobs.md](internal/core/jobs.md#re-review-of-others-prs-kindreview) |
 | Review-beg | Flag PRs and Panopticon drafts a daily Slack review request. Nothing posts until you accept it | [internal/core/beg.md](internal/core/beg.md) |
-| Jira on merge | Moves the PR's `[KEY]` ticket to Done and fills in an empty Fix Version | [internal/core/jira.md](internal/core/jira.md) |
+| Tickets on merge | Reports each merged PR to a ticketing provider, compiled in or side-loaded, and shows its items in the `J` panel. This repo ships none | [ticketing](ticketing/README.md) |
 | Merge queue | Adds approved, clean PRs that target the base branch to the merge queue | [internal/core/mergequeue.md](internal/core/mergequeue.md) |
 | Worktree status | Sorts worktrees into dangling, in-use, wip, merged, dead or parked, and removes the finished ones | [internal/wtstatus](internal/wtstatus/README.md) |
 | ATC | Keeps concurrent Claude Code sessions out of each other's way: one session per worktree and per emulator, a limit on concurrent Gradle builds, emulator recycling, removal of merged PRs' worktrees, and a hold on builds when the disk is nearly full | [internal/atc](internal/atc/README.md) |
@@ -135,8 +136,11 @@ gofmt -l .             # should print nothing
 
 | Path | What lives there |
 |---|---|
-| `main.go` | Subcommand and flag parsing; wires `core` and `tui` together |
-| [`internal/core/`](internal/core/README.md) | Gather → derive → notify → persist, jobs, beg, Jira, merge queue. No TUI dependency. |
+| `main.go` | Calls `cli.Main` |
+| `cli/` | Subcommand and flag parsing; wires `core` and `tui` together. Public, so another `main` can be panopticon with a provider compiled in |
+| [`ticketing/`](ticketing/README.md) | The ticketing plugin point: the Provider contract, compiled-in registry, side-loading protocol |
+| `pluginkit/` | Helpers panopticon shares with plugins: claude reply parsing, atomic writes, session-error records |
+| [`internal/core/`](internal/core/README.md) | Gather → derive → notify → persist, jobs, beg, tickets, merge queue. No TUI dependency. |
 | [`internal/tui/`](internal/tui/README.md) | The Bubble Tea `watch` dashboard, the PTY job multiplexer, Rex hosting |
 | [`internal/wtstatus/`](internal/wtstatus/README.md) | Worktree classification and cleanup |
 | [`internal/wtcli/`](internal/wtcli/README.md) | The `worktrees` / `worktree-status` command line |

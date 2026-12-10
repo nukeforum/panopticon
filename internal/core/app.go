@@ -1,12 +1,12 @@
 package core
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
+
+	"panopticon/ticketing"
 )
 
 // App carries the resolved runtime context (paths, repo/login, render gating,
@@ -43,21 +43,18 @@ type App struct {
 	BegPath     string // $PANOPTICON_DIR/beg.json (review-beg flags)
 	HoldsPath   string // $PANOPTICON_DIR/holds.json (auto-remediation holds)
 	DroppedPath string // $PANOPTICON_DIR/dropped.json (pinned merged/closed rows)
-	JiraPath    string // $PANOPTICON_DIR/jira.json (Jira updates for merged SELF PRs)
 	QueuePath   string // $PANOPTICON_DIR/queue.json (merge-queue enqueue attempts)
 	Padding     int    // outer TUI gutter (>=0; 0 disables). Default 2; PANOPTICON_PADDING / config.
 
-	// JiraApproval is how a merged SELF PR's Jira update lands: "auto" (default: applied
-	// at once, any write that does not go through falls back to approval) | "approve"
-	// (every update waits for an accept in the J panel) (PANOPTICON_JIRA_APPROVAL).
-	JiraApproval string
-
 	// Workflow settings, from config.json only (see Config).
-	JiraSite     string          // Atlassian site for Jira updates; "" turns them off
-	BaseBranch   string          // integration branch: the merge queue's base and the Fix Version source
-	VersionFiles []VersionSource // compiled config.json versionFiles, tried in order
-	BegChannel   string          // beg prompt's pre-filled channel before any target is used
-	ConfigErr    error           // an unusable config.json workflow setting. main refuses to start on it.
+	BaseBranch string // integration branch: the merge queue's base, handed to the ticketing provider
+	BegChannel string // beg prompt's pre-filled channel before any target is used
+	ConfigErr  error  // an unusable config.json workflow setting. main refuses to start on it.
+
+	// Ticketing is config.json's ticketing object: which ticketing provider is active, the
+	// side-loaded one's program, and each provider's options (see tickets.go). The active
+	// choice can be changed live on the settings screen.
+	Ticketing ticketing.Spec
 
 	// AutoQueue adds SELF PRs that target BaseBranch and are approved with nothing
 	// blocking them to the merge queue (see mergequeue.go). Default on (PANOPTICON_AUTOQUEUE).
@@ -95,7 +92,6 @@ func NewApp(isTTY, debugFlag bool) *App {
 		BegPath:       filepath.Join(dir, "beg.json"),
 		HoldsPath:     filepath.Join(dir, "holds.json"),
 		DroppedPath:   filepath.Join(dir, "dropped.json"),
-		JiraPath:      filepath.Join(dir, "jira.json"),
 		QueuePath:     filepath.Join(dir, "queue.json"),
 		Out:           os.Stdout,
 		Err:           os.Stderr,
@@ -174,15 +170,6 @@ func NewApp(isTTY, debugFlag bool) *App {
 		a.BegSend = n
 	}
 
-	// jira approval: env > config > "auto".
-	a.JiraApproval = "auto"
-	if n := normJiraApproval(cfg.JiraApproval); n != "" {
-		a.JiraApproval = n
-	}
-	if n := normJiraApproval(os.Getenv("PANOPTICON_JIRA_APPROVAL")); n != "" {
-		a.JiraApproval = n
-	}
-
 	// auto-queue: env (set & non-empty; "0" disables) > config > true.
 	a.AutoQueue = true
 	if cfg.AutoQueue != nil {
@@ -213,44 +200,20 @@ func NewApp(isTTY, debugFlag bool) *App {
 	}
 
 	// workflow settings: config > default.
-	a.JiraSite = cfg.JiraSite
 	a.BaseBranch = DefaultBaseBranch
 	if cfg.BaseBranch != "" {
 		a.BaseBranch = cfg.BaseBranch
 	}
 	a.BegChannel = cfg.BegChannel
-	a.VersionFiles, a.ConfigErr = compileVersionFiles(cfg.VersionFiles)
+	if cfg.Ticketing != nil {
+		a.Ticketing = *cfg.Ticketing
+	}
+	a.ConfigErr = a.legacyConfigErr()
 	return a
 }
 
 // DefaultBaseBranch is the integration branch when config.json names none.
 const DefaultBaseBranch = "main"
-
-// VersionSource is a compiled VersionFile.
-type VersionSource struct {
-	Path string
-	Re   *regexp.Regexp
-}
-
-// compileVersionFiles compiles config.json's versionFiles. Each needs a path and a
-// pattern that compiles with at least one capture group (the version).
-func compileVersionFiles(files []VersionFile) ([]VersionSource, error) {
-	out := make([]VersionSource, 0, len(files))
-	for i, f := range files {
-		if f.Path == "" {
-			return nil, fmt.Errorf("config.json versionFiles[%d]: no path", i)
-		}
-		re, err := regexp.Compile(f.Pattern)
-		if err != nil {
-			return nil, fmt.Errorf("config.json versionFiles[%d] (%s): bad pattern: %v", i, f.Path, err)
-		}
-		if re.NumSubexp() < 1 {
-			return nil, fmt.Errorf("config.json versionFiles[%d] (%s): pattern has no capture group for the version", i, f.Path)
-		}
-		out = append(out, VersionSource{Path: f.Path, Re: re})
-	}
-	return out, nil
-}
 
 // autofixMode normalizes PANOPTICON_AUTOFIX (default "confirm").
 func autofixMode() string {
@@ -278,15 +241,6 @@ func normAutofix(v string) string {
 func normBegSend(v string) string {
 	switch v {
 	case "direct", "draft":
-		return v
-	}
-	return ""
-}
-
-// normJiraApproval returns "auto"/"approve", or "" if v is unset/unrecognized.
-func normJiraApproval(v string) string {
-	switch v {
-	case "auto", "approve":
 		return v
 	}
 	return ""

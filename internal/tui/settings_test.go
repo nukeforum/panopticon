@@ -387,29 +387,3 @@ func TestSettingsModelCyclesAndPersists(t *testing.T) {
 		t.Errorf("settings panel should show the chosen model")
 	}
 }
-
-// TestSettingsJiraApprovalCyclesAndPersists: the jira row starts at auto (the default),
-// toggles between auto and approve, and persists each choice to config.json.
-func TestSettingsJiraApprovalCyclesAndPersists(t *testing.T) {
-	t.Setenv("PANOPTICON_JIRA_APPROVAL", "")
-	m := settingsModel(t, false)
-	mm, _ := m.Update(key('s'))
-	m = settingsDown(mm.(Model), setJira)
-	if m.app.JiraApproval != "auto" || !strings.Contains(m.render(), "auto applies it right away") {
-		t.Fatalf("precondition: jira should start at auto with its description shown, got %q", m.app.JiraApproval)
-	}
-	for _, want := range []string{"approve", "auto", "approve"} {
-		mm, _ = m.Update(special(tea.KeyRight))
-		m = mm.(Model)
-		if m.app.JiraApproval != want {
-			t.Fatalf("right: want %q, got %q", want, m.app.JiraApproval)
-		}
-		if got := m.app.ReadFullConfig().JiraApproval; got != want {
-			t.Errorf("jira %q not persisted, config has %q", want, got)
-		}
-	}
-	mm, _ = m.Update(special(tea.KeyLeft))
-	if m = mm.(Model); m.app.JiraApproval != "auto" {
-		t.Errorf("left from approve should go back to auto, got %q", m.app.JiraApproval)
-	}
-}

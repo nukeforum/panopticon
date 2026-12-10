@@ -95,10 +95,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		(&m).clampBegReviewSel()
 		return m, nil
 	case "J":
-		// Open the full-screen Jira panel (merged SELF PRs' ticket updates) on the first
-		// update awaiting approval, if any.
-		m.jiraOpen = true
-		(&m).selectFirstReadyJira()
+		// Open the full-screen tickets panel (the ticketing provider's items) on the first
+		// item waiting on the user, if any.
+		m.ticketsOpen = true
+		(&m).refreshTickets()
+		(&m).selectFirstAttention()
 		return m, nil
 	case "pgup":
 		// Wheel/PgUp/PgDn/Home/End move ONLY the scroll offset — never a cursor.
@@ -513,9 +514,9 @@ func (m Model) selfPRNums() []int {
 }
 
 // overlayOpen reports whether any modal overlay (channel prompt / settings / error /
-// beg-review / Jira / Jobs tab) is active — mouse toggles are ignored while one is open.
+// beg-review / tickets / Jobs tab) is active — mouse toggles are ignored while one is open.
 func (m Model) overlayOpen() bool {
-	return m.begPromptOpen || m.settingsOpen || m.clonePromptOpen || m.errOpen || m.begReviewOpen || m.jiraOpen || m.muxShown()
+	return m.begPromptOpen || m.settingsOpen || m.clonePromptOpen || m.errOpen || m.begReviewOpen || m.ticketsOpen || m.muxShown()
 }
 
 // handleMouse routes mouse events on the dashboard: the scroll wheel PAGE-scrolls the

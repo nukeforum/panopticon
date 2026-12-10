@@ -7,8 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"strings"
+
+	"panopticon/pluginkit"
 )
 
 // cloneDir returns the optional local-clone hint if it is an existing directory,
@@ -75,74 +76,6 @@ type fixStatus struct {
 	Pushed    bool   `json:"pushed"`    // true once the branch has been pushed to its remote
 }
 
-// sliceObj keeps the substring from the first '{' to the last '}'.
-func sliceObj(s string) string {
-	i := strings.IndexByte(s, '{')
-	if i < 0 {
-		return s
-	}
-	j := strings.LastIndexByte(s, '}')
-	if j < i {
-		return s[i:]
-	}
-	return s[i : j+1]
-}
-
-var fenceLine = regexp.MustCompile("(?m)^[ \t]*```.*$")
-
-// stripFences removes markdown code-fence lines (```/```json).
-func stripFences(s string) string { return fenceLine.ReplaceAllString(s, "") }
-
-// balanceClose appends up to 8 missing }/] closers when the only defect is
-// unclosed containers at EOF (respecting string/escape state); it refuses (returns
-// s unchanged) on unmatched/mismatched closers or an unterminated string.
-func balanceClose(s string) string {
-	var stack []byte
-	instr, esc := false, false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if instr {
-			if esc {
-				esc = false
-			} else if c == '\\' {
-				esc = true
-			} else if c == '"' {
-				instr = false
-			}
-			continue
-		}
-		switch c {
-		case '"':
-			instr = true
-		case '{', '[':
-			stack = append(stack, c)
-		case '}', ']':
-			if len(stack) == 0 {
-				return s
-			}
-			top := stack[len(stack)-1]
-			if (c == '}' && top == '{') || (c == ']' && top == '[') {
-				stack = stack[:len(stack)-1]
-			} else {
-				return s
-			}
-		}
-	}
-	if instr || len(stack) == 0 || len(stack) > 8 {
-		return s
-	}
-	var b strings.Builder
-	b.WriteString(s)
-	for i := len(stack) - 1; i >= 0; i-- {
-		if stack[i] == '{' {
-			b.WriteByte('}')
-		} else {
-			b.WriteByte(']')
-		}
-	}
-	return b.String()
-}
-
 // extractSessionID returns the session_id from a claude -p envelope, or "".
 func extractSessionID(raw string) string {
 	var env map[string]json.RawMessage
@@ -158,34 +91,9 @@ func extractSessionID(raw string) string {
 	return ""
 }
 
-// unwrapResult returns the envelope's .result string (a claude -p wrapper) when
-// present and the top-level object is NOT itself the status object; else raw.
-func unwrapResult(raw string) string {
-	var env map[string]json.RawMessage
-	if json.Unmarshal([]byte(raw), &env) != nil {
-		return raw
-	}
-	if _, hasStatus := env["status"]; hasStatus {
-		return raw // top-level object already looks like the contract
-	}
-	if res, ok := env["result"]; ok {
-		var s string
-		if json.Unmarshal(res, &s) == nil {
-			return s
-		}
-	}
-	return raw
-}
-
-// cleanStatusJSON is the lenient extraction step shared by every status parser: slice
-// to the outermost braces, drop fences, then a bounded brace-balance if still invalid.
-func cleanStatusJSON(s string) string {
-	p := sliceObj(stripFences(strings.TrimSpace(s)))
-	if !json.Valid([]byte(p)) {
-		p = balanceClose(p)
-	}
-	return p
-}
+// unwrapResult and cleanStatusJSON live in pluginkit, shared with plugins.
+func unwrapResult(raw string) string  { return pluginkit.UnwrapResult(raw) }
+func cleanStatusJSON(s string) string { return pluginkit.CleanStatusJSON(s) }
 
 // parseStatusLenient extracts and parses a status object from arbitrary text
 // (status file, or a chatty session reply): slice to the outermost braces, drop
@@ -329,16 +237,7 @@ func (a *App) writeJobError(number int, raw, statusFile string) {
 // PANOPTICON_DIR): the status file as written and the session's full stdout. label names
 // the session in the record ("job #12", "jira #12").
 func (a *App) writeSessionError(file, label, raw, statusFile string) {
-	_ = os.MkdirAll(a.Dir, 0o755)
-	sf := "<none>"
-	if b, e := os.ReadFile(statusFile); e == nil {
-		sf = string(b)
-	}
-	var buf strings.Builder
-	fmt.Fprintf(&buf, "panopticon %s session-status parse failure @ %s\n\n", label, nowUTC())
-	fmt.Fprintf(&buf, "--- status file (%s) ---\n%s\n\n", statusFile, sf)
-	fmt.Fprintf(&buf, "--- raw session stdout (untruncated) ---\n%s\n", raw)
-	_ = os.WriteFile(filepath.Join(a.Dir, file), []byte(buf.String()), 0o644)
+	pluginkit.WriteSessionError(a.Dir, file, label, raw, statusFile)
 	if a.Debug {
 		a.appendDebug(fmt.Sprintf("--- %s STATUS PARSE FAILED ---\n%s\n", strings.ToUpper(label), raw))
 	}

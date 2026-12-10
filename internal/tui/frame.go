@@ -395,9 +395,10 @@ type frameInput struct {
 	// indicator pointing at the review panel.
 	begDrafts int
 
-	// jiraPending is the count of merged SELF PRs whose Jira writes await approval; when
-	// > 0 the pinned header shows "jira: N to approve (J)".
-	jiraPending int
+	// ticketsWaiting counts the ticketing provider's items waiting on the user; when > 0
+	// the pinned header shows "<ticketsTitle>: N waiting on you (J)".
+	ticketsWaiting int
+	ticketsTitle   string
 
 	// held is the set of EXPLICITLY-held SELF PRs (auto-remediation excluded). A draft
 	// PR is also shown held (Row.Draft), so the SELF row marker is held[n] || r.Draft.
@@ -520,8 +521,8 @@ func RenderFrame(a *core.App, in frameInput) (header, body []string, cursorRows 
 	if in.begDrafts > 0 {
 		header = append(header, sgr(color, "1;178", fmt.Sprintf(" beg drafts: %d ready (d)", in.begDrafts)))
 	}
-	if in.jiraPending > 0 {
-		header = append(header, sgr(color, "1;178", fmt.Sprintf(" jira: %d to approve (J)", in.jiraPending)))
+	if in.ticketsWaiting > 0 {
+		header = append(header, sgr(color, "1;178", fmt.Sprintf(" %s: %d waiting on you (J)", strings.ToLower(core.Asciiize(in.ticketsTitle)), in.ticketsWaiting)))
 	}
 	header = append(header, styled(color, ruleStyle, core.Hr(cols)))
 

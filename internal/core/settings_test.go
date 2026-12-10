@@ -1,7 +1,14 @@
 package core
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
+
+	"panopticon/ticketing"
 )
 
 // TestConfigFullRoundTrip: the extended settings schema survives write→read.
@@ -143,70 +150,49 @@ func TestNewAppFixModelPrecedence(t *testing.T) {
 	}
 }
 
-// TestNewAppJiraApprovalPrecedence: the Jira approval mode follows env > config.json >
-// "auto", an unrecognized value falls through, and the field round-trips config.json.
-func TestNewAppJiraApprovalPrecedence(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PANOPTICON_DIR", dir)
-	t.Setenv("PANOPTICON_JIRA_APPROVAL", "")
-	if a := NewApp(false, false); a.JiraApproval != "auto" {
-		t.Errorf("default should be auto, got %q", a.JiraApproval)
-	}
-	_ = newTestApp(dir).WriteFullConfig(Config{IntervalSeconds: 600, JiraApproval: "approve"})
-	if got := newTestApp(dir).ReadFullConfig().JiraApproval; got != "approve" {
-		t.Errorf("jiraApproval did not round-trip config.json: %q", got)
-	}
-	if a := NewApp(false, false); a.JiraApproval != "approve" {
-		t.Errorf("config should win over the default, got %q", a.JiraApproval)
-	}
-	t.Setenv("PANOPTICON_JIRA_APPROVAL", "auto")
-	if a := NewApp(false, false); a.JiraApproval != "auto" {
-		t.Errorf("env should win over config, got %q", a.JiraApproval)
-	}
-	t.Setenv("PANOPTICON_JIRA_APPROVAL", "wat")
-	if a := NewApp(false, false); a.JiraApproval != "approve" {
-		t.Errorf("an unrecognized env value should fall through to config, got %q", a.JiraApproval)
-	}
-}
-
-// TestNewAppWorkflowSettings: jiraSite, baseBranch, versionFiles and begChannel come
-// from config.json, with neutral defaults (Jira off, main, no prediction, no channel),
-// and a versionFiles entry that does not compile is a startup error.
+// TestNewAppWorkflowSettings: baseBranch, begChannel and ticketing come from
+// config.json, with neutral defaults (main, no channel, no ticketing configured), and the
+// settings screen's read-modify-write keeps them.
 func TestNewAppWorkflowSettings(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PANOPTICON_DIR", dir)
 	a := NewApp(false, false)
-	if a.JiraSite != "" || a.JiraEnabled() || a.BaseBranch != DefaultBaseBranch || DefaultBaseBranch != "main" ||
-		len(a.VersionFiles) != 0 || a.BegChannel != "" || a.ConfigErr != nil {
-		t.Errorf("defaults: site=%q base=%q files=%v chan=%q err=%v", a.JiraSite, a.BaseBranch, a.VersionFiles, a.BegChannel, a.ConfigErr)
+	if a.BaseBranch != DefaultBaseBranch || DefaultBaseBranch != "main" || a.BegChannel != "" ||
+		a.Ticketing.Provider != "" || len(a.Ticketing.Exec) != 0 || a.ConfigErr != nil {
+		t.Errorf("defaults: base=%q chan=%q ticketing=%+v err=%v", a.BaseBranch, a.BegChannel, a.Ticketing, a.ConfigErr)
 	}
 
-	in := Config{IntervalSeconds: 600, JiraSite: "acme.atlassian.net", BaseBranch: "develop", BegChannel: "#reviews",
-		VersionFiles: []VersionFile{{Path: "version.txt", Pattern: `v=([0-9.]+)`}}}
+	spec := ticketing.Spec{Provider: "exec", Exec: []string{"~/bin/plugin", "--x"},
+		Options: map[string]json.RawMessage{"jira": json.RawMessage(`{"site":"acme.atlassian.net"}`)}}
+	in := Config{IntervalSeconds: 600, BaseBranch: "develop", BegChannel: "#reviews", Ticketing: &spec}
 	if err := newTestApp(dir).WriteFullConfig(in); err != nil {
 		t.Fatal(err)
 	}
 	a = NewApp(false, false)
-	if a.JiraSite != "acme.atlassian.net" || !a.JiraEnabled() || a.BaseBranch != "develop" || a.BegChannel != "#reviews" || a.ConfigErr != nil {
-		t.Errorf("from config: site=%q base=%q chan=%q err=%v", a.JiraSite, a.BaseBranch, a.BegChannel, a.ConfigErr)
-	}
-	if len(a.VersionFiles) != 1 || a.VersionFiles[0].Path != "version.txt" || a.VersionFiles[0].Re.FindStringSubmatch("v=1.2")[1] != "1.2" {
-		t.Errorf("versionFiles not compiled from config: %+v", a.VersionFiles)
+	if a.BaseBranch != "develop" || a.BegChannel != "#reviews" || a.ConfigErr != nil || !reflect.DeepEqual(a.Ticketing, spec) {
+		t.Errorf("from config: base=%q chan=%q ticketing=%+v err=%v", a.BaseBranch, a.BegChannel, a.Ticketing, a.ConfigErr)
 	}
 
-	// The settings screen's read-modify-write keeps them.
 	c := newTestApp(dir).ReadFullConfig()
 	c.MaxJobs = 3
 	_ = newTestApp(dir).WriteFullConfig(c)
-	if got := newTestApp(dir).ReadFullConfig(); got.JiraSite != in.JiraSite || got.BaseBranch != in.BaseBranch ||
-		got.BegChannel != in.BegChannel || len(got.VersionFiles) != 1 {
+	if got := newTestApp(dir).ReadFullConfig(); got.BaseBranch != in.BaseBranch ||
+		got.BegChannel != in.BegChannel || got.Ticketing == nil || !reflect.DeepEqual(*got.Ticketing, spec) {
 		t.Errorf("workflow settings lost on rewrite: %+v", got)
 	}
+}
 
-	in.VersionFiles = []VersionFile{{Path: "version.txt", Pattern: `v=[0-9.]+`}}
-	_ = newTestApp(dir).WriteFullConfig(in)
-	if a := NewApp(false, false); a.ConfigErr == nil || len(a.VersionFiles) != 0 {
-		t.Errorf("a pattern with no capture group must be a ConfigErr, got %v (%v)", a.ConfigErr, a.VersionFiles)
+// TestLegacyTicketKeysRefused: a config.json still carrying a key panopticon read before
+// ticketing moved to a provider is a startup error that names it, not silently ignored.
+func TestLegacyTicketKeysRefused(t *testing.T) {
+	for _, key := range legacyConfigKeys {
+		dir := t.TempDir()
+		t.Setenv("PANOPTICON_DIR", dir)
+		_ = os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"intervalSeconds":600,"`+key+`":"x"}`), 0o600)
+		a := NewApp(false, false)
+		if a.ConfigErr == nil || !strings.Contains(a.ConfigErr.Error(), key) {
+			t.Errorf("%s: ConfigErr = %v", key, a.ConfigErr)
+		}
 	}
 }
 
@@ -217,8 +203,5 @@ func TestNormalizers(t *testing.T) {
 	}
 	if normBegSend("wat") != "" || normBegSend("draft") != "draft" {
 		t.Errorf("normBegSend mishandled values")
-	}
-	if normJiraApproval("wat") != "" || normJiraApproval("approve") != "approve" || normJiraApproval("auto") != "auto" {
-		t.Errorf("normJiraApproval mishandled values")
 	}
 }

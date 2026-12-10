@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strconv"
+
+	"panopticon/pluginkit"
+	"panopticon/ticketing"
 )
 
 // ReadStored loads state.json into a map keyed by PR-number string. A missing file
@@ -41,27 +43,8 @@ func (a *App) WriteState(rm RenderModel) error {
 	return atomicWrite(a.StatePath, b)
 }
 
-func atomicWrite(path string, b []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".panopticon-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
-		return err
-	}
-	return os.Rename(tmpName, path)
-}
+// atomicWrite lives in pluginkit, shared with plugins.
+func atomicWrite(path string, b []byte) error { return pluginkit.AtomicWrite(path, b) }
 
 // Config is the full persisted settings schema (config.json). The first three
 // fields (interval/repo/clonePath) predate the settings screen and keep their JSON
@@ -75,30 +58,24 @@ type Config struct {
 	IntervalSeconds int    `json:"intervalSeconds"`
 	Repo            string `json:"repo"`
 	ClonePath       string `json:"clonePath,omitempty"`
-	AutoFix         string `json:"autofix,omitempty"`      // off | confirm | auto
-	BegSend         string `json:"begSend,omitempty"`      // direct | draft
-	MaxJobs         int    `json:"maxJobs,omitempty"`      // >=1
-	Color           *bool  `json:"color,omitempty"`        // explicit color choice
-	Notify          *bool  `json:"notify,omitempty"`       // explicit notifications choice
-	Padding         *int   `json:"padding,omitempty"`      // outer gutter (>=0; 0 disables)
-	FixModel        string `json:"fixModel,omitempty"`     // claude --model for SELF job/beg sessions ("" = claude's default)
-	ReviewModel     string `json:"reviewModel,omitempty"`  // claude --model for re-review sessions (unset = DefaultReviewModel)
-	JiraApproval    string `json:"jiraApproval,omitempty"` // auto | approve
-	AutoQueue       *bool  `json:"autoQueue,omitempty"`    // explicit auto-queue choice
-	AutoReview      *bool  `json:"autoReview,omitempty"`   // explicit auto-review choice
+	AutoFix         string `json:"autofix,omitempty"`     // off | confirm | auto
+	BegSend         string `json:"begSend,omitempty"`     // direct | draft
+	MaxJobs         int    `json:"maxJobs,omitempty"`     // >=1
+	Color           *bool  `json:"color,omitempty"`       // explicit color choice
+	Notify          *bool  `json:"notify,omitempty"`      // explicit notifications choice
+	Padding         *int   `json:"padding,omitempty"`     // outer gutter (>=0; 0 disables)
+	FixModel        string `json:"fixModel,omitempty"`    // claude --model for SELF job/beg sessions ("" = claude's default)
+	ReviewModel     string `json:"reviewModel,omitempty"` // claude --model for re-review sessions (unset = DefaultReviewModel)
+	AutoQueue       *bool  `json:"autoQueue,omitempty"`   // explicit auto-queue choice
+	AutoReview      *bool  `json:"autoReview,omitempty"`  // explicit auto-review choice
 
 	// Workflow settings: no settings-screen row and no env var; set in config.json.
-	JiraSite     string        `json:"jiraSite,omitempty"`     // Atlassian site Jira updates go to ("" = Jira updates off)
-	BaseBranch   string        `json:"baseBranch,omitempty"`   // integration branch (default DefaultBaseBranch)
-	VersionFiles []VersionFile `json:"versionFiles,omitempty"` // where the next release's version is read (none = no Fix Version prediction)
-	BegChannel   string        `json:"begChannel,omitempty"`   // beg prompt's pre-filled channel before any target is used ("" = empty)
-}
+	BaseBranch string `json:"baseBranch,omitempty"` // integration branch (default DefaultBaseBranch)
+	BegChannel string `json:"begChannel,omitempty"` // beg prompt's pre-filled channel before any target is used ("" = empty)
 
-// VersionFile is one place the next release's version is read from: a file on the base
-// branch and a regular expression whose first capture group is the version.
-type VersionFile struct {
-	Path    string `json:"path"`
-	Pattern string `json:"pattern"`
+	// Ticketing selects and configures the ticketing provider (see tickets.go). Its
+	// provider choice has a settings-screen row; the rest is set in config.json.
+	Ticketing *ticketing.Spec `json:"ticketing,omitempty"`
 }
 
 // ReadFullConfig loads config.json into a Config (interval defaulted to 600). A

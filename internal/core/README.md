@@ -2,7 +2,7 @@
 
 The framework-independent core of Panopticon: the native `gh` collector, the
 `Derive` transform, notifications, persistence, and the logic behind jobs,
-review-beg, Jira updates and the merge queue. Nothing here imports Bubble Tea or
+review-beg, ticketing and the merge queue. Nothing here imports Bubble Tea or
 any other TUI framework, so the whole gather → derive → persist pipeline (and
 `poll`'s render path) can be tested with no terminal, no PTY and no network.
 
@@ -10,7 +10,7 @@ Feature docs in this directory:
 
 - [jobs.md](jobs.md) — auto-remediation and re-review sessions
 - [beg.md](beg.md) — Slack review requests
-- [jira.md](jira.md) — Jira updates for merged PRs
+- [../../ticketing/README.md](../../ticketing/README.md) — the ticketing provider merged PRs are reported to
 - [mergequeue.md](mergequeue.md) — adding approved PRs to the merge queue
 
 The `watch` dashboard that drives these is documented in
@@ -91,7 +91,7 @@ clobber `state.json` / `jobs.json`, double-fire notifications, or (two
 watches) double-dispatch job sessions. `jobs` is read-only and takes no lock.
 
 **Corrupt files stop the run.** A missing `state.json` / `config.json` /
-`jobs.json` / `beg.json` / `holds.json` / `dropped.json` / `jira.json` /
+`jobs.json` / `beg.json` / `holds.json` / `dropped.json` /
 `queue.json` is a first run and reads as empty. One that is *present but
 unparseable* makes `start`, `poll`, `watch`, `jobs` and `cancel` refuse to run,
 naming the file. Read as empty, a corrupt `state.json` would make every PR look
@@ -292,29 +292,30 @@ built-in default.
 | `maxJobs` | int | concurrent-job cap (default 2) |
 | `fixModel` | string | `claude --model` for SELF job and beg sessions (unset = claude's default) |
 | `reviewModel` | string | `claude --model` for re-review sessions on OTHERS PRs (unset = `opus`; never falls back to `fixModel`) |
-| `jiraApproval` | string | `auto` \| `approve` (unset = `auto`) |
 | `autoReview` | bool\* | dispatch re-review jobs on OTHERS PRs (unset = on) |
 | `autoQueue` | bool\* | add approved, unblocked PRs that target `baseBranch` to the merge queue (unset = on) |
 | `color` | bool\* | explicit color choice (unset = TTY-gated) |
 | `notify` | bool\* | explicit notifications choice (unset = on) |
 | `padding` | int\* | outer TUI gutter (unset = 2) |
-| `jiraSite` | string | Atlassian site (`cloudId`) for [Jira updates](jira.md), e.g. `example.atlassian.net` (unset = Jira updates off) |
-| `baseBranch` | string | integration branch: the merge queue's base and the Fix Version source (unset = `main`) |
-| `versionFiles` | list | `[{"path": "...", "pattern": "..."}]`: files on `origin/<baseBranch>` that carry the next release's version, tried in order; `pattern` is a Go regexp whose first capture group is the version (unset = no Fix Version prediction). An entry with no path, a pattern that does not compile, or no capture group stops panopticon at startup |
+| `baseBranch` | string | integration branch: the merge queue's base, also handed to the ticketing provider (unset = `main`) |
 | `begChannel` | string | channel the beg prompt is pre-filled with before any target has been used (unset = empty) |
+| `ticketing` | object | the ticketing provider: `provider`, `exec`, `options`. See [ticketing](../../ticketing/README.md#choosing-one). Its `provider` has a settings-screen row (`tickets`) |
 
-The last four have no settings-screen row and no env var: set them by editing
-`config.json`. The settings screen keeps them when it writes the file. Example
-for a git-flow repo whose version lives in `gradle.properties`:
+`baseBranch` and `begChannel` have no settings-screen row and no env var: set
+them by editing `config.json`. The settings screen keeps them when it writes the
+file. Example for a git-flow repo:
 
 ```json
 {
-  "jiraSite": "example.atlassian.net",
   "baseBranch": "develop",
-  "versionFiles": [{"path": "gradle.properties", "pattern": "(?m)^app\\.versionName=([0-9]+\\.[0-9]+)"}],
-  "begChannel": "#code-review"
+  "begChannel": "#code-review",
+  "ticketing": {"provider": "jira", "options": {"jira": {"site": "example.atlassian.net"}}}
 }
 ```
+
+`jiraSite`, `jiraApproval` and `versionFiles`, which panopticon read before
+ticketing became a plugin, now stop it at startup, with a message saying where
+they went (the provider's `options`).
 
 \*Stored as a pointer so "unset" is distinguishable from `false`/`0`.
 
@@ -331,7 +332,7 @@ unset.
 
 The settings-screen preferences this applies to are `PANOPTICON_AUTOFIX`,
 `PANOPTICON_BEG_SEND`, `PANOPTICON_MAX_JOBS`, `PANOPTICON_FIX_MODEL`,
-`PANOPTICON_REVIEW_MODEL`, `PANOPTICON_AUTOREVIEW`, `PANOPTICON_JIRA_APPROVAL`,
+`PANOPTICON_REVIEW_MODEL`, `PANOPTICON_AUTOREVIEW`,
 `PANOPTICON_AUTOQUEUE`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`,
 `PANOPTICON_PADDING`, plus the interval.
 
@@ -359,10 +360,8 @@ The settings-screen preferences this applies to are `PANOPTICON_AUTOFIX`,
 | `PANOPTICON_BEG_SEND` | Review-beg send path: `direct` (default) \| `draft`. See [beg.md](beg.md). |
 | `PANOPTICON_TODAY` | `YYYY-MM-DD` override for the beg guards' notion of "today" (weekday + once/day). Deterministic-test seam. |
 | `PANOPTICON_BEG_CMD` | Stub for the beg compose/send session (test seam): runs `bash -c <stub>` instead of `claude`. |
-| `PANOPTICON_JIRA_APPROVAL` | How a merged SELF PR's Jira update lands: `auto` (default: applied at once, falling back to approval for any write that does not go through) \| `approve` (always wait for an accept in the `J` panel). Overrides the settings-screen `jira` row / `config.json` `jiraApproval`. See [jira.md](jira.md). |
 | `PANOPTICON_AUTOREVIEW` | `0` = do not start re-review jobs on OTHERS PRs; any other non-empty value turns them on. Overrides the settings-screen `auto-review` row / `config.json` `autoReview`. Default on. |
 | `PANOPTICON_AUTOQUEUE` | `0` = do not add approved PRs to the merge queue; any other non-empty value turns it on. Overrides the settings-screen `auto-queue` row / `config.json` `autoQueue`. Default on. See [mergequeue.md](mergequeue.md). |
-| `PANOPTICON_JIRA_CMD` | Stub for the Jira prepare/auto/apply sessions (test seam): runs `bash -c <stub>` instead of `claude`, with `PANOPTICON_JIRA_PHASE` / `_KEY` / `_PR` / `_PREDICTED`, the guard's `PANOPTICON_JIRA_GUARD_PHASE` / `_SITE` / `_KEY` / `_PLAN`, and `PANOPTICON_STATUS_FILE` for its reply. |
 | `PANOPTICON_NOTIFY` | `0` = dry-run notifications. Default `1` (fire). |
 | `PANOPTICON_NOTIFIER` | Notification channel: `auto` (default: `rex` in a Rex terminal, else `terminal-notifier`, else `osascript`) \| `rex` \| `terminal-notifier` \| `osascript` \| `none`. See [Notifications](#notifications). Any other value is an error. |
 | `PANOPTICON_COLOR` | Bright-green changed rows / colored glyphs. Unset = auto (TTY on, pipe off); `1` forces on; `0` disables. |
@@ -435,8 +434,8 @@ limits.
 
 Everything here is unit-tested against canned JSON fixtures and stub commands
 (`PANOPTICON_COLLECT_CMD`, `PANOPTICON_MUX_CMD`, `PANOPTICON_BEG_CMD`,
-`PANOPTICON_JIRA_CMD`, `PANOPTICON_WORKTREE_CMD`, `PANOPTICON_DISPOSITION_CMD`,
-`PANOPTICON_REX_BIN`). `PANOPTICON_REX_INTEGRATION=1 go test ./internal/core
+`PANOPTICON_WORKTREE_CMD`, `PANOPTICON_DISPOSITION_CMD`, `PANOPTICON_REX_BIN`), and a
+test-only ticketing provider. `PANOPTICON_REX_INTEGRATION=1 go test ./internal/core
 -run AgainstRealRex` additionally drives a real Rex server in a throwaway
 session.
 
@@ -462,7 +461,7 @@ dropped.go      pinned merged/closed rows: dropped.json store (atomic), Add/Clea
 rebase.go       job session prompts (SeedFor: the task; SystemPromptFor: the panopticon contract), NormalizeStatus, readJobStatus/ApplyReportedStatus (artifact sweep), workDir; no git
 mux.go          interactive muxed-session command builders (MuxCommandNew / MuxCommandResume via `worktree -r <PR URL>` when available, MuxShellCommand) + NewSessionID
 beg.go          review-beg: beg.json store, NowDate seam, weekday/once-day guard, clock-trigger eligibility (ClockBatches), target batching, BegDraft, compose/send flow, auto-clear
-jira.go         Jira updates for merged SELF PRs: jira.json store, [KEY] extraction, fix-version prediction, plan validation, haiku prepare/auto/apply sessions via Barndoor (RunJira picks by the jira-approval setting), the __jira-guard PreToolUse hook
+tickets.go      the ticketing bridge: MergedSelf, TicketPRs, the provider's Env, StartTicketing, poll's RecordMergedTickets, SaveTicketing, the legacy-key check
 mergequeue.go   merge queue for approved base-branch PRs: queueReady, queue.json attempt log, EligibleEnqueue, EnqueuePR (enqueuePullRequest pinned to the head commit)
 chat.go         per-job Q&A transcript store (AppendChat), used by the beg send path
 jobs_cmd.go     jobs / cancel CLI subcommands + JobGlyph

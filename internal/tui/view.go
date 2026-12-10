@@ -118,8 +118,8 @@ func (m Model) render() string {
 	if m.begReviewOpen {
 		return m.paintLines(m.begReviewPanel(budget), left, vpad, budget)
 	}
-	if m.jiraOpen {
-		return m.paintLines(m.jiraPanel(budget), left, vpad, budget)
+	if m.ticketsOpen {
+		return m.paintLines(m.ticketsPanel(budget), left, vpad, budget)
 	}
 	// Jobs tab: the tab bar as the top line, then the mux terminal-multiplexer panel
 	// INSTEAD of the accordion dashboard.
@@ -192,32 +192,33 @@ func (m Model) buildFrame() (header, body []string, cursorRows []int) {
 	}
 	begToday, _ := core.NowDate()
 	return RenderFrame(m.app, frameInput{
-		rm:           m.cached,
-		activeTab:    m.activeTab,
-		noJobsTab:    !m.host.hasJobsTab(),
-		attention:    m.attentionCount(),
-		held:         m.holds.HeldSet(),
-		status:       m.status,
-		countdown:    m.countdown,
-		interval:     m.interval,
-		cols:         budget,
-		jobs:         m.jobList(),
-		jobsByNum:    m.jobsByNum(),
-		secCursor:    m.secCursor,
-		expanded:     m.expanded,
-		rowCursor:    m.rowCursor,
-		unseen:       m.unseenCounts(),
-		viewing:      m.viewing,
-		actionMsg:    m.actionMsg,
-		transientMsg: m.transientMsg,
-		liveSessions: m.host.liveCount(m),
-		begFlags:     m.begFlagsByNum(),
-		begToday:     begToday,
-		begDrafts:    len(m.begDrafts),
-		jiraPending:  m.jira.Pending(),
-		worktrees:    m.worktrees,
-		wtStatus:     m.wtStatus,
-		leaseWaits:   m.leaseWaits,
+		rm:             m.cached,
+		activeTab:      m.activeTab,
+		noJobsTab:      !m.host.hasJobsTab(),
+		attention:      m.attentionCount(),
+		held:           m.holds.HeldSet(),
+		status:         m.status,
+		countdown:      m.countdown,
+		interval:       m.interval,
+		cols:           budget,
+		jobs:           m.jobList(),
+		jobsByNum:      m.jobsByNum(),
+		secCursor:      m.secCursor,
+		expanded:       m.expanded,
+		rowCursor:      m.rowCursor,
+		unseen:         m.unseenCounts(),
+		viewing:        m.viewing,
+		actionMsg:      m.actionMsg,
+		transientMsg:   m.transientMsg,
+		liveSessions:   m.host.liveCount(m),
+		begFlags:       m.begFlagsByNum(),
+		begToday:       begToday,
+		begDrafts:      len(m.begDrafts),
+		ticketsWaiting: m.ticketsAttention(),
+		ticketsTitle:   m.ticketsTitle(),
+		worktrees:      m.worktrees,
+		wtStatus:       m.wtStatus,
+		leaseWaits:     m.leaseWaits,
 	})
 }
 
@@ -444,7 +445,7 @@ func (m Model) helpPanel(budget int) []string {
 		{"💬 / 🔁 row", "enter (or n) opens the focused PR's URL in your browser (read-only otherwise)."},
 		{"B", "beg now (manual override) — run the clock trigger immediately: compose the eligible flagged SELF PRs (open, not approved, not begged today; Mon–Fri only) into one review draft per channel. Begging is also clock-driven: every collect tick composes eligible drafts automatically. Compose-only — nothing is sent until you accept a draft."},
 		{"d", "open the beg-review panel — review the pending composed drafts (one per channel). ↑/↓ move between drafts, a/enter POST the selected draft to its channel, x discard it, PgUp/PgDn scroll the message, d/esc/q close. The pinned header shows 'beg drafts: N ready (d)' whenever drafts await review."},
-		{"J", "open the Jira panel — merged SELF PRs whose title starts with [KEY]. On each merge a headless haiku session reads the ticket through Barndoor for a transition to Done (if not already Done) and the predicted Fix Version (only if Jira left it empty and the PR merged into the base branch). Off until config.json names a jiraSite. With the jira setting on auto (the default) it applies them at once, and only a write that does not go through waits here for approval; on approve it only plans them, and nothing is written until you accept: ↑/↓ select, a/enter apply exactly the listed writes, r re-check the ticket, x dismiss, J/esc/q close. Each key's outcome shows on the panel's status line. The pinned header shows 'jira: N to approve (J)' whenever updates await approval."},
+		{"J", "open the tickets panel — the ticketing provider's items, one per merged SELF PR it took up (the provider decides what each one does to its ticket). It opens on the first item waiting on you: ↑/↓ select, enter runs the selected item's first action, and the other keys an item lists run theirs; J/esc/q close. The pinned header shows '<provider>: N waiting on you (J)'. With no provider active, or one that failed to start, the panel says so and why. Pick the provider on the settings screen (s), row tickets."},
 		{"3 / a", "go to the ATC tab — air traffic control's board for this machine's Claude Code sessions (read-only): running builds and who waits for a slot, the worktrees and emulators in use and by whom, free disk space, and whether low disk is holding builds back; and under the board what its logs say happened lately: how long sessions waited in line, what the tuner decided about the build limit and why, each emulator's last restart and memory trend, and the recent events. r re-reads it; ↑/↓ PgUp/PgDn Home/End scroll; l shows or hides leases that have lapsed or whose session is gone; / types a filter for the events (it searches every line of the log's tail, routine ones included; enter keeps it, esc clears it — while it is typed, letters and digits are the filter's, not tab switches); 1 returns to the Tracker. tab/shift+tab cycle through the tabs."},
 		{"1/2/tab", "switch top-of-screen tabs: 1 → Tracker (the PR dashboard), 2 → Jobs (the mux). tab/shift+tab cycle between them. The tab bar (top line) shows both labels with the active one highlighted and an amber ●N attention badge = jobs that are running / needs_input / ready_review / failed."},
 		{"t", "go to the Jobs (mux) tab — a terminal multiplexer where each remediation job IS an interactive muxed session. A left side-list shows the merged live-sessions ∪ detached-jobs list, each joined with its JobStore artifact (live ●/exited ○ glyph, unread dot, and the folded status: ⏸ needs input / 📄 ready / ✅ pushed or nothing to do / ⚠ failed). A checked-off (✅) job auto-clears on the next collect tick, so later PR feedback can start a fresh session. A DETACHED job — a stored job with NO live session (a pre-restructure job, or one whose session died / a prior panopticon exited) — shows as a dim ◌ … detached row below the live ones, so a stranded job is never invisible; the right primary panel renders the focused session with its PR status line above the emulator. Sessions are auto-created as PRs become eligible (autofix confirm/auto — queued in the background, never stealing focus) or started manually with g on a Tracker SELF row. LIST focus: ↑/↓ select · enter/→ on a live row focus the terminal on the selection, on a detached row RE-ATTACHES it (claude --resume — the row becomes live; a detached job with no session id is a no-op, clear it with x) · p push (inject a push instruction into the session) · x clear a terminal job / kill+drop a live one / remove a detached job from the store (any state) · X clear all terminal jobs (including detached ones) · + add a scratch shell pane · 1/2/tab switch tabs · h/s/e overlays. TERMINAL focus: every key & mouse event forwards to the session (including 1/2/tab and esc, and bracketed paste); the leader key ctrl+b returns to LIST focus. ctrl+q returns to the Tracker tab (sessions keep running); quitting panopticon kills them all."},

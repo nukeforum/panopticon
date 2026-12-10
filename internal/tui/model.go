@@ -41,7 +41,7 @@ type collectDoneMsg struct {
 	rm           core.RenderModel
 	newStored    core.PriorState
 	approvedSelf []int             // SELF PRs now APPROVED — the beg-clear trigger set
-	mergedSelf   []core.DispRec    // SELF PRs that merged this tick — the Jira-update trigger set
+	mergedSelf   []core.DispRec    // SELF PRs that merged this tick — reported to the ticketing provider
 	worktrees    map[string]string // branch -> worktree path (from the configured clone)
 	leases       map[string]string // worktree path -> why it is leased (core.WorktreeLeases)
 	atcSnap      *atc.Snapshot     // the ATC board, when ATC is in use on this machine
@@ -222,14 +222,11 @@ type Model struct {
 	begReviewSel    int
 	begReviewScroll int
 
-	// Jira updates for merged SELF PRs (jira.json; see core/jira.go). Each merge starts a
-	// headless prepare session that queues the Barndoor writes; the full-screen Jira panel
-	// (jiraOpen, hotkey `J`) lists them and an accept confirms them. jiraStartup holds the
-	// prepares a previous watch left unfinished, re-run by Init.
-	jira        *core.JiraStore
-	jiraOpen    bool
-	jiraSel     int
-	jiraStartup []core.JiraUpdate
+	// The ticketing provider (see tickets.go): each merged SELF PR is reported to it, and
+	// the full-screen tickets panel (ticketsOpen, hotkey `J`) shows its items.
+	tickets     ticketsState
+	ticketsOpen bool
+	ticketsSel  int
 
 	// Merge queue (queue.json; see core/mergequeue.go and queueflow.go): each collect
 	// sends the eligible approved SELF PRs to the merge queue. enqueuing marks PRs with
@@ -335,15 +332,7 @@ func newModelWithHost(a *core.App, ticksLimit, interval int, host jobHost) Model
 	}
 
 	dropped := a.LoadDropped()
-	jira := a.LoadJira()
-	var jiraStartup []core.JiraUpdate
-	if a.JiraEnabled() { // with no jiraSite, entries a past run left stay as they are
-		jiraStartup = jira.Reconcile(a.JiraSite)
-	}
-	if len(jira.Updates) > 0 {
-		_ = a.SaveJira(jira) // persists any confirming → failed
-	}
-	return Model{
+	m := Model{
 		app:          a,
 		dropped:      dropped,
 		interval:     interval,
@@ -357,8 +346,6 @@ func newModelWithHost(a *core.App, ticksLimit, interval int, host jobHost) Model
 		jobs:         jobs,
 		begs:         a.LoadBegs(),
 		begComposing: map[string]bool{},
-		jira:         jira,
-		jiraStartup:  jiraStartup,
 		holds:        a.LoadHolds(),
 		queue:        a.LoadQueue(),
 		enqueuing:    map[int]bool{},
@@ -369,6 +356,12 @@ func newModelWithHost(a *core.App, ticksLimit, interval int, host jobHost) Model
 		transientMsg: startupMsg,
 		transientTTL: startupTTL,
 	}
+	startup := m.startTickets(a.Ticketing.Active())
+	m.tickets.startup = startup
+	if m.tickets.err != "" && m.transientMsg == "" {
+		m.setTransient("ticketing: " + m.tickets.err + " (J)")
+	}
+	return m
 }
 
 func tick1s() tea.Cmd {
@@ -405,9 +398,7 @@ func (m Model) collectCmd() tea.Cmd {
 
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.collectCmd(), tick1s(), m.host.init()}
-	for _, u := range m.jiraStartup {
-		cmds = append(cmds, m.runJiraCmd(u))
-	}
+	cmds = append(cmds, m.tickets.startup...)
 	return tea.Batch(cmds...)
 }
 
@@ -589,8 +580,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.begReviewOpen {
 			return m.handleBegReviewKey(msg)
 		}
-		if m.jiraOpen {
-			return m.handleJiraKey(msg)
+		if m.ticketsOpen {
+			return m.handleTicketsKey(msg)
 		}
 		// Tracker-scoped overlays (only openable while on the Tracker tab). They capture
 		// keys before the tab dispatch too, so a tab switch never fires under them.
@@ -777,10 +768,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case enqueueDoneMsg:
 		(&m).applyEnqueueDone(msg)
 		return m, nil
-	case jiraDoneMsg:
-		(&m).applyJiraDone(msg)
-		(&m).clampJiraSel()
-		return m, nil
+	case ticketWorkDoneMsg:
+		cmds := (&m).applyTicketWorkDone(msg)
+		return m, tea.Batch(cmds...)
 	case begSentMsg:
 		// A posted draft came back. On success stamp lastBegOn=today for each covered PR
 		// (the once/day guard), drop the draft, and confirm; otherwise leave it to retry.
@@ -930,7 +920,15 @@ func RunWatch(a *core.App, args []string) int {
 	if rn, ok := a.Notifier.(*core.RexNotifier); ok {
 		rn.W = programOutput{p}
 	}
-	if _, err := p.Run(); err != nil {
+	final, err := p.Run()
+	// Close the ticketing provider (a side-loaded one is a process) whatever the model
+	// it ended with.
+	if fm, ok := final.(Model); ok {
+		fm.stopTickets()
+	} else {
+		m.stopTickets()
+	}
+	if err != nil {
 		fmt.Fprintf(a.Err, "panopticon: watch error: %s\n", err.Error())
 		return 1
 	}

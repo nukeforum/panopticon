@@ -18,8 +18,8 @@ this package; `main.go` calls `tui.RunWatch` for `watch`.
 - [Hosting job sessions in Rex](#hosting-job-sessions-in-rex)
 - [Files](#files)
 
-The beg-review panel (`d`) and Jira panel (`J`) are described with their
-features in [../core/beg.md](../core/beg.md) and [../core/jira.md](../core/jira.md).
+The beg-review panel (`d`) and tickets panel (`J`) are described with their
+features in [../core/beg.md](../core/beg.md) and [../../ticketing/README.md](../../ticketing/README.md).
 
 ## Tabs
 
@@ -99,7 +99,7 @@ Opening a URL uses `PANOPTICON_OPEN_CMD` when set (runs `bash -c "<cmd>
 <url>"`), else the OS opener (`open` on macOS, `xdg-open` elsewhere).
 
 **Global keys** work in either focus: `B` beg now (manual override) · `c`
-clear the pinned merged/closed rows · `d` beg-review panel · `J` Jira panel ·
+clear the pinned merged/closed rows · `d` beg-review panel · `J` tickets panel ·
 `r` refresh · `s` settings · `1`/`2`/`tab` switch tabs · `t` Jobs tab · `e`
 collector-error · `h`/`?` help · `q` quit. **`h` is context-sensitive:** it
 holds the focused PR only when the SELF panel is row-focused, and opens help
@@ -154,13 +154,14 @@ one-to-two sentence explanation of the currently-selected setting.
 | `model` | enum | `default` → `fable` → `opus` → `sonnet` → `haiku` — the `claude --model` new job sessions on your own PRs (and beg compose/send) start in; `default` passes no `--model`. A job keeps the model it started with, including on re-attach. A full model id from `PANOPTICON_FIX_MODEL` / `config.json` is honored but is not a step in the cycle |
 | `auto-review` | toggle | on (default) / off — start [re-review](../core/jobs.md#re-review-of-others-prs-kindreview) sessions on others' PRs that got a commit since your last review/comment. Off stops new ones; a running one is left alone |
 | `review model` | enum | `fable` → `opus` (default) → `sonnet` → `haiku`, for [re-review](../core/jobs.md#re-review-of-others-prs-kindreview) sessions on others' PRs only; set apart from `model` (`PANOPTICON_REVIEW_MODEL` / `config.json` `reviewModel`). There is no `default` step: unset means `opus` |
-| `jira` | enum | `auto` ↔ `approve` — how a merged SELF PR's Jira update lands: `auto` (default) applies it right away and falls back to approval for any write that does not go through; `approve` waits for your accept in the `J` panel every time. See [Jira updates for merged PRs](../core/jira.md) |
+| `tickets` | enum | `off` → each compiled-in provider → `exec` (when `config.json` names a program): the [ticketing provider](../../ticketing/README.md) merged SELF PRs are reported to. Switching cancels the old one's running work and starts the new one; the choice is saved in `config.json` `ticketing.provider` |
 | `auto-queue` | toggle | on (default) / off — add approved, unblocked SELF PRs that target the base branch (`config.json` `baseBranch`, default `main`) to the merge queue. See [Merge queue for approved PRs](../core/mergequeue.md) |
 | `color` | toggle | on / off (affects rendering at once) |
 | `notifications` | toggle | on / off |
 | `padding` | numeric | step ±1, clamp `≥0` (affects rendering at once) |
 | `clone` | text | the local clone read with `git worktree list` for SELF worktree dirs (and passed to remediation sessions). `→`/`enter` opens an editor; a leading `~` is expanded; empty disables it |
 | `repo` | read-only | shown for reference |
+| *(provider rows)* | enum | the active ticketing provider's own settings, labeled `<provider> <setting>`; each steps through the choices the provider gives, and the provider's new options are saved in `config.json` `ticketing.options` |
 
 Every change is applied to the live app immediately (the next
 gather/render/dispatch uses it) **and** persisted to `config.json` (atomic
@@ -369,7 +370,7 @@ the lease check falls back to the process test.
 
 When a SELF PR merges, `watch` also tells ATC which worktree has its branch
 checked out (`mergedWorktrees`, `noteMergedCmd`), on the same tick that starts
-the [Jira update](../core/jira.md). ATC removes that worktree once nothing
+the [ticketing](../../ticketing/README.md) record. ATC removes that worktree once nothing
 uses it: see [Merged worktrees](../atc/README.md#merged-worktrees). `watch`
 itself removes nothing.
 
@@ -380,12 +381,12 @@ model.go      Model + messages + NewModel/Init/Update (tick + collect dispatch) 
 keys.go       key/mouse routing, section/row navigation, hold toggle (context-sensitive h), unseen tracking, help/error overlay keys
 dispatch.go   Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, checked-off clear, dropped sync
 begflow.go    beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
-jiraflow.go   merged-PR Jira flow: first-session dispatch (auto or prepare), J panel (apply/re-check/dismiss), stale-result guard
+tickets.go    the ticketing provider: start/switch/stop, merged-PR Record, Work off the UI thread (stale-result guard), J panel (items, actions), the provider's settings rows
 queueflow.go  per-tick auto-enqueue (in-flight dedupe, attempt log prune/record, notify)
 settings.go   settings overlay (keys, apply, persist, panel) + clone prompt
 view.go       View/render/frame assembly, padding, scrolling, help + error panels
 wtstatus.go   SELF-row worktree states: worktreeStatusCmd/Msg, classifySelfWorktrees, line suffix
-frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and jira header indicators, inline job glyph on SELF rows, ✋ held marker, shared prStatusLine)
+frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and tickets header indicators, inline job glyph on SELF rows, ✋ held marker, shared prStatusLine)
 mux.go        the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
 host.go       jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
 rexjobs.go    rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling
