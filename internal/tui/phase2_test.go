@@ -124,7 +124,8 @@ func TestMuxArtifactGlyphs(t *testing.T) {
 // file has its status folded onto the job by the per-tick sweep; the mux side-list shows
 // the artifact and the aggregate attention badge counts it.
 func TestArtifactSweepFoldsOntoSideList(t *testing.T) {
-	stub := `printf '%s' '{"status":"needs_input","summary":"s","question":"which side wins?"}' > "$PANOPTICON_STATUS_FILE"; sleep 30`
+	// The stub creates the status file empty and writes it a moment later, as a session may.
+	stub := `: > "$PANOPTICON_STATUS_FILE"; sleep 0.3; printf '%s' '{"status":"needs_input","summary":"s","question":"which side wins?"}' > "$PANOPTICON_STATUS_FILE"; sleep 30`
 	a, _ := seedMuxApp(t, stub)
 	a.AutoFix, a.MaxJobs = "confirm", 2
 	var notifyOut bytes.Buffer
@@ -141,15 +142,14 @@ func TestArtifactSweepFoldsOntoSideList(t *testing.T) {
 	}()
 	m.muxSel, m.muxFocused = 0, 0
 
-	waitUntil(t, "the session to write its status artifact", func() bool {
-		_, err := os.Stat(a.StatusFilePath(37))
-		return err == nil
+	// Sweep until the artifact folds, as the collect tick does: the session creates the
+	// status file before it writes it, and a sweep of a file not written yet leaves the
+	// job as it is.
+	waitUntil(t, "a sweep to fold the session's needs_input artifact onto the job", func() bool {
+		(&m).sweepArtifacts()
+		j, _ := m.jobs.Get(37)
+		return j.State == core.JobNeedsInput
 	})
-	(&m).sweepArtifacts()
-
-	if j, _ := m.jobs.Get(37); j.State != core.JobNeedsInput {
-		t.Fatalf("sweep should fold needs_input onto the job, got %s", j.State)
-	}
 	// The side panel is narrow, so the amber ⏸ glyph is the stable signal (the words may
 	// be clamped); its presence proves the folded needs_input artifact reached the row.
 	if !strings.Contains(strippedOut(m.render()), "⏸") {

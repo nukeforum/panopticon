@@ -46,6 +46,7 @@ var (
 	boardMu       sync.Mutex
 	boardOpens    []ticketing.Env // every Open, in order
 	boardCanceled int             // Work calls that ended on a cancelled context
+	boardFailRec  bool            // Record fails while set
 )
 
 func init() { ticketing.Register(func() ticketing.Provider { return &boardProvider{} }) }
@@ -88,6 +89,12 @@ func (b *boardProvider) save(all map[string]boardItem) {
 func (b *boardProvider) Record(prs []ticketing.MergedPR) (ticketing.Outcome, error) {
 	if !b.opts.On {
 		return ticketing.Outcome{}, nil
+	}
+	boardMu.Lock()
+	fail := boardFailRec
+	boardMu.Unlock()
+	if fail {
+		return ticketing.Outcome{}, errors.New("board is down")
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -461,6 +468,59 @@ func TestTicketsNotRunning(t *testing.T) {
 	nm, cmd := m.Update(mergedSelfTick())
 	if cmd != nil && len(nm.(Model).tickets.items) != 0 {
 		t.Errorf("with tickets off a merge goes nowhere")
+	}
+}
+
+// TestTicketsQueueUntilProviderStarts: a merge seen while the provider failed to start
+// waits in the queue (watch saves state.json regardless), and the provider takes it when
+// it next starts. With ticketing off nothing is queued.
+func TestTicketsQueueUntilProviderStarts(t *testing.T) {
+	app := begApp(t)
+	app.Ticketing = ticketing.Spec{Provider: "nope", Options: map[string]json.RawMessage{"board": json.RawMessage(`{"on":true}`)}}
+	m := NewModel(app, 0, 600)
+	m.width, m.height = 120, 40
+	t.Cleanup(func() { m.stopTickets() })
+	nm, _ := m.Update(mergedSelfTick())
+	m = nm.(Model)
+	if q := app.LoadTicketQueue().PRs; len(q) != 1 || q[0].Number != 7 || !strings.Contains(m.transientMsg, "kept to try again") {
+		t.Fatalf("the merge should wait in the queue: %+v, %q", q, m.transientMsg)
+	}
+	runTicketCmds(t, &m, (&m).switchTickets("board"))
+	if len(m.tickets.items) != 1 || m.tickets.items[0].ID != "7" || m.tickets.items[0].State != "ready — a to apply" {
+		t.Errorf("the provider should take the queued merge when it starts: %+v", m.tickets.items)
+	}
+	if q := app.LoadTicketQueue().PRs; len(q) != 0 {
+		t.Errorf("the queue should be empty once taken: %+v", q)
+	}
+
+	(&m).switchTickets(ticketing.Off)
+	_, _ = m.Update(mergedSelfTick())
+	if q := app.LoadTicketQueue().PRs; len(q) != 0 {
+		t.Errorf("with ticketing off a merge is not queued: %+v", q)
+	}
+}
+
+// TestTicketsRetryFailedRecord: a merge the running provider failed to record waits in
+// the queue, and a later tick, merge or not, hands it over once Record works.
+func TestTicketsRetryFailedRecord(t *testing.T) {
+	m := boardModel(t, false)
+	setFail := func(v bool) { boardMu.Lock(); boardFailRec = v; boardMu.Unlock() }
+	setFail(true)
+	t.Cleanup(func() { setFail(false) })
+	nm, _ := m.Update(mergedSelfTick())
+	m = nm.(Model)
+	if q := m.app.LoadTicketQueue().PRs; len(q) != 1 || !strings.Contains(m.tickets.err, "board is down") {
+		t.Fatalf("a failed record queues the merge: %+v, err %q", q, m.tickets.err)
+	}
+	setFail(false)
+	nm, cmd := m.Update(collectDoneMsg{rm: core.RenderModel{GeneratedAt: "t2"}})
+	m = nm.(Model)
+	runTicketCmds(t, &m, cmd)
+	if len(m.tickets.items) != 1 || m.tickets.items[0].ID != "7" || m.tickets.err != "" {
+		t.Errorf("the next tick should hand the queued merge over and clear the error: %+v, err %q", m.tickets.items, m.tickets.err)
+	}
+	if q := m.app.LoadTicketQueue().PRs; len(q) != 0 {
+		t.Errorf("the queue should be empty: %+v", q)
 	}
 }
 

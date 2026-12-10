@@ -65,7 +65,14 @@ panopticon --help
   TTY-gated so piped cron logs stay plain. `poll` never dispatches
   remediation jobs (those are interactive sessions, `watch`-only) and never
   composes or sends a beg draft — it only reports how many PRs are
-  beg-eligible, for you to review in `watch`.
+  beg-eligible, for you to review in `watch`. It records each merged SELF PR
+  with the ticketing provider, which runs the work in the next `watch`. A
+  merge the provider can't take (it doesn't start, or its `Record` fails)
+  waits in `tickets-pending.json`, and `poll` exits 1 saying so; the next
+  `poll` or `watch` records it first. `state.json` is saved either way, so the
+  merge is not detected or notified again. Only if the queue can't be written
+  either is `state.json` left as it was, so the next poll detects the merge
+  again.
 - **`stop`** — remove any `# panopticon-watch`-marked cron entry (or say
   how). A foreground `watch` is stopped with Ctrl-C.
 - **`jobs`** — list remediation jobs from `jobs.json` (state + a one-line
@@ -92,7 +99,7 @@ watches) double-dispatch job sessions. `jobs` is read-only and takes no lock.
 
 **Corrupt files stop the run.** A missing `state.json` / `config.json` /
 `jobs.json` / `beg.json` / `holds.json` / `dropped.json` /
-`queue.json` is a first run and reads as empty. One that is *present but
+`queue.json` / `tickets-pending.json` is a first run and reads as empty. One that is *present but
 unparseable* makes `start`, `poll`, `watch`, `jobs` and `cancel` refuse to run,
 naming the file. Read as empty, a corrupt `state.json` would make every PR look
 new (a notification flood) and lose merged/closed tracking, and the next save
@@ -196,8 +203,10 @@ EligibleJobs() → dispatch                              — watch only
   is retried up to twice (after 1s, then 3s) when its stderr looks like a
   network/server blip — connection reset/refused, timeouts, TLS handshake,
   DNS, HTTP 500/502/503/504, GitHub's "something went wrong while executing
-  your query". Deterministic failures (auth, a bad query, a missing PR) fail
-  immediately. A gather is still all-or-nothing once retries are exhausted.
+  your query", or a response body that isn't JSON (a proxy's "no healthy
+  upstream"; gh's "invalid character ..." decoding it). Deterministic
+  failures (auth, a bad query, a missing PR) fail immediately. A gather is
+  still all-or-nothing once retries are exhausted.
 
 Field shapes were verified against the installed `gh` (2.97.0) and the live
 GraphQL API: `gh pr view` review/comment authors carry only `login` (which is why the
@@ -461,7 +470,7 @@ dropped.go      pinned merged/closed rows: dropped.json store (atomic), Add/Clea
 rebase.go       job session prompts (SeedFor: the task; SystemPromptFor: the panopticon contract), NormalizeStatus, readJobStatus/ApplyReportedStatus (artifact sweep), workDir; no git
 mux.go          interactive muxed-session command builders (MuxCommandNew / MuxCommandResume via `worktree -r <PR URL>` when available, MuxShellCommand) + NewSessionID
 beg.go          review-beg: beg.json store, NowDate seam, weekday/once-day guard, clock-trigger eligibility (ClockBatches), target batching, BegDraft, compose/send flow, auto-clear
-tickets.go      the ticketing bridge: MergedSelf, TicketPRs, the provider's Env, StartTicketing, poll's RecordMergedTickets, SaveTicketing, the legacy-key check
+tickets.go      the ticketing bridge: MergedSelf, TicketPRs, the provider's Env, StartTicketing, RecordTickets and the tickets-pending.json queue (TicketQueue), poll's RecordMergedTickets, SaveTicketing, the legacy-key check
 mergequeue.go   merge queue for approved base-branch PRs: queueReady, queue.json attempt log, EligibleEnqueue, EnqueuePR (enqueuePullRequest pinned to the head commit)
 chat.go         per-job Q&A transcript store (AppendChat), used by the beg send path
 jobs_cmd.go     jobs / cancel CLI subcommands + JobGlyph

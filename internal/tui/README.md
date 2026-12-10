@@ -381,7 +381,7 @@ model.go      Model + messages + NewModel/Init/Update (tick + collect dispatch) 
 keys.go       key/mouse routing, section/row navigation, hold toggle (context-sensitive h), unseen tracking, help/error overlay keys
 dispatch.go   Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, checked-off clear, dropped sync
 begflow.go    beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
-tickets.go    the ticketing provider: start/switch/stop, merged-PR Record, Work off the UI thread (stale-result guard), J panel (items, actions), the provider's settings rows
+tickets.go    the ticketing provider: start/switch/stop, merged-PR Record (a failed one waits in core's tickets-pending.json, retried each tick while the provider runs and on its next start), Work off the UI thread (stale-result guard), J panel (items, actions), the provider's settings rows
 queueflow.go  per-tick auto-enqueue (in-flight dedupe, attempt log prune/record, notify)
 settings.go   settings overlay (keys, apply, persist, panel) + clone prompt
 view.go       View/render/frame assembly, padding, scrolling, help + error panels

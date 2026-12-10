@@ -1,7 +1,9 @@
 package core
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -274,6 +276,21 @@ func TestBegComposeFailureFailsJob(t *testing.T) {
 	j := a.StartBegJob(NewBegJob(BegBatch{Target: "#x", PRs: []int{5}, URLs: []string{"u"}}))
 	if j.State != JobFailed || !strings.Contains(j.Error, "could not resolve channel") {
 		t.Fatalf("compose failure should fail the job, got %s err=%q", j.State, j.Error)
+	}
+}
+
+// TestBegCrashKeepsStderr: a session that dies without a status says how it ended and
+// what it printed to stderr, in the job's error and its job-<n>-last-error.txt.
+func TestBegCrashKeepsStderr(t *testing.T) {
+	t.Setenv("PANOPTICON_BEG_CMD", `echo 'Error: not logged in' >&2; exit 1`)
+	a := stubApp(t, "confirm")
+	j := a.StartBegJob(NewBegJob(BegBatch{Target: "#x", PRs: []int{5}, URLs: []string{"u"}}))
+	if j.State != JobFailed || !strings.Contains(j.Error, "exit status 1: Error: not logged in") {
+		t.Fatalf("the failure should carry the exit and stderr, got %s err=%q", j.State, j.Error)
+	}
+	b, err := os.ReadFile(filepath.Join(a.Dir, fmt.Sprintf("job-%d-last-error.txt", j.Number)))
+	if err != nil || !strings.Contains(string(b), "session ended: exit status 1") || !strings.Contains(string(b), "Error: not logged in") {
+		t.Errorf("error file = %q (%v)", b, err)
 	}
 }
 

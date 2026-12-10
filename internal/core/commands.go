@@ -157,7 +157,7 @@ func (a *App) RunPoll(args []string) int {
 	mc := a.ComputeMergedClosed(facts.PRs, stored)
 	rm := Derive(facts, stored, mc)
 	a.RenderStdout(rm)
-	ticketMsg, ticketErr := a.RecordMergedTickets(MergedSelf(mc, stored))
+	tickets, ticketErr := a.RecordMergedTickets(MergedSelf(mc, stored))
 	n := len(rm.Notifications)
 	if n == 0 {
 		fmt.Fprintln(a.Out, "Steady-state: no changes this cycle — no notifications fired.")
@@ -168,18 +168,26 @@ func (a *App) RunPoll(args []string) int {
 		}
 		a.FireNotifications(rm)
 	}
-	// Record merged SELF PRs with the ticketing provider BEFORE state.json prunes them; a
-	// failed record keeps state.json as it was, so the next poll detects the merge again.
+	// Merged SELF PRs reach the ticketing provider, or its queue, BEFORE state.json prunes
+	// them. Only when neither took them does state.json stay as it was, so the next poll
+	// detects the merges again.
 	if ticketErr != nil {
 		fmt.Fprintf(a.Err, "panopticon: could not record merged PRs with the ticketing provider (%v) — state not saved, will retry\n", ticketErr)
 		return 1
 	}
-	if ticketMsg != "" {
-		fmt.Fprintf(a.Out, "\nTickets: %s — the next 'panopticon watch' carries on (J).\n", ticketMsg)
+	if m := tickets.Outcome.Message; m != "" {
+		fmt.Fprintf(a.Out, "\nTickets: %s — the next 'panopticon watch' carries on (J).\n", m)
+	}
+	if tickets.Queued > 0 {
+		fmt.Fprintf(a.Err, "panopticon: ticketing provider: %v — %d merged PR(s) kept in %s, recorded on the next poll or watch\n",
+			tickets.Why, tickets.Queued, a.TicketQueuePath)
 	}
 	_ = a.WriteState(rm)
 
 	a.reportBegEligible(rm)
+	if tickets.Queued > 0 {
+		return 1
+	}
 	return 0
 }
 

@@ -86,6 +86,9 @@ var transientGhMarkers = []string{
 	"http 500", "http 502", "http 503", "http 504",
 	"bad gateway", "service unavailable", "gateway timeout",
 	"something went wrong while executing your query",
+	// GitHub (or a proxy in front of it) answering with a body that isn't JSON, such as
+	// a plain-text "no healthy upstream": gh, or its --jq, fails to decode it.
+	"no healthy upstream", "invalid character", "unexpected end of json input",
 }
 
 func transientGhFailure(stderr string) bool {

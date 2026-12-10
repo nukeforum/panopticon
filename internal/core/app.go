@@ -32,19 +32,20 @@ type App struct {
 	NotifyEnabled bool
 
 	// Auto-remediation config.
-	AutoFix     string // "off" | "confirm" | "auto"
-	ClonePath   string // local clone of the pinned repo (from config / --clone / env)
-	WorktreeDir string // isolated worktrees live here (outside the clone)
-	MaxJobs     int    // global cap on concurrent remediation jobs
-	FixModel    string // model for SELF job sessions and beg ("" = claude's default)
-	ReviewModel string // model for re-review sessions on OTHERS PRs (default DefaultReviewModel)
-	BegSend     string // beg send path: "direct" (default, posts on approval) | "draft" (hook-safe opt-in) (PANOPTICON_BEG_SEND)
-	JobsPath    string // $PANOPTICON_DIR/jobs.json
-	BegPath     string // $PANOPTICON_DIR/beg.json (review-beg flags)
-	HoldsPath   string // $PANOPTICON_DIR/holds.json (auto-remediation holds)
-	DroppedPath string // $PANOPTICON_DIR/dropped.json (pinned merged/closed rows)
-	QueuePath   string // $PANOPTICON_DIR/queue.json (merge-queue enqueue attempts)
-	Padding     int    // outer TUI gutter (>=0; 0 disables). Default 2; PANOPTICON_PADDING / config.
+	AutoFix         string // "off" | "confirm" | "auto"
+	ClonePath       string // local clone of the pinned repo (from config / --clone / env)
+	WorktreeDir     string // isolated worktrees live here (outside the clone)
+	MaxJobs         int    // global cap on concurrent remediation jobs
+	FixModel        string // model for SELF job sessions and beg ("" = claude's default)
+	ReviewModel     string // model for re-review sessions on OTHERS PRs (default DefaultReviewModel)
+	BegSend         string // beg send path: "direct" (default, posts on approval) | "draft" (hook-safe opt-in) (PANOPTICON_BEG_SEND)
+	JobsPath        string // $PANOPTICON_DIR/jobs.json
+	BegPath         string // $PANOPTICON_DIR/beg.json (review-beg flags)
+	HoldsPath       string // $PANOPTICON_DIR/holds.json (auto-remediation holds)
+	DroppedPath     string // $PANOPTICON_DIR/dropped.json (pinned merged/closed rows)
+	QueuePath       string // $PANOPTICON_DIR/queue.json (merge-queue enqueue attempts)
+	TicketQueuePath string // $PANOPTICON_DIR/tickets-pending.json (merges the ticketing provider has yet to take)
+	Padding         int    // outer TUI gutter (>=0; 0 disables). Default 2; PANOPTICON_PADDING / config.
 
 	// Workflow settings, from config.json only (see Config).
 	BaseBranch string // integration branch: the merge queue's base, handed to the ticketing provider
@@ -83,18 +84,19 @@ func NewApp(isTTY, debugFlag bool) *App {
 		dir = filepath.Join(home, ".panopticon")
 	}
 	a := &App{
-		Dir:           dir,
-		StatePath:     filepath.Join(dir, "state.json"),
-		ConfigPath:    filepath.Join(dir, "config.json"),
-		DebugLog:      filepath.Join(dir, "panopticon-debug.log"),
-		LastErrorFile: filepath.Join(dir, "panopticon-last-error.txt"),
-		JobsPath:      filepath.Join(dir, "jobs.json"),
-		BegPath:       filepath.Join(dir, "beg.json"),
-		HoldsPath:     filepath.Join(dir, "holds.json"),
-		DroppedPath:   filepath.Join(dir, "dropped.json"),
-		QueuePath:     filepath.Join(dir, "queue.json"),
-		Out:           os.Stdout,
-		Err:           os.Stderr,
+		Dir:             dir,
+		StatePath:       filepath.Join(dir, "state.json"),
+		ConfigPath:      filepath.Join(dir, "config.json"),
+		DebugLog:        filepath.Join(dir, "panopticon-debug.log"),
+		LastErrorFile:   filepath.Join(dir, "panopticon-last-error.txt"),
+		JobsPath:        filepath.Join(dir, "jobs.json"),
+		BegPath:         filepath.Join(dir, "beg.json"),
+		HoldsPath:       filepath.Join(dir, "holds.json"),
+		DroppedPath:     filepath.Join(dir, "dropped.json"),
+		QueuePath:       filepath.Join(dir, "queue.json"),
+		TicketQueuePath: filepath.Join(dir, "tickets-pending.json"),
+		Out:             os.Stdout,
+		Err:             os.Stderr,
 	}
 	cfg := a.ReadFullConfig() // base layer (env overrides applied below)
 

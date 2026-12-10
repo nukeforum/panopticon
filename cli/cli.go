@@ -199,10 +199,11 @@ $PANOPTICON_DIR/queue.json. poll does not enqueue.
   poll    One-shot for cron/logging: gather -> render -> notify -> persist. Silent on
           steady state. Remediation jobs are interactive muxed sessions (watch only), so
           poll dispatches none. Records merged SELF PRs with the ticketing provider
-          for the next watch, without running its work. Honors the beg clock trigger by
-          REPORTING how many PRs are beg-eligible (review & send them in 'watch' with
-          d) — poll never composes or sends (no interactive reviewer in cron; drafts are
-          ephemeral and auto-send is disabled).
+          for the next watch, without running its work; one the provider can't take
+          waits in $PANOPTICON_DIR/tickets-pending.json for the next poll or watch.
+          Honors the beg clock trigger by REPORTING how many PRs are beg-eligible
+          (review & send them in 'watch' with d) — poll never composes or sends (no
+          interactive reviewer in cron; drafts are ephemeral and auto-send is disabled).
   stop    Remove the '# panopticon-watch'-marked cron entry (or say how).
 
 Auto-remediation (SELF PRs only; kinds: rebase, ci, feedback): a DIRTY merge state

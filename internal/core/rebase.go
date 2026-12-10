@@ -227,19 +227,22 @@ func joinOr(xs []string, def string) string {
 	return strings.Join(xs, ", ")
 }
 
-// writeJobError stashes the raw session stdout + status-file contents to a
-// per-job diagnostic so a parse failure is inspectable after the fact.
-func (a *App) writeJobError(number int, raw, statusFile string) {
-	a.writeSessionError(fmt.Sprintf("job-%d-last-error.txt", number), fmt.Sprintf("job #%d", number), raw, statusFile)
+// briefPrefix is out.Brief() leading a parenthetical ("exit status 1: boom; "), or "".
+func briefPrefix(out pluginkit.SessionOutput) string {
+	if b := out.Brief(); b != "" {
+		return b + "; "
+	}
+	return ""
 }
 
-// writeSessionError stashes a session whose status could not be parsed to file (in
-// PANOPTICON_DIR): the status file as written and the session's full stdout. label names
-// the session in the record ("job #12", "jira #12").
-func (a *App) writeSessionError(file, label, raw, statusFile string) {
-	pluginkit.WriteSessionError(a.Dir, file, label, raw, statusFile)
+// writeJobError stashes a session whose status could not be parsed to a per-job
+// diagnostic, job-<n>-last-error.txt (pluginkit.WriteSessionError), so the failure is
+// inspectable after the fact.
+func (a *App) writeJobError(number int, out pluginkit.SessionOutput, statusFile string) {
+	label := fmt.Sprintf("job #%d", number)
+	pluginkit.WriteSessionError(a.Dir, fmt.Sprintf("job-%d-last-error.txt", number), label, out, statusFile)
 	if a.Debug {
-		a.appendDebug(fmt.Sprintf("--- %s STATUS PARSE FAILED ---\n%s\n", strings.ToUpper(label), raw))
+		a.appendDebug(fmt.Sprintf("--- %s STATUS PARSE FAILED (%s) ---\n%s\n--- stderr ---\n%s\n", strings.ToUpper(label), out.Exit(), out.Stdout, out.Stderr))
 	}
 }
 

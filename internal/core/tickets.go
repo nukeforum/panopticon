@@ -47,25 +47,104 @@ func (a *App) StartTicketing(choice string) (ticketing.Provider, error) {
 	return ticketing.Start(choice, a.Ticketing, a.TicketingEnv(), SelfPath)
 }
 
+// TicketQueue is tickets-pending.json: merged SELF PRs the ticketing provider has not
+// taken yet, because it did not start or its Record failed. A merge is gone from
+// state.json once it is pruned, so it waits here, and the next poll or watch records it
+// before anything else (RecordTickets). A broken provider so holds back no other state.
+type TicketQueue struct {
+	PRs []ticketing.MergedPR `json:"prs"`
+}
+
+// LoadTicketQueue reads the queue (absent = empty; CheckStores refuses a corrupt one at
+// startup).
+func (a *App) LoadTicketQueue() *TicketQueue {
+	q := &TicketQueue{}
+	if b, err := os.ReadFile(a.TicketQueuePath); err == nil {
+		_ = json.Unmarshal(b, q)
+	}
+	return q
+}
+
+// saveTicketQueue persists the queue; an empty one removes the file.
+func (a *App) saveTicketQueue(q *TicketQueue) error {
+	if len(q.PRs) == 0 {
+		if err := os.Remove(a.TicketQueuePath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	b, err := json.MarshalIndent(q, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWrite(a.TicketQueuePath, append(b, '\n'))
+}
+
+// TicketsResult is what RecordTickets did with the merges.
+type TicketsResult struct {
+	Outcome ticketing.Outcome // the provider's, when it took them
+	Queued  int               // merges left in tickets-pending.json for the next try (0 = taken)
+	Why     error             // why they were left there
+}
+
+// RecordTickets hands the queued merges and prs to p, the active provider, and empties
+// the queue. If the provider did not start (startErr) or Record fails, every one of them
+// is queued for the next try instead, and the result says why. With ticketing off (p and
+// startErr nil) nothing is recorded and the queue is left as it is. The error is for a
+// queue that cannot be read back or written: then the merges are in danger, and the
+// caller must keep them some other way.
+func (a *App) RecordTickets(p ticketing.Provider, startErr error, prs []ticketing.MergedPR) (TicketsResult, error) {
+	q := a.LoadTicketQueue()
+	all := append([]ticketing.MergedPR{}, q.PRs...)
+	have := map[int]bool{}
+	for _, pr := range all {
+		have[pr.Number] = true
+	}
+	for _, pr := range prs {
+		if !have[pr.Number] {
+			have[pr.Number] = true
+			all = append(all, pr)
+		}
+	}
+	if len(all) == 0 || (p == nil && startErr == nil) {
+		return TicketsResult{}, nil
+	}
+	why := startErr
+	var o ticketing.Outcome
+	if why == nil {
+		if o, why = p.Record(all); why != nil {
+			why = fmt.Errorf("%s: %w", p.Title(), why)
+		}
+	}
+	if why == nil {
+		if len(q.PRs) > 0 {
+			if err := a.saveTicketQueue(&TicketQueue{}); err != nil {
+				return TicketsResult{Outcome: o}, fmt.Errorf("could not empty %s: %w", a.TicketQueuePath, err)
+			}
+		}
+		return TicketsResult{Outcome: o}, nil
+	}
+	if err := a.saveTicketQueue(&TicketQueue{PRs: all}); err != nil {
+		return TicketsResult{}, fmt.Errorf("%v, and queuing them in %s failed: %w", why, a.TicketQueuePath, err)
+	}
+	return TicketsResult{Queued: len(all), Why: why}, nil
+}
+
 // RecordMergedTickets is poll's half of the ticketing flow: poll (cron) runs no ticket
 // work, which happens in watch only, but a merge it detects is gone from state.json once
 // it prunes it, so the next watch could never see it. Recording it with the active
-// provider lets that watch's Resume run the work. It starts the provider only when there
-// is a merge to record, and returns the provider's message.
-func (a *App) RecordMergedTickets(merged []DispRec) (string, error) {
-	if len(merged) == 0 {
-		return "", nil
+// provider (RecordTickets) lets that watch's Resume run the work. It starts the provider
+// only when there is a merge to record, new or queued.
+func (a *App) RecordMergedTickets(merged []DispRec) (TicketsResult, error) {
+	prs := TicketPRs(merged)
+	if len(prs) == 0 && len(a.LoadTicketQueue().PRs) == 0 {
+		return TicketsResult{}, nil
 	}
 	p, err := a.StartTicketing(a.Ticketing.Active())
-	if err != nil || p == nil {
-		return "", err
+	if p != nil {
+		defer p.Close()
 	}
-	defer p.Close()
-	o, err := p.Record(TicketPRs(merged))
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", p.Title(), err)
-	}
-	return o.Message, nil
+	return a.RecordTickets(p, err, prs)
 }
 
 // SetTicketingOptions stores a provider's options (an Outcome's Options) in App.Ticketing.

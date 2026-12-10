@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"panopticon/pluginkit"
 )
 
 // beg.go implements the review-beg feature (Phase A): a per-PR "flag me for a
@@ -431,10 +433,10 @@ func (a *App) spawnBeg(j Job, phase string) (fixStatus, string, error) {
 	}
 	c.Dir = a.cloneDir()
 	c.Env = env
-	out, _ := c.Output()
-	raw := string(out)
+	out := pluginkit.RunSession(c)
+	raw := out.Stdout
 	if a.Debug {
-		a.appendDebug(fmt.Sprintf("--- beg %s session raw ---\n%s\n", phase, raw))
+		a.appendDebug(fmt.Sprintf("--- beg %s session raw (%s) ---\n%s\n--- stderr ---\n%s\n", phase, out.Exit(), raw, out.Stderr))
 	}
 
 	sid := extractSessionID(raw)
@@ -451,8 +453,8 @@ func (a *App) spawnBeg(j Job, phase string) (fixStatus, string, error) {
 			return st, sid, nil
 		}
 	}
-	a.writeJobError(j.Number, raw, statusFile)
-	return fixStatus{}, sid, fmt.Errorf("could not parse beg session status (see job-%d-last-error.txt)", j.Number)
+	a.writeJobError(j.Number, out, statusFile)
+	return fixStatus{}, sid, fmt.Errorf("could not parse beg session status (%ssee job-%d-last-error.txt)", briefPrefix(out), j.Number)
 }
 
 // begDetail is the compact jobs-list detail for a beg job (the full text lives in

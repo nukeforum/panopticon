@@ -114,7 +114,9 @@ type Provider interface {
 - **Persistence is the provider's.** It keeps its own files in `Env.StateDir`
   under names of its own. `Record` must persist before it returns, because
   `poll` (cron) only records: it runs no `Work`, so whatever `Record` queues must
-  come back from the next `watch`'s `Resume`.
+  come back from the next `watch`'s `Resume`. A merge a provider could not take
+  (it did not start, or `Record` failed) is kept by panopticon and handed to
+  `Record` again on the next try, so `Record` ignores a PR it already has.
 - **Cancellation.** A cancelled `Work` (the provider was switched away, or
   watch quit) should leave its item for `Resume`. A result that arrives from a
   provider that has since been replaced is dropped.

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -240,9 +242,24 @@ func TestPollRecordsMergedForWatch(t *testing.T) {
 	}
 }
 
-// TestPollKeepsStateWhenRecordFails: if the provider can't record, state.json is left as
-// it was so the next poll detects the merge again instead of losing it.
-func TestPollKeepsStateWhenRecordFails(t *testing.T) {
+// withSpec is a fresh App (as the next cron poll would be) on a's state, with spec as
+// config.json's ticketing.
+func withSpec(t *testing.T, a *App, spec *ticketing.Spec) *App {
+	t.Helper()
+	c := a.ReadFullConfig()
+	c.Ticketing = spec
+	if err := a.WriteFullConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	b := NewApp(false, false)
+	b.Out, b.Err = &bytes.Buffer{}, &bytes.Buffer{}
+	return b
+}
+
+// TestPollQueuesWhenRecordFails: if the provider can't take a merge, poll keeps it in
+// tickets-pending.json and saves state.json as usual, so the merge is not detected (and
+// notified) again; once the provider works, the next poll records it, even a quiet one.
+func TestPollQueuesWhenRecordFails(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		spec *ticketing.Spec
@@ -254,24 +271,95 @@ func TestPollKeepsStateWhenRecordFails(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			a := pollMergeSetup(t, c.spec)
 			if code := a.RunPoll(nil); code != 1 {
-				t.Fatalf("poll should fail when the merge can't be recorded, got %d", code)
+				t.Fatalf("poll should fail while the merge waits in the queue, got %d", code)
 			}
-			if errs := a.Err.(*bytes.Buffer).String(); !strings.Contains(errs, "could not record merged PRs") || !strings.Contains(errs, c.want) {
+			if errs := a.Err.(*bytes.Buffer).String(); !strings.Contains(errs, c.want) || !strings.Contains(errs, "1 merged PR(s) kept in") {
 				t.Errorf("stderr should explain: %s", errs)
 			}
-			if _, kept := a.ReadStored()["1"]; !kept {
-				t.Errorf("state.json must keep #1 so the merge is detected again")
+			if _, kept := a.ReadStored()["1"]; kept {
+				t.Errorf("state.json must be saved, the merge pruned")
+			}
+			if q := a.LoadTicketQueue().PRs; len(q) != 1 || q[0].Number != 1 || q[0].Base != "develop" {
+				t.Fatalf("the merge must wait in the queue, got %+v", q)
+			}
+
+			again := withSpec(t, a, c.spec)
+			if code := again.RunPoll(nil); code != 1 {
+				t.Errorf("the queued merge is retried and still fails: exit %d", code)
+			}
+			if out := again.Out.(*bytes.Buffer).String(); !strings.Contains(out, "no notifications fired") {
+				t.Errorf("the merge must not be detected and notified again:\n%s", out)
+			}
+
+			fixed := withSpec(t, a, recorderSpec(`{"record":true}`))
+			if code := fixed.RunPoll(nil); code != 0 {
+				t.Fatalf("once the provider works the poll succeeds: exit %d %s", code, fixed.Err)
+			}
+			want := [][]ticketing.MergedPR{{{Number: 1, Title: "[ABC-1] x", URL: "u", Base: "develop"}}}
+			if got := readRecords(t, fixed.Dir); !reflect.DeepEqual(got, want) {
+				t.Errorf("records = %+v, want the queued #1", got)
+			}
+			if _, err := os.Stat(fixed.TicketQueuePath); !os.IsNotExist(err) {
+				t.Errorf("a recorded queue is removed: %v", err)
 			}
 		})
 	}
 }
 
-// TestRecordMergedTicketsStartsNothingWithoutMerges: with nothing to record the provider
-// is not even started, so a misconfigured one doesn't fail a quiet poll.
+// TestPollKeepsStateWhenQueueFails: if the merge can be neither recorded nor queued,
+// state.json is left as it was so the next poll detects it again instead of losing it.
+func TestPollKeepsStateWhenQueueFails(t *testing.T) {
+	a := pollMergeSetup(t, recorderSpec(`{"fail":true}`))
+	ro := t.TempDir() // the queue can't be written: its folder is read-only
+	if err := os.Chmod(ro, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
+	a.TicketQueuePath = filepath.Join(ro, "tickets-pending.json")
+	if code := a.RunPoll(nil); code != 1 {
+		t.Fatalf("poll should fail, got %d", code)
+	}
+	if errs := a.Err.(*bytes.Buffer).String(); !strings.Contains(errs, "state not saved") || !strings.Contains(errs, "queuing them") {
+		t.Errorf("stderr should explain: %s", errs)
+	}
+	if _, kept := a.ReadStored()["1"]; !kept {
+		t.Errorf("state.json must keep #1 so the merge is detected again")
+	}
+}
+
+// TestRecordTicketsQueue: queued merges go first and are not repeated; ticketing off
+// leaves the queue alone; a record that works empties it.
+func TestRecordTicketsQueue(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	pr := func(n int) ticketing.MergedPR { return ticketing.MergedPR{Number: n, Title: fmt.Sprint(n)} }
+	res, err := a.RecordTickets(nil, errors.New("down"), []ticketing.MergedPR{pr(1), pr(2)})
+	if err != nil || res.Queued != 2 || res.Why == nil || res.Why.Error() != "down" {
+		t.Fatalf("a provider that did not start queues: %+v, %v", res, err)
+	}
+	if res, err := a.RecordTickets(nil, nil, []ticketing.MergedPR{pr(3)}); err != nil || res.Queued != 0 || len(a.LoadTicketQueue().PRs) != 2 {
+		t.Errorf("off records and queues nothing, keeping the queue: %+v, %v, %+v", res, err, a.LoadTicketQueue())
+	}
+	r := &recorderProvider{env: ticketing.Env{StateDir: a.Dir}}
+	r.opts.Record = true
+	if _, err := a.RecordTickets(r, nil, []ticketing.MergedPR{pr(2), pr(3)}); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]ticketing.MergedPR{{pr(1), pr(2), pr(3)}}
+	if got := readRecords(t, a.Dir); !reflect.DeepEqual(got, want) {
+		t.Errorf("records = %+v, want the queue then the new, once each", got)
+	}
+	if len(a.LoadTicketQueue().PRs) != 0 {
+		t.Errorf("the queue must be empty after a record")
+	}
+}
+
+// TestRecordMergedTicketsStartsNothingWithoutMerges: with nothing to record, new or
+// queued, the provider is not even started, so a misconfigured one doesn't fail a quiet
+// poll.
 func TestRecordMergedTicketsStartsNothingWithoutMerges(t *testing.T) {
 	a := newTestApp(t.TempDir())
 	a.Ticketing = ticketing.Spec{Provider: "nope"}
-	if msg, err := a.RecordMergedTickets(nil); msg != "" || err != nil {
-		t.Errorf("no merges: %q, %v", msg, err)
+	if res, err := a.RecordMergedTickets(nil); res.Queued != 0 || res.Why != nil || err != nil {
+		t.Errorf("no merges: %+v, %v", res, err)
 	}
 }

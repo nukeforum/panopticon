@@ -2,7 +2,6 @@ package core
 
 import (
 	"os"
-	"os/exec"
 	"strings"
 )
 
@@ -23,9 +22,10 @@ func ValidRepo(r string) bool {
 }
 
 // ghRepoView returns `gh repo view --json nameWithOwner --jq .nameWithOwner`
-// for the current directory, or "" on failure. Overridable for tests.
+// for the current directory (retried like every gh call, execGh), or "" on failure.
+// Overridable for tests.
 var ghRepoView = func() string {
-	out, err := exec.Command(ghBin(), "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").Output()
+	out, _, err := execGh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
 	if err != nil {
 		return ""
 	}

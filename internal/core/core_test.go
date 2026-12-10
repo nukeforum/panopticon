@@ -383,22 +383,23 @@ func TestStatePersistenceRoundTrip(t *testing.T) {
 
 func newTestApp(dir string) *App {
 	return &App{
-		Dir:           dir,
-		StatePath:     filepath.Join(dir, "state.json"),
-		ConfigPath:    filepath.Join(dir, "config.json"),
-		DebugLog:      filepath.Join(dir, "panopticon-debug.log"),
-		LastErrorFile: filepath.Join(dir, "panopticon-last-error.txt"),
-		JobsPath:      filepath.Join(dir, "jobs.json"),
-		BegPath:       filepath.Join(dir, "beg.json"),
-		HoldsPath:     filepath.Join(dir, "holds.json"),
-		DroppedPath:   filepath.Join(dir, "dropped.json"),
-		QueuePath:     filepath.Join(dir, "queue.json"),
-		BaseBranch:    "develop", // the fixtures' git-flow integration branch
-		WorktreeDir:   filepath.Join(dir, "worktrees"),
-		MaxJobs:       2,
-		AutoFix:       "confirm",
-		AutoReview:    true, // production default
-		Out:           &bytes.Buffer{},
-		Err:           &bytes.Buffer{},
+		Dir:             dir,
+		StatePath:       filepath.Join(dir, "state.json"),
+		ConfigPath:      filepath.Join(dir, "config.json"),
+		DebugLog:        filepath.Join(dir, "panopticon-debug.log"),
+		LastErrorFile:   filepath.Join(dir, "panopticon-last-error.txt"),
+		JobsPath:        filepath.Join(dir, "jobs.json"),
+		BegPath:         filepath.Join(dir, "beg.json"),
+		HoldsPath:       filepath.Join(dir, "holds.json"),
+		DroppedPath:     filepath.Join(dir, "dropped.json"),
+		QueuePath:       filepath.Join(dir, "queue.json"),
+		TicketQueuePath: filepath.Join(dir, "tickets-pending.json"),
+		BaseBranch:      "develop", // the fixtures' git-flow integration branch
+		WorktreeDir:     filepath.Join(dir, "worktrees"),
+		MaxJobs:         2,
+		AutoFix:         "confirm",
+		AutoReview:      true, // production default
+		Out:             &bytes.Buffer{},
+		Err:             &bytes.Buffer{},
 	}
 }

@@ -61,6 +61,8 @@ func (m *Model) startTickets(choice string) []tea.Cmd {
 		m.tickets.err = p.Title() + ": " + err.Error()
 	}
 	cmds := m.ticketOutcome(o)
+	// Merges an earlier poll or watch could not hand over are waiting in the queue.
+	cmds = append(cmds, m.recordTickets(nil)...)
 	m.refreshTickets()
 	return cmds
 }
@@ -146,20 +148,40 @@ func (m *Model) applyTicketWorkDone(msg ticketWorkDoneMsg) []tea.Cmd {
 	return cmds
 }
 
-// recordMerged reports newly merged SELF PRs to the provider and starts the work it asks
-// for.
+// recordMerged reports the SELF PRs that merged this tick to the provider. While a
+// provider runs, each tick also retries merges its Record failed on before; one that did
+// not start gets them when it next starts.
 func (m *Model) recordMerged(merged []core.DispRec) []tea.Cmd {
-	p := m.tickets.p
-	if p == nil || len(merged) == 0 {
+	if len(merged) == 0 && m.tickets.p == nil {
 		return nil
 	}
-	o, err := p.Record(core.TicketPRs(merged))
+	return m.recordTickets(core.TicketPRs(merged))
+}
+
+// recordTickets hands prs and the queued merges to the provider (core.RecordTickets).
+// When it is not running because it failed to start, or its Record fails, they wait in
+// the queue for its next start, and the status line says so.
+func (m *Model) recordTickets(prs []ticketing.MergedPR) []tea.Cmd {
+	var startErr error
+	if m.tickets.p == nil && m.tickets.err != "" {
+		startErr = errors.New(m.tickets.err)
+	}
+	res, err := m.app.RecordTickets(m.tickets.p, startErr, prs)
 	if err != nil {
-		m.tickets.err = p.Title() + ": " + err.Error()
-		m.setTransient(fmt.Sprintf("%s could not record %d merged PR(s): %s", p.Title(), len(merged), err))
+		m.tickets.err = err.Error()
+		m.setTransient(fmt.Sprintf("merged PR(s) lost to ticketing: %s", err))
 		return nil
 	}
-	cmds := m.ticketOutcome(o)
+	if res.Queued > 0 {
+		if m.tickets.p != nil {
+			m.tickets.err = res.Why.Error()
+		}
+		if len(prs) > 0 { // a retry that fails again says nothing new
+			m.setTransient(fmt.Sprintf("ticketing: %s — %d merged PR(s) kept to try again (J)", res.Why, res.Queued))
+		}
+		return nil
+	}
+	cmds := m.ticketOutcome(res.Outcome)
 	m.refreshTickets()
 	return cmds
 }

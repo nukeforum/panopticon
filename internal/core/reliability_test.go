@@ -57,6 +57,27 @@ func TestExecGhRetriesTransientFailure(t *testing.T) {
 	}
 }
 
+// The exact stderr from the 2026-12-10 failure: GitHub answered `gh api user --jq .login`
+// with a body that was not JSON, and the gather aborted on "could not resolve login".
+const nonJSONStderr = `invalid character 'o' in literal null (expecting 'u')`
+
+func TestExecGhRetriesNonJSONResponse(t *testing.T) {
+	for _, stderr := range []string{nonJSONStderr, "no healthy upstream", "unexpected end of JSON input"} {
+		calls := flakyGh(t, 1, stderr, "me\n")
+		if out, _, err := execGh("api", "user", "--jq", ".login"); err != nil || string(out) != "me\n" || calls() != 2 {
+			t.Errorf("%q must be retried: out=%q err=%v calls=%d", stderr, out, err, calls())
+		}
+	}
+}
+
+// TestGhRepoViewRetries: start's repo lookup rides out a blip like every other gh call.
+func TestGhRepoViewRetries(t *testing.T) {
+	calls := flakyGh(t, 1, resetStderr, "acme/widgets\n")
+	if got := ghRepoView(); got != "acme/widgets" || calls() != 2 {
+		t.Errorf("ghRepoView = %q after %d calls, want acme/widgets on the retry", got, calls())
+	}
+}
+
 func TestExecGhGivesUpAfterMaxRetries(t *testing.T) {
 	calls := flakyGh(t, 99, "HTTP 502: Bad Gateway", "ok\n")
 	_, se, err := execGh("pr", "view", "1")
