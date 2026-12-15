@@ -338,6 +338,42 @@ func TestScriptThatRunsABuildIsABuild(t *testing.T) {
 	}
 }
 
+// A shell script kept without the .sh extension hides a build as well as one with it.
+func TestScriptWithoutAnExtensionThatRunsABuildIsABuild(t *testing.T) {
+	e, w := fixture(t)
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	w.builds[worktree(e, "alpha")] = 5001
+	beta := worktree(e, "beta")
+	tool := "#!/usr/bin/env bash\n(cd \"${DIR}\" && ./gradlew installDist --quiet)\nexec \"${CLI}\" \"$@\"\n"
+	write(t, filepath.Join(beta, "scripts", "tool"), tool)
+	write(t, filepath.Join(beta, "scripts", "launcher"), "#!/bin/sh\n./scripts/tool \"$@\"\n")
+	write(t, filepath.Join(beta, "scripts", "plain"), "#!/bin/zsh\necho hello\n")
+	write(t, filepath.Join(beta, "scripts", "notes"), "run ./gradlew build first\n")
+	write(t, filepath.Join(beta, "scripts", "report"), "#!/usr/bin/env python3\n# run ./gradlew build first\n")
+	write(t, filepath.Join(beta, "tool"), tool)
+	for _, command := range []string{
+		"./scripts/tool --help 2>&1 | head -30", "bash scripts/tool list", beta + "/scripts/tool list", "./scripts/launcher list",
+	} {
+		if reason := bash(t, e, "sess-2", command, beta); !strings.Contains(reason, "build limit reached") {
+			t.Errorf("%s runs Gradle and counts against the limit: %q", command, reason)
+		}
+	}
+	for _, command := range []string{
+		"./scripts/plain",        // a shell script that runs no build
+		"./scripts/notes",        // not a script: no #! line
+		"./scripts/report",       // a script, but not a shell's
+		"./scripts/missing list", // no such file
+		"cat scripts/tool",       // named, not run
+		"tool list",              // a bare word is looked up on the PATH, not in this folder
+	} {
+		if reason := bash(t, e, "sess-3", command, beta); reason != "" {
+			t.Errorf("%s runs no build and is not limited: %s", command, reason)
+		}
+	}
+}
+
 // A wrapper kept in one folder that changes into another worktree builds in that
 // worktree. Its place in the module lane is held while that build runs, wherever the
 // script is kept.
@@ -897,5 +933,49 @@ func TestStreamPassesLinesAsTheyArePrinted(t *testing.T) {
 	err = realWorld{}.Stream(200*time.Millisecond, func(string) {}, "sleep", "5")
 	if err == nil || !strings.Contains(err.Error(), "sleep 5 did not finish within") {
 		t.Errorf("a command that outlives its time is stopped and named: %v", err)
+	}
+}
+
+// A Gradle task that installs or tests on devices runs on every attached one unless the
+// command names a device, so with more than one attached it is refused.
+func TestGradleInstallThatNamesNoDeviceIsRefused(t *testing.T) {
+	e, w := fixture(t)
+	w.devices = []string{"emulator-5554", "emulator-5556"}
+	alpha := worktree(e, "alpha")
+	const refusal = "names no device"
+	for _, command := range []string{
+		"./gradlew installDebug",
+		"./gradlew :app:installSafetyDebug -q 2>&1 | tail -3",
+		"cd " + alpha + " && ./gradlew --tests 'a.B' :app:connectedDebugAndroidTest",
+		"./gradlew connectedCheck",
+		"./gradlew :app:uninstallAll",
+		"./gradlew assembleDebug installDebug",
+		`sh -c "./gradlew installDebug"`,
+		"./gradlew installDist installDebug", // the device install still counts beside the other
+	} {
+		if reason := bash(t, e, "sess-1", command, alpha); !strings.Contains(reason, refusal) {
+			t.Errorf("%s would install on every device: %q", command, reason)
+		}
+	}
+	for _, command := range []string{
+		"ANDROID_SERIAL=emulator-5554 ./gradlew installDebug", // names its device
+		"./gradlew installDist --quiet",                       // installs a program on this machine
+		"./gradlew :tool:installShadowDist",
+		"./gradlew assembleDebug",
+		"./gradlew -x installDebug assembleDebug",               // the excluded task does not run
+		`echo "then run ./gradlew installDebug"`,                // a mention
+		`notify peer "it runs './gradlew installDebug' itself"`, // a mention inside a message
+		"grep -rn 'gradlew installDebug' docs",
+		"./gradlew --status installDebug", // a query starts no build
+		"./gradlew tasks --all | grep installDebug",
+	} {
+		if reason := bash(t, e, "sess-1", command, alpha); strings.Contains(reason, refusal) {
+			t.Errorf("%s installs on no device: %s", command, reason)
+		}
+	}
+
+	w.devices = []string{"emulator-5554"}
+	if reason := bash(t, e, "sess-1", "./gradlew installDebug", alpha); strings.Contains(reason, refusal) {
+		t.Errorf("with one device attached there is nothing to choose between: %s", reason)
 	}
 }

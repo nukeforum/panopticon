@@ -82,11 +82,22 @@ What counts as a build is decided from the command text: a `gradlew` or
 heredoc, and not a query: `--status`, `--stop`, `--version`, `-v` or `help`
 as its first argument), directly or through a wrapper (`timeout`, `nohup`,
 `env`, `bash`, …), or inside a shell script the command runs, up to three
-scripts deep. A build started by a script counts as running in the worktree
+scripts deep. A shell script is a name ending in `.sh`, or a path to a file
+that starts with a shell's `#!` line (the Python original looked only inside
+`.sh` files, so a script kept without the extension ran its build past the
+limit). A build started by a script counts as running in the worktree
 the script changes into (its first `cd` that names one), wherever the script
 is kept: that worktree is leased, and the build's slot is held there until
 the build ends. The Python original recorded it under the first worktree the
 command named, which could be the script's own folder.
+
+A Gradle task that installs or tests on devices (`install…`, `uninstall…`,
+`connected…AndroidTest`, `connectedCheck`) runs on every attached device unless
+the command names one, so with more than one attached it is refused until it
+carries `ANDROID_SERIAL=<serial>`. Only a task of a Gradle invocation counts:
+a mention in a message or a search pattern does not, nor does `installDist`
+and its like, which install a program on this machine. The Python original
+matched the command's text and refused both.
 
 ## Setting it up
 

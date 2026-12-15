@@ -15,8 +15,10 @@ import (
 
 var (
 	scriptRunsGradleRE = regexp.MustCompile(`(?m)(?:^|[\s;&|(/])gradlew?\s`)
-	gradleDeviceRE     = regexp.MustCompile(`gradlew?\b[^;&|\n]*\s:?[\w:.-]*(install[A-Z]\w*|uninstall[A-Z]\w*|connected\w*AndroidTest|connectedCheck)\b`)
+	deviceTaskRE       = regexp.MustCompile(`^(?:install[A-Z]\w*|uninstall[A-Z]\w*|connected\w*AndroidTest|connectedCheck)$`)
+	distTaskRE         = regexp.MustCompile(`^install\w*Dist$`)
 	moduleTaskRE       = regexp.MustCompile(`^:[\w.-]+(?::[\w.-]+)+$`)
+	shellShebangRE     = regexp.MustCompile(`^#![^\n]*\b(?:sh|bash|zsh|dash|ksh)\b`)
 	bareTaskRE         = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 	redirectionRE      = regexp.MustCompile(`^\d*[<>]`)
 	wrapperJarRE       = regexp.MustCompile(`-jar (\S+)/gradle/wrapper/gradle-wrapper\.jar`)
@@ -106,6 +108,20 @@ func gradleQuery(args []string) bool {
 	return false
 }
 
+// shellScript is the contents of the shell script word names, and whether it names one:
+// a name ending in .sh, or a path to a file that starts with a shell's #! line. A script
+// kept without the extension hides a build as well as one with it.
+func (e *Env) shellScript(word, command, cwd string) (text string, script bool) {
+	text = e.scriptText(word, command, cwd)
+	if strings.HasSuffix(pyBase(word), ".sh") {
+		return text, true
+	}
+	if !strings.Contains(word, "/") || !shellShebangRE.MatchString(text) {
+		return "", false
+	}
+	return text, true
+}
+
 // nestedScripts is the contents of the scripts that script text runs in turn, to depth
 // levels. A launcher that only calls another script hides the build one level further down.
 func (e *Env) nestedScripts(text, cwd string, depth int) string {
@@ -113,8 +129,10 @@ func (e *Env) nestedScripts(text, cwd string, depth int) string {
 	if depth > 0 && text != "" {
 		body := stripHeredocs(text)
 		for _, c := range firstWords(body) {
-			if strings.HasSuffix(c.word, ".sh") && !e.isBuildCommand(pyBase(c.word)) {
-				inner := e.scriptText(c.word, body, cwd)
+			if e.isBuildCommand(pyBase(c.word)) {
+				continue
+			}
+			if inner, script := e.shellScript(c.word, body, cwd); script {
 				if inner != "" && inner != text {
 					found += "\n" + inner + e.nestedScripts(inner, cwd, depth-1)
 				}
@@ -140,8 +158,7 @@ func (e *Env) runsGradle(command, cwd string) (bool, string) {
 				}
 				return true, ""
 			}
-		} else if strings.HasSuffix(base, ".sh") {
-			text := e.scriptText(c.word, command, cwd)
+		} else if text, script := e.shellScript(c.word, command, cwd); script {
 			text += e.nestedScripts(text, cwd, 3)
 			if scriptRunsGradleRE.MatchString(stripHeredocs(text)) {
 				return true, text
@@ -199,8 +216,8 @@ func (e *Env) moduleBuild(command, cwd string) bool {
 	found := false
 	for _, c := range firstWords(command) {
 		base := pyBase(c.word)
-		if strings.HasSuffix(base, ".sh") {
-			text := stripHeredocs(e.scriptText(c.word, command, cwd))
+		if text, script := e.shellScript(c.word, command, cwd); script {
+			text = stripHeredocs(text)
 			if !e.isBuildCommand(base) && !scriptRunsGradleRE.MatchString(text) {
 				if scriptRunsGradleRE.MatchString(stripHeredocs(e.nestedScripts(text, cwd, 3))) {
 					return false // a build a level further down cannot be judged by these arguments
@@ -363,6 +380,34 @@ func sortedKeys(set map[string]bool) []string {
 	return keys
 }
 
+// gradleDeviceTask reports whether a Gradle invocation in command names a task that
+// installs on, or tests on, the attached devices. A mention in quoted text is not an
+// invocation, and installDist and its like install a program on this machine, not an app
+// on a device.
+func (e *Env) gradleDeviceTask(command string) bool {
+	for _, c := range firstWords(command) {
+		if !e.isBuildCommand(pyBase(c.word)) || gradleQuery(c.args) {
+			continue
+		}
+		skip := false
+		for _, raw := range c.args {
+			token := strings.Trim(raw, `"'`)
+			switch {
+			case skip:
+				skip = false
+			case strings.HasPrefix(token, "-"):
+				skip = optionsWithValue[token]
+			default:
+				task := token[strings.LastIndexByte(token, ':')+1:]
+				if deviceTaskRE.MatchString(task) && !distTaskRE.MatchString(task) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // deviceTargets returns the serials a command names, whether the command drives a
 // device, and whether it is a Gradle install that names no device.
 func (e *Env) deviceTargets(command, cwd string) (serials map[string]bool, driving, unscoped bool) {
@@ -375,7 +420,7 @@ func (e *Env) deviceTargets(command, cwd string) (serials map[string]bool, drivi
 	if len(serials) == 0 {
 		serials = inRunDir
 	}
-	gradleDevice := gradleDeviceRE.MatchString(command)
+	gradleDevice := e.gradleDeviceTask(command)
 	direct := gradleDevice || e.patterns.deviceTool.MatchString(command)
 	for _, m := range adbRE.FindAllStringSubmatch(command, -1) {
 		if adbDrives(pyStrip(m[1])) {
