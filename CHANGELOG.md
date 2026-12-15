@@ -16,11 +16,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   leaves its leases unused for `agents.idle_seconds` gives way to a sibling.
   (`ebc5219`)
 - ATC dashboard: a radar-scope logo and tab icon (`/favicon.svg`). (`10f0fc4`)
+- ATC: `devices.max_emulators` limits how many emulators run at once, whoever
+  started them. Over it, the service shuts down the free one unused longest;
+  one in use, in a line or only just up is left alone. At the limit the
+  roster starts nothing. (`702bb18`)
 
 ### Fixed
 - ATC: a Gradle build run from a shell script without a `.sh` extension got
-  past the build limit. Any file starting with a `#!` line now counts as a
-  script. (`3a94ea1`)
+  past the build limit. A path to a file starting with a shell's `#!` line
+  now counts as a script. (`3a94ea1`)
 - ATC: the check that refuses a Gradle install naming no device matched the
   command's text. It refused messages and searches that only mentioned an
   install, and treated `installDist` as a device install. It now looks at the
