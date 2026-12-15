@@ -89,7 +89,7 @@ corrupt-file rules, is in [internal/core/README.md](internal/core/README.md#comm
 | Tickets on merge | Reports each merged PR to a ticketing provider, compiled in or side-loaded, and shows its items in the `J` panel. This repo ships none | [ticketing](ticketing/README.md) |
 | Merge queue | Adds approved, clean PRs that target the base branch to the merge queue | [internal/core/mergequeue.md](internal/core/mergequeue.md) |
 | Worktree status | Sorts worktrees into dangling, in-use, wip, merged, dead or parked, and removes the finished ones | [internal/wtstatus](internal/wtstatus/README.md) |
-| ATC | Keeps concurrent Claude Code sessions out of each other's way: one session per worktree and per emulator, a limit on concurrent Gradle builds, emulator recycling, removal of merged PRs' worktrees, and a hold on builds when the disk is nearly full | [internal/atc](internal/atc/README.md) |
+| ATC | Keeps concurrent Claude Code sessions out of each other's way: one session per worktree and per emulator, a limit on concurrent Gradle builds, emulator recycling, removal of merged PRs' worktrees, and a hold on builds when the disk is nearly full. [Plugins](#plugins) teach it about your own tools | [internal/atc](internal/atc/README.md) |
 
 You can pause the automated parts. Press `h` on a PR to hold it, which
 stops jobs and merge-queue adds for that PR. Drafts are held automatically.
@@ -101,6 +101,166 @@ turned off in the settings screen (`s` in `watch`).
 When `watch` runs in a [Rex](internal/tui/README.md#hosting-job-sessions-in-rex)
 pane, each job session opens as its own Rex tab instead of in the built-in
 Jobs tab, and notifications go through Rex.
+
+## Plugins
+
+Panopticon has two plugin points. Both keep knowledge of a particular tool or
+ticketing system out of this repository.
+
+| Plugin | Extends | Written as | Reference |
+|---|---|---|---|
+| Ticketing provider | What happens to a merged PR's ticket, and the `J` panel | A Go `ticketing.Provider`, compiled in or side-loaded as its own program | [ticketing/README.md](ticketing/README.md) |
+| ATC plugin | Which Bash commands ATC refuses, and what they lease | Any program that reads a JSON request and prints a JSON answer | [internal/atc/README.md § Plugins](internal/atc/README.md#plugins) |
+
+### Writing a ticketing provider
+
+1. Implement `ticketing.Provider` from package `panopticon/ticketing`. Only
+   `Work` may be slow. Everything else is called from the UI thread.
+2. Keep your state in `Env.StateDir`. `Record` must save before it returns,
+   because `poll` records without running `Work`. `pluginkit` has
+   `AtomicWrite` and helpers for running headless `claude` sessions.
+3. Ship it in one of two ways:
+   - **Side-loaded:** a `main` that calls `os.Exit(ticketing.Main(p))`. Its
+     `go.mod` needs `require panopticon v0.0.0` and
+     `replace panopticon => <path to this repo>`.
+   - **Compiled in:** call `ticketing.Register` from an `init`, and build a
+     `main` that imports your package and calls `cli.Main()`.
+4. Point `config.json` at it:
+
+   ```json
+   {"ticketing": {"provider": "exec", "exec": ["~/tools/merged-log/merged-log"]}}
+   ```
+
+   Or choose it with the settings screen's `tickets` row.
+
+<details>
+<summary>A complete side-loaded provider that lists merged PRs in the J panel</summary>
+
+```go
+// merged-log is a side-loaded ticketing provider that lists merged PRs.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+
+	"panopticon/pluginkit"
+	"panopticon/ticketing"
+)
+
+type provider struct {
+	mu   sync.Mutex
+	path string
+	prs  []ticketing.MergedPR
+}
+
+func (p *provider) Name() string  { return "merged-log" }
+func (p *provider) Title() string { return "Merged log" }
+
+func (p *provider) Open(env ticketing.Env) error {
+	p.path = filepath.Join(env.StateDir, "merged-log.json")
+	if b, err := os.ReadFile(p.path); err == nil {
+		return json.Unmarshal(b, &p.prs)
+	}
+	return nil
+}
+
+func (p *provider) Close() error { return nil }
+
+// Record must persist before it returns, and ignore PRs it already has.
+func (p *provider) Record(prs []ticketing.MergedPR) (ticketing.Outcome, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	seen := map[int]bool{}
+	for _, pr := range p.prs {
+		seen[pr.Number] = true
+	}
+	for _, pr := range prs {
+		if !seen[pr.Number] {
+			p.prs = append(p.prs, pr)
+		}
+	}
+	b, err := json.Marshal(p.prs)
+	if err != nil {
+		return ticketing.Outcome{}, err
+	}
+	return ticketing.Outcome{}, pluginkit.AtomicWrite(p.path, b)
+}
+
+func (p *provider) Resume() (ticketing.Outcome, error) { return ticketing.Outcome{}, nil }
+
+func (p *provider) Work(ctx context.Context, id string) (ticketing.Outcome, error) {
+	return ticketing.Outcome{}, nil
+}
+
+func (p *provider) Act(id, key string) (ticketing.Outcome, error) { return ticketing.Outcome{}, nil }
+
+func (p *provider) Items() ([]ticketing.Item, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var items []ticketing.Item
+	for _, pr := range p.prs {
+		n := strconv.Itoa(pr.Number)
+		items = append(items, ticketing.Item{ID: n, PR: pr.Number, Label: "#" + n, State: "merged", Title: pr.Title})
+	}
+	return items, nil
+}
+
+func (p *provider) Settings() ([]ticketing.Setting, error)           { return nil, nil }
+func (p *provider) Set(key, value string) (ticketing.Outcome, error) { return ticketing.Outcome{}, nil }
+
+func main() { os.Exit(ticketing.Main(&provider{})) }
+```
+
+</details>
+
+The full contract (`Outcome`, items and actions, settings, cancellation,
+`Commander`) and the wire protocol are in [ticketing/README.md](ticketing/README.md).
+
+### Writing an ATC plugin
+
+ATC's `PreToolUse` hook starts the plugin for each Bash command that matches
+its `match` pattern. The request is a JSON object passed as the plugin's last
+argument. It includes `command`, `script`, `session`, `cwd` and `state_dir`.
+The plugin prints one JSON object:
+
+| Key | Effect |
+|---|---|
+| `deny` | Refuses the command and tells the session why. |
+| `resources` | Emulator serials or worktree paths to lease, as if the command had named them. |
+| `what` | What the command is doing, shown to other sessions it blocks. |
+| `notes` | Passed to the session alongside an allowed command. |
+
+`{}` means the command is none of the plugin's business. A plugin that fails,
+times out or prints anything else is logged and ignored. Plugins must not
+write ATC's state files.
+
+Register the plugin in `~/.claude/atc/atc.json`:
+
+```json
+{"plugins": [{"name": "sim", "match": "\\bsimtool\\s+start\\b",
+              "command": ["python3", "~/.claude/atc/plugins/sim/plugin.py"]}]}
+```
+
+This plugin refuses `simtool start` without a serial, and leases the emulator
+when a serial is given:
+
+```python
+#!/usr/bin/env python3
+"""ATC plugin: lease the emulator a `simtool start` names, refuse one that names none."""
+import json, re, sys
+
+req = json.loads(sys.argv[-1])            # the request is the last argument
+m = re.search(r"--serial\s+(emulator-\d+)", req["command"])
+if not m:
+    print(json.dumps({"deny": "simtool start needs --serial emulator-NNNN"}))
+else:
+    print(json.dumps({"resources": [m.group(1)], "what": "running a simulation"}))
+```
 
 ## Configuration
 
