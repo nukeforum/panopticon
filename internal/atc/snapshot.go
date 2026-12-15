@@ -95,7 +95,7 @@ func (b *Board) resource(key string) ResourceView {
 	if lease := b.leases[key]; len(lease) > 0 {
 		view.Holder, view.Session, view.Dir = str(lease, "name"), str(lease, "session"), str(lease, "dir")
 		view.Idle = b.now - num(lease, "last_seen")
-		_, alive := b.live[view.Session]
+		alive := b.alive(view.Session)
 		switch {
 		case b.held(key) != nil:
 			view.Held, view.State = true, "HELD"
@@ -178,13 +178,13 @@ func (e *Env) Snapshot() (snap Snapshot, err error) {
 
 // HolderOf says why the worktree at path is in use, or "" when it is free: a live
 // session holds a lease on it, or a build is running in it. except names sessions whose
-// own leases do not count (a job is not blocked by itself). ATC knows a worktree by its
-// folder name, so that is what is matched.
+// own leases, and their sub-agents', do not count (a job is not blocked by itself). ATC
+// knows a worktree by its folder name, so that is what is matched.
 func (s Snapshot) HolderOf(path string, except map[string]bool) string {
 	path = strings.TrimRight(path, "/")
 	key := pyBase(path)
 	for _, w := range s.Worktrees {
-		if w.Key == key && w.Held && !except[w.Session] {
+		if w.Key == key && w.Held && !except[sessionOf(w.Session)] {
 			return "in use by session " + w.Holder
 		}
 	}

@@ -286,7 +286,7 @@ func (e *Env) Status(out io.Writer) (err error) {
 			holder, idle, state := "-", "", "free"
 			if len(lease) > 0 {
 				holder, idle = str(lease, "name"), minutes(b.now-num(lease, "last_seen"))+" ago"
-				_, alive := b.live[str(lease, "session")]
+				alive := b.alive(str(lease, "session"))
 				switch {
 				case b.held(key) != nil:
 					state = "HELD"

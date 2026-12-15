@@ -16,6 +16,8 @@ import (
 
 type hookCall struct {
 	Session   string `json:"session_id"`
+	Agent     string `json:"agent_id"`        // set when a sub-agent made the call
+	Event     string `json:"hook_event_name"` // Stop or SubagentStop, for the stop hook
 	Tool      string `json:"tool_name"`
 	Cwd       string `json:"cwd"`
 	ToolInput struct {
@@ -33,6 +35,7 @@ func readCall(in io.Reader) hookCall {
 	var loose Dict
 	must(json.Unmarshal(data, &loose))
 	call.Session, call.Tool, call.Cwd = str(loose, "session_id"), str(loose, "tool_name"), str(loose, "cwd")
+	call.Agent, call.Event = str(loose, "agent_id"), str(loose, "hook_event_name")
 	if input, ok := loose["tool_input"].(map[string]any); ok {
 		call.ToolInput.Command = str(input, "command")
 		call.ToolInput.FilePath = str(input, "file_path")
@@ -52,12 +55,13 @@ func (e *Env) queuedAnywhere(session string) bool {
 	return false
 }
 
-// sessionName is the name a session goes by in the event log, read outside the board.
-func (e *Env) sessionName(session string) string {
+// sessionName is the name an owner goes by in the event log, read outside the board.
+func (e *Env) sessionName(owner string) string {
+	session := sessionOf(owner)
 	if live, ok := e.liveSessions()[session]; ok {
-		return live.name
+		return ownerName(live.name, owner)
 	}
-	return session[:min(8, len(session))]
+	return ownerName(session[:min(8, len(session))], owner)
 }
 
 // PreToolUse decides one tool call and returns what to print for Claude Code.
@@ -78,7 +82,8 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 	}()
 	defer catch(&err)
 	call := readCall(in)
-	session = call.Session
+	// From here on "session" is the owner: the session, or the sub-agent that made the call.
+	session = e.owner(call)
 	if session == "" {
 		return "", nil
 	}
@@ -143,7 +148,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				}
 			}
 		}
-		plugged = e.consult(session, command, cwd)
+		plugged = e.consult(call.Session, command, cwd)
 		if plugged.deny != "" {
 			must(e.logEvent("deny", F("worktree", "plugin:"+plugged.denier), F("session", e.sessionName(session)),
 				F("holder", "-"), F("what", "a command the "+plugged.denier+" plugin refused")))
@@ -203,10 +208,10 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 			holder := b.held(key)
 			queue := b.queue(key)
 			switch {
-			case holder != nil && str(holder, "session") != session:
+			case holder != nil && !b.yields(holder, session):
 				b.log("deny", F("worktree", key), F("session", me), F("holder", str(holder, "name")), F("what", what))
 				denials = append(denials, b.queuedDenial(key, session, what))
-			case holder == nil && len(queue) > 0 && has(queue[0], "offered") && str(queue[0], "session") != session:
+			case holder == nil && len(queue) > 0 && has(queue[0], "offered") && !kin(str(queue[0], "session"), session):
 				b.log("deny", F("worktree", key), F("session", me), F("holder", "reserved:"+str(queue[0], "name")), F("what", what))
 				denials = append(denials, b.queuedDenial(key, session, what))
 			case isGradle && b.building(directory):
@@ -230,11 +235,15 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				if !hadPrevious {
 					b.log("acquire", F("worktree", key), F("session", me))
 				} else if str(previous, "session") != session {
-					b.log("takeover", F("worktree", key), F("session", me), F("previous", str(previous, "name")))
+					event := "takeover"
+					if b.held(key) != nil {
+						// Still held, so within one session: a sub-agent working in what its session holds, the
+						// session taking it back, or a sub-agent taking over from one that left it idle.
+						event = "passed"
+					}
+					b.log(event, F("worktree", key), F("session", me), F("previous", str(previous, "name")))
 				}
-				wasQueued := b.inLine(key, session) != nil
-				b.dequeue(key, session)
-				if wasQueued {
+				if b.claim(key, session) {
 					b.log("granted-from-queue", F("worktree", key), F("session", me))
 				}
 				// An emulator taken by a Gradle install/connected test stays held while that build runs.
@@ -299,7 +308,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 					"room, and do not retry in a loop: "+advice+" Work that needs no build can go on.")
 			} else if isGradle {
 				waiting := b.queue(BuildSlot)
-				mine := entryOf(waiting, session)
+				mine := reservedFor(waiting, session)
 				buildDir := buildsIn
 				if buildDir == "" {
 					buildDir = targets.firstDir()
@@ -309,7 +318,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				}
 				small := e.moduleBuild(command, cwd)
 				laneLine := b.queue(LaneSlot)
-				laneMine := entryOf(laneLine, session)
+				laneMine := reservedFor(laneLine, session)
 				switch {
 				case small && ((laneMine != nil && has(laneMine, "offered")) || (laneMine == nil && b.laneFree() > len(laneLine))):
 					// The module lane's own slot. A general ticket this session holds is for another build.
@@ -318,16 +327,16 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 					} else {
 						b.log("lane-build", F("worktree", LaneSlot), F("session", me), F("dir", pyBase(buildDir)))
 					}
-					b.dequeue(LaneSlot, session)
+					b.dequeue(LaneSlot, placeOwner(laneMine, session))
 					b.laneBuilds().set(buildDir, b.now)
 				case (mine != nil && has(mine, "offered")) || (mine == nil && b.freeSlots() > len(waiting)):
 					if mine != nil {
 						b.log("granted-from-queue", F("worktree", BuildSlot), F("session", me))
 					}
-					b.dequeue(BuildSlot, session)
+					b.dequeue(BuildSlot, placeOwner(mine, session))
 					if small && laneMine != nil {
 						b.log("granted-from-queue", F("worktree", LaneSlot), F("session", me))
-						b.dequeue(LaneSlot, session)
+						b.dequeue(LaneSlot, str(laneMine, "session"))
 					}
 					b.laneBuilds().remove(buildDir)
 					b.grants = append(b.grants, Dict{"session": session, "t": b.now, "dir": buildDir})
@@ -362,9 +371,24 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 	return output, err
 }
 
-func entryOf(queue []Dict, session string) Dict {
+// placeOwner is whose place in line entry is; owner's own when there is none.
+func placeOwner(entry Dict, owner string) string {
+	if entry == nil {
+		return owner
+	}
+	return str(entry, "session")
+}
+
+// reservedFor is owner's place in a build line, or failing that a place reserved for its
+// kin: a session's sub-agent runs the build the session waited for, and the other way round.
+func reservedFor(queue []Dict, owner string) Dict {
 	for _, entry := range queue {
-		if str(entry, "session") == session {
+		if str(entry, "session") == owner {
+			return entry
+		}
+	}
+	for _, entry := range queue {
+		if has(entry, "offered") && kin(str(entry, "session"), owner) {
 			return entry
 		}
 	}
@@ -376,12 +400,29 @@ func entryOf(queue []Dict, session string) Dict {
 func (e *Env) Stop(in io.Reader) (output string, err error) {
 	defer catch(&err)
 	call := readCall(in)
-	session := call.Session
-	if session == "" || !e.queuedAnywhere(session) {
+	// A sub-agent that finishes is held for its own places in line, and its session is not.
+	finishing := call.Event == "SubagentStop"
+	if finishing && (call.Agent == "" || !e.Agents.Separate) {
 		return "", nil
+	}
+	session := e.owner(call)
+	if session == "" {
+		return "", nil
+	}
+	if !e.queuedAnywhere(session) {
+		if finishing {
+			err = e.locked(func() error {
+				b := e.newBoard()
+				b.handBack(session)
+				b.save()
+				return nil
+			})
+		}
+		return "", err
 	}
 	var reasons []string
 	var name string
+	waited := false // a place with a `wait` running: the sub-agent has paused, not finished
 	err = e.locked(func() error {
 		b := e.newBoard()
 		processes, err := e.Run(4*time.Second, "ps", "-axo", "command=")
@@ -396,20 +437,30 @@ func (e *Env) Stop(in io.Reader) (output string, err error) {
 					reasons = append(reasons, e.turnMessage(key, entry, "this session")+" Do that before stopping. "+
 						"Only if the queued work is no longer needed at all, give the place up with `"+e.Command+" leave "+ticket+
 						"`; leaving and asking again later puts you at the back of the line.")
-				} else if !waiterRunning(processes, ticket) {
+				} else if waiterRunning(processes, ticket) {
+					waited = true
+				} else {
 					what := kind(key) + " '" + key + "'"
 					if key == BuildSlot || key == LaneSlot {
 						what = "a build slot"
 					}
-					reasons = append(reasons, fmt.Sprintf("ATC: this session is still in line for %s (ticket %s; it may have "+
-						"been queued by one of your subagents) and nothing is set to wake it. Before stopping, either run "+
+					// Told apart, a sub-agent's place is its own and holds only that sub-agent.
+					whose := "; it may have been queued by one of your subagents"
+					if e.Agents.Separate {
+						whose = ""
+					}
+					reasons = append(reasons, fmt.Sprintf("ATC: this session is still in line for %s (ticket %s%s) and nothing "+
+						"is set to wake it. Before stopping, either run "+
 						"`%s wait %s` with run_in_background: true, so you are woken when it is your turn and can finish the "+
 						"queued work (with that wait running you may end your turn and keep your place), or, only if the "+
 						"queued work is no longer needed at all, give the place up with `%s leave %s`. Do not leave just to "+
 						"end your turn: asking again later puts you at the back of the line.",
-						what, ticket, e.Command, ticket, e.Command, ticket))
+						what, ticket, whose, e.Command, ticket, e.Command, ticket))
 				}
 			}
+		}
+		if finishing && len(reasons) == 0 && !waited {
+			b.handBack(session)
 		}
 		b.save()
 		name = b.name(session)

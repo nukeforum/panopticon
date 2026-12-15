@@ -42,6 +42,33 @@ misses drop it from the line). The build line is not strictly first come: a
 build whose emulator has sat idle for 10 minutes moves ahead of builds that are
 not holding an emulator, each of which is overtaken at most twice.
 
+### Sub-agents
+
+By default a session and every sub-agent it starts are one holder, so two
+sub-agents of one session can drive the same emulator or build in the same
+worktree at once, and share one place in a line. With `agents.separate` on,
+each sub-agent holds leases and places in line of its own (Claude Code names
+the sub-agent in the hook's input):
+
+- Two sub-agents of one session exclude each other exactly as two sessions do.
+- A session and its own sub-agents still share. A sub-agent may work in what
+  its session holds, or use a place reserved for it, and the session may take
+  back what a sub-agent holds. The lease moves to whoever used it last, logged
+  as `passed`.
+- When a sub-agent finishes, what it held passes to its session (`handed-back`),
+  so the next sub-agent can carry on in the same worktree. A sub-agent that
+  stops with a `wait` running has paused, not finished, and keeps what it holds.
+- The stop hook holds only the one that queued: a sub-agent is kept from
+  finishing while it has a place in line and nothing to wake it, and its
+  session is not held for it.
+
+This needs the stop hook registered for `SubagentStop` (see
+[Setting it up](#setting-it-up)). A session that read its hooks before that was
+registered never reports a sub-agent finishing, so a sub-agent that has left
+what it holds unused for `agents.idle_seconds` (and has no build running there)
+gives way to another sub-agent of its session. To other sessions the lease
+stands for its usual length.
+
 A session never loses work to ATC: it only ever refuses a call before it runs.
 And ATC fails open. If the hook itself hits an error, it logs an `error` event
 and lets the call through. The one exception is a build ATC runs out of time to
@@ -77,6 +104,9 @@ command named, which could be the script's own folder.
        ],
        "Stop": [
          {"hooks": [{"type": "command", "command": "/path/to/panopticon atc stop-hook", "timeout": 30}]}
+       ],
+       "SubagentStop": [
+         {"hooks": [{"type": "command", "command": "/path/to/panopticon atc stop-hook", "timeout": 30}]}
        ]
      }
    }
@@ -85,6 +115,8 @@ command named, which could be the script's own folder.
    The Stop hook stops a session that is in a line from ending its turn and
    being forgotten there: if its turn has come it is told to use it, and
    otherwise to leave a `wait` running (so it is woken) or give up its place.
+   The `SubagentStop` entry does the same for a sub-agent and is only acted on
+   with `agents.separate` on (see [Sub-agents](#sub-agents)).
 
    Claude Code runs a command whose hook has not answered by its `timeout`,
    so a short one lets builds past the limit when the machine is overloaded.
@@ -170,6 +202,8 @@ error, not ignored.
 | `disk.sample_seconds` | 300 | How often free space is recorded for the rate. 0 turns it off. |
 | `disk.ledger`, `disk.ledger_seconds` | Gradle, emulator, cache folders; a day | The folders measured for the ledger besides the worktree roots, and how often. 0 turns it off. |
 | `dashboard.port` | 8765 | The web dashboard's port. |
+| `agents.separate` | false | Give each sub-agent leases and places in line of its own. Turn it on only with the `SubagentStop` hook registered. See [Sub-agents](#sub-agents). |
+| `agents.idle_seconds` | 300 | A sub-agent that has left what it holds unused this long gives way to another sub-agent of its session. |
 | `plugins` | `[]` | Programs that tell the hook about tools it does not know. See [Plugins](#plugins). |
 
 `$ATC_DIR` moves the state folder (default `~/.claude/atc`).
@@ -524,6 +558,7 @@ state.go         the state files, the event log, the lock
 board.go         Board: leases and queues loaded under the lock; who holds what; the lines and their rules
 messages.go      what a session is told
 hook.go          the PreToolUse and Stop hooks
+owner.go         who holds a lease or a place in line: a session, or one of its sub-agents
 plugin.go        plugins: programs the hook asks about commands it does not know
 recycle.go       emulator memory, restart, sweep
 roster.go        the roster: emulators the service keeps running
@@ -535,7 +570,7 @@ serve.go         the services: tuner (and its rule, tuneRule), recycler loop, ro
 service.go       the launchd job
 snapshot.go      the read-only board for the TUI and the dispatcher
 history.go       the read-only history for the TUI: events, waits, build-limit decisions, emulators
-dashboard*.go    the web dashboard: server, board views, histories (shared with history.go); dashboard/index.html is the page
+dashboard*.go    the web dashboard: server, board views, histories (shared with history.go); dashboard/index.html is the page, dashboard/favicon.svg its logo and tab icon
 cli.go           panopticon atc …
 world_sim.go     (atcsim) the simulated machine
 classify_sim.go  (atcsim) the classify command

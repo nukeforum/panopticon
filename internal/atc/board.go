@@ -121,7 +121,7 @@ func (b *Board) freeSlots() int {
 func (b *Board) current(key string) []Dict {
 	var queue []Dict
 	for _, entry := range b.queues.get(key) {
-		if _, alive := b.live[str(entry, "session")]; alive && b.now-num(entry, "seen") < b.e.Queues.TTLSeconds {
+		if b.alive(str(entry, "session")) && b.now-num(entry, "seen") < b.e.Queues.TTLSeconds {
 			queue = append(queue, entry)
 		}
 	}
@@ -277,11 +277,13 @@ func (b *Board) balance(queue []Dict) []Dict {
 	return append(append(reserved, ahead...), behind...)
 }
 
-func (b *Board) name(session string) string {
+// name is the name an owner goes by.
+func (b *Board) name(owner string) string {
+	session := sessionOf(owner)
 	if s, ok := b.live[session]; ok {
-		return s.name
+		return ownerName(s.name, owner)
 	}
-	return session[:min(8, len(session))]
+	return ownerName(session[:min(8, len(session))], owner)
 }
 
 // held is the lease on key if its holder is alive and still active there, else nil.
@@ -290,7 +292,7 @@ func (b *Board) held(key string) Dict {
 	if !ok || len(lease) == 0 {
 		return nil
 	}
-	if _, alive := b.live[str(lease, "session")]; !alive {
+	if !b.alive(str(lease, "session")) {
 		return nil
 	}
 	ttl := b.e.Workspaces.LeaseSeconds

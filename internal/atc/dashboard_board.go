@@ -133,7 +133,7 @@ func (b *Board) resourceView(key string) Dict {
 	held := b.held(key) != nil
 	queue := b.queueView(key, held)
 	state := "lapsed"
-	_, alive := b.live[str(lease, "session")]
+	alive := b.alive(str(lease, "session"))
 	switch {
 	case !leased:
 		state = "free"

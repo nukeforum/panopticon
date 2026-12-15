@@ -126,6 +126,18 @@ type Settings struct {
 		Ledger        []string `json:"ledger"`
 		LedgerSeconds float64  `json:"ledger_seconds"`
 	} `json:"disk"`
+	Agents struct {
+		// Separate: a sub-agent holds leases and places in line of its own, so two
+		// sub-agents of one session exclude each other as two sessions do (owner.go). It
+		// needs the stop hook registered for SubagentStop as well as Stop; without that a
+		// finished sub-agent keeps what it held until the lease lapses.
+		Separate bool `json:"separate"`
+		// IdleSeconds: a sub-agent that has not used what it holds for this long gives
+		// way to another sub-agent of its session, unless it has a build running there. A
+		// session whose hooks were read before SubagentStop was registered never reports
+		// a sub-agent finishing; this bounds how long its successor waits.
+		IdleSeconds float64 `json:"idle_seconds"`
+	} `json:"agents"`
 	// Plugins teach the hook about tools it does not know (plugin.go).
 	Plugins []Plugin `json:"plugins"`
 }
@@ -191,6 +203,7 @@ func DefaultSettings() Settings {
 	var s Settings
 	s.Workspaces.Roots = []string{"~/.claude/worktrees/*"}
 	s.Workspaces.LeaseSeconds = 30 * 60
+	s.Agents.IdleSeconds = 5 * 60
 	s.Queues.TTLSeconds = 20 * 60
 	s.Queues.OfferSeconds = 10 * 60
 	s.Queues.HolderNoteSeconds = 10 * 60

@@ -35,7 +35,8 @@ type machine struct {
 	avds     map[string]string // serial -> the AVD its process runs
 	started  [][]string        // each command Start was given
 	startErr error
-	slow     bool // the process list does not answer in time
+	slow     bool     // the process list does not answer in time
+	procs    []string // other command lines running, as `ps -axo command=` lists them
 	onStart  func(argv []string)
 }
 
@@ -86,6 +87,11 @@ func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
 				line = fmt.Sprintf("%d 01:00 %s", pid, line)
 			}
 			out += line
+		}
+		if argv[2] == "command=" {
+			for _, line := range w.procs {
+				out += line + "\n"
+			}
 		}
 		if argv[2] != "command=" {
 			pid := 5000
