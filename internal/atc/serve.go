@@ -27,6 +27,9 @@ func (e *Env) Serve(out io.Writer) error {
 	if len(e.Devices.Roster) > 0 {
 		started += fmt.Sprintf(", emulator roster (%d)", len(e.Devices.Roster))
 	}
+	if e.Devices.MaxEmulators > 0 {
+		started += fmt.Sprintf(", emulator limit (%d)", e.Devices.MaxEmulators)
+	}
 	fmt.Fprintln(say, started)
 	every := func(seconds float64, name string, step func() error) {
 		for {
@@ -41,6 +44,9 @@ func (e *Env) Serve(out io.Writer) error {
 	go every(e.Recycle.SweepSeconds, "RECYCLER", func() error { return e.RecycleSweep(say, false) })
 	if len(e.Devices.Roster) > 0 {
 		go every(rosterSweepSeconds, "ROSTER", func() error { return e.RosterSweep(say) })
+	}
+	if e.Devices.MaxEmulators > 0 {
+		go every(rosterSweepSeconds, "EMULATORS", func() error { return e.RetireSweep(say) })
 	}
 	if e.Disk.CleanupMerged && e.Disk.MergedSeconds > 0 {
 		go every(e.Disk.MergedSeconds, "CLEANUP", func() error { return e.MergedSweep(say) })

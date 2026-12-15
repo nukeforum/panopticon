@@ -65,6 +65,10 @@ type Settings struct {
 		// Roster is the emulators the machine is meant to have running. The service
 		// starts one that has been gone for RosterGraceSeconds (see roster.go).
 		Roster []RosterEntry `json:"roster"`
+		// MaxEmulators: how many emulators the machine runs at once, whoever started
+		// them. Over it, the free one unused longest is shut down, and no roster emulator
+		// is started (see retire.go). 0 for no limit.
+		MaxEmulators int `json:"max_emulators"`
 		// RosterGraceSeconds: how long a roster emulator may be gone before it is started,
 		// so that someone restarting it by hand is not raced.
 		RosterGraceSeconds float64 `json:"roster_grace_seconds"`

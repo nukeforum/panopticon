@@ -33,6 +33,7 @@ type machine struct {
 	offline  []string          // listed by adb, not ready
 	booting  map[string]bool   // ready for adb, not yet booted
 	avds     map[string]string // serial -> the AVD its process runs
+	uptimes  map[string]string // AVD -> how long its process has run, as ps prints it; one minute if absent
 	started  [][]string        // each command Start was given
 	startErr error
 	slow     bool     // the process list does not answer in time
@@ -97,7 +98,11 @@ func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
 			pid := 5000
 			for _, avd := range w.avds {
 				pid++
-				out += fmt.Sprintf("%d 01:00 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -avd %s\n", pid, avd)
+				uptime := w.uptimes[avd]
+				if uptime == "" {
+					uptime = "01:00"
+				}
+				out += fmt.Sprintf("%d %s /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -avd %s\n", pid, uptime, avd)
 			}
 		}
 		return out, nil
@@ -120,6 +125,17 @@ func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
 			return "1\n", nil
 		case "emu avd name":
 			return w.avds[argv[2]] + "\nOK\n", nil
+		case "emu kill":
+			var left []string
+			for _, serial := range w.devices {
+				if serial != argv[2] {
+					left = append(left, serial)
+				}
+			}
+			w.devices = left
+			delete(w.avds, argv[2])
+			w.ran = append(w.ran, strings.Join(argv, " "))
+			return "OK\n", nil
 		}
 	}
 	switch argv[0] {

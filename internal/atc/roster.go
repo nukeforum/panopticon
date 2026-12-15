@@ -146,9 +146,15 @@ func (e *Env) RosterSweep(out io.Writer) (err error) {
 		after[serial] = is
 	}
 	var procs map[string]emulator
+	present := len(e.emulatorsPresent(listed, health, after, now))
 	for _, entry := range e.Devices.Roster {
 		serial, is := entry.Serial, after[entry.Serial]
 		if state := str(is, "state"); state != rosterDown && state != rosterFailed && state != rosterElsewhere {
+			continue
+		}
+		// At the limit, an emulator started outside the roster has this one's place.
+		if delete(is, "full"); e.Devices.MaxEmulators > 0 && present >= e.Devices.MaxEmulators {
+			is["full"] = true
 			continue
 		}
 		if starting || now-num(is, "since") < e.Devices.RosterGraceSeconds || now < num(is, "retry_at") {
@@ -238,6 +244,10 @@ func (e *Env) rosterText(serial string, is Dict, now float64) string {
 		return "DOWN; being restarted to free host memory"
 	case rosterBooting, rosterUp:
 		return "coming up; adb does not list it as ready yet"
+	}
+	if truthy(is["full"]) {
+		return fmt.Sprintf("DOWN; %d emulators are running, the most this machine runs at once, so ATC starts it when one of them goes",
+			e.Devices.MaxEmulators)
 	}
 	if wait := e.Devices.RosterGraceSeconds - (now - num(is, "since")); wait > 0 {
 		return "DOWN for " + minutes(now-num(is, "since")) + "; ATC starts it in about " + minutes(wait)

@@ -199,6 +199,7 @@ error, not ignored.
 | `devices.claim_seconds`, `bump_places`, `max_misses` | 120, 2, 3 | The emulator line: time to take a turn, places lost for missing it, misses allowed. |
 | `devices.idle_boost_seconds`, `boost_max_overtakes` | 600, 2 | When a build waiting with an idle emulator moves up the build line, and how often any one build can be overtaken. |
 | `devices.roster` | `[]` | The emulators the machine is meant to have running: `{"serial": "emulator-5556", "command": ["~/…/emulator", "-avd", "<name>", "-port", "5556"]}` each. The service starts one that is gone with its command, which must bring it up on that serial's port. See [The roster](#the-roster). |
+| `devices.max_emulators` | 0 | How many emulators the machine runs at once, whoever started them; 0 for no limit. Over it, the free one unused longest is shut down, and the roster starts none. See [The limit on emulators](#the-limit-on-emulators). |
 | `devices.roster_grace_seconds` | 120 | How long a roster emulator may be gone before the service starts it, so that someone restarting it by hand is not raced. |
 | `recycle.footprint_mb`, `uptime_seconds` | 16384, 86400 | An emulator over either is due a restart. |
 | `recycle.quiet_seconds` | 600 | A due emulator is restarted only once nobody has used or queued for it for this long. |
@@ -417,18 +418,19 @@ between passes is in `reclaim.json`.
 | Tuner | minute | Samples builds, queue length and CPU idle into `tune.log`; raises the build limit by one when the machine has spent a full window at the limit with builds waiting and CPU to spare. Up only. |
 | Recycler | `recycle.sweep_seconds` | Measures each emulator's host memory and uptime; restarts one that is due and that nobody is using or waiting for, and notes the others so their holders are told. |
 | Roster | 30 s | Starts a roster emulator that has been gone for the grace. Only runs when `devices.roster` is set. See [The roster](#the-roster). |
+| Emulators | 30 s | Shuts down the free emulator unused longest when more are running than `devices.max_emulators`. Only runs when that is set. See [The limit on emulators](#the-limit-on-emulators). |
 | Disk monitor | `disk.check_seconds` | Warns once when free space goes under the threshold, and once when it recovers. Records free space for the rate. |
 | Merged clean-up | `disk.merged_seconds` | Removes the worktrees of merged pull requests that nothing uses any more. See [Merged worktrees](#merged-worktrees). |
 | Reclaim | `disk.reclaim.seconds` | Removes stale build output, build-cache entries, finished subagent worktrees, old run files and caches of unused tool versions. See [Continuous clean-up](#continuous-clean-up). |
 | Ledger | half an hour | Measures folder sizes when a measurement is due and no build is running. See [Where the space goes](#where-the-space-goes). |
 
-One failed pass is printed (`TUNER error`, `RECYCLER error`, `ROSTER error`, `DISK error`,
+One failed pass is printed (`TUNER error`, `RECYCLER error`, `ROSTER error`, `EMULATORS error`, `DISK error`,
 `CLEANUP error`, `RECLAIM error`, `LEDGER error`) and
 does not stop the loop. `panopticon atc service install` writes a launchd job
 (`~/Library/LaunchAgents/com.panopticon.atc.plist`) that starts `serve` at
 login and restarts it if it dies, with output in `~/.claude/atc/serve.log`.
 The hook works without the services; you only lose tuning, automatic emulator
-restarts, the roster, the disk warning (the disk hold itself is in the hook), the
+restarts, the roster, the limit on emulators, the disk warning (the disk hold itself is in the hook), the
 removal of merged worktrees, which then wait in line, and the continuous
 clean-up.
 
@@ -453,12 +455,33 @@ on it. Every 30 seconds the service looks at each one:
   started once the other one is gone.
 
 The roster only starts emulators. It never stops one, and it does not stop
-other emulators from being started beside it. A roster emulator that is down is
+other emulators from being started beside it (the limit below does both). A
+roster emulator that is down is
 listed by `panopticon atc emulators`, the ATC tab and the web dashboard with
 where it stands, and a session whose command names it is told that ATC is
 bringing it back. The events are `roster-starting`, `roster-started` and
 `roster-failed`. A change to the roster takes effect when the service is
 restarted.
+
+### The limit on emulators
+
+Each running emulator costs host memory whether or not anyone is using it.
+`devices.max_emulators` is how many the machine runs at once, counting every
+emulator adb lists, on the roster or not, and any being restarted or booted.
+
+- When more are running, the service shuts down one a sweep (`adb emu kill`)
+  until the machine is back at the limit: the one nobody holds, nobody is in
+  line for, and nobody has used for the longest. An emulator never leased has
+  been unused since it came up. The event is `retired`.
+- An emulator in use is never shut down, and nor is one that has been up or
+  untouched for less than `recycle.quiet_seconds`, so one just started has
+  time to be taken. With none to spare the machine stays over the limit until
+  one falls free.
+- At the limit the roster starts nothing. An emulator started outside the
+  roster so takes the place of the roster emulator that was unused longest,
+  which is listed as down for that reason and comes back once a place is free.
+
+Its data (apps, sign-in) is kept; what was running in it is not.
 
 ## Seeing the board
 
@@ -573,6 +596,7 @@ owner.go         who holds a lease or a place in line: a session, or one of its 
 plugin.go        plugins: programs the hook asks about commands it does not know
 recycle.go       emulator memory, restart, sweep
 roster.go        the roster: emulators the service keeps running
+retire.go        the limit on emulators: shutting down the one unused longest
 disk.go          the disk hold, the monitor's check, the clean-up
 merged.go        merged pull requests' worktrees: the line, the sweep, the git remover
 reclaim.go       the continuous clean-up: build output, build cache, subagent worktrees, run files, tool caches

@@ -1,0 +1,181 @@
+package atc
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// stable is a machine limited to two emulators with the given ones attached, each up for
+// a day, and no roster.
+func stable(t *testing.T, serials ...string) (*Env, *machine) {
+	t.Helper()
+	e, w := fixture(t)
+	e.Devices.MaxEmulators = 2
+	w.booting, w.avds, w.uptimes = map[string]bool{}, map[string]string{}, map[string]string{}
+	for _, serial := range serials {
+		attach(w, serial, "1-00:00:00")
+	}
+	return e, w
+}
+
+// attach brings an emulator up, its process having run for uptime.
+func attach(w *machine, serial, uptime string) {
+	w.devices = append(w.devices, serial)
+	w.avds[serial] = "avd-" + serial[len(serial)-4:]
+	w.uptimes[w.avds[serial]] = uptime
+}
+
+// retire runs one sweep and returns the emulators shut down so far.
+func retire(t *testing.T, e *Env, w *machine) string {
+	t.Helper()
+	var out strings.Builder
+	if err := e.RetireSweep(&out); err != nil {
+		t.Fatal(err)
+	}
+	var killed []string
+	for _, command := range w.ran {
+		if strings.HasSuffix(command, " emu kill") {
+			killed = append(killed, strings.Fields(command)[2])
+		}
+	}
+	return strings.Join(killed, " ")
+}
+
+func use(t *testing.T, e *Env, session, serial string) {
+	t.Helper()
+	if reason := bash(t, e, session, "adb -s "+serial+" shell input tap 1 2", e.Home); reason != "" {
+		t.Fatalf("%s could not use %s: %s", session, serial, reason)
+	}
+}
+
+const (
+	emuA, emuB, emuC, emuD = "emulator-5556", "emulator-5558", "emulator-5560", "emulator-5562"
+)
+
+func TestEmulatorsWithinTheLimitAreLeftAlone(t *testing.T) {
+	e, w := stable(t, emuA, emuB)
+	if killed := retire(t, e, w); killed != "" {
+		t.Errorf("at the limit, shut down %s", killed)
+	}
+	e, w = stable(t, emuA, emuB, emuC)
+	e.Devices.MaxEmulators = 0
+	if killed := retire(t, e, w); killed != "" {
+		t.Errorf("with no limit, shut down %s", killed)
+	}
+}
+
+func TestOverTheLimitTheEmulatorUnusedLongestIsShutDown(t *testing.T) {
+	e, w := stable(t, emuA, emuB, emuC, emuD)
+	// Used in the order B, A, D; C never. Then all four left alone until the leases lapse.
+	for _, serial := range []string{emuB, emuA, emuD} {
+		use(t, e, "sess-1", serial)
+		w.now += 60
+	}
+	w.now += e.Workspaces.LeaseSeconds
+	if killed := retire(t, e, w); killed != emuC {
+		t.Fatalf("shut down %q, want the one never used, %s", killed, emuC)
+	}
+	want := fmt.Sprintf(`"event": "retired", "worktree": "%s", "avd": "avd-5560", "idle_seconds": 86400, "running": 4, "limit": 2`, emuC)
+	if log := events(t, e); !strings.Contains(log, want) {
+		t.Errorf("the shutdown is not in the event log as %s:\n%s", want, log)
+	}
+	// One a sweep, the next longest unused, until the machine is at the limit.
+	if killed := retire(t, e, w); killed != emuC+" "+emuB {
+		t.Fatalf("shut down %q, want %s then %s", killed, emuC, emuB)
+	}
+	if killed := retire(t, e, w); killed != emuC+" "+emuB {
+		t.Errorf("at the limit again, shut down %q", killed)
+	}
+}
+
+func TestEmulatorInUseOrWantedIsNotShutDown(t *testing.T) {
+	e, w := stable(t, emuA, emuB, emuC)
+	use(t, e, "sess-1", emuA)
+	use(t, e, "sess-2", emuB)
+	use(t, e, "sess-3", emuC)
+	if killed := retire(t, e, w); killed != "" {
+		t.Fatalf("all three are in use, yet shut down %s", killed)
+	}
+	// Held is held, however long since its holder last touched it.
+	w.now += e.Workspaces.LeaseSeconds - 120
+	if killed := retire(t, e, w); killed != "" {
+		t.Fatalf("all three are still held, yet shut down %s", killed)
+	}
+	w.now -= e.Workspaces.LeaseSeconds - 120
+	// A's lease lapses first, and another session takes it up before the sweep.
+	w.now += e.Workspaces.LeaseSeconds - 60
+	use(t, e, "sess-3", emuC)
+	w.now += 30
+	use(t, e, "sess-2", emuB)
+	w.now += 90
+	use(t, e, "sess-2", emuA)
+	if killed := retire(t, e, w); killed != "" {
+		t.Fatalf("the one emulator that lapsed was taken by another session, yet shut down %s", killed)
+	}
+	// Now all three lapse: C was last used before B, and B before A.
+	w.now += e.Workspaces.LeaseSeconds
+	if killed := retire(t, e, w); killed != emuC {
+		t.Errorf("shut down %q, want the one unused longest, %s", killed, emuC)
+	}
+}
+
+func TestEmulatorThatJustCameUpIsGivenTimeToBeTaken(t *testing.T) {
+	e, w := stable(t, emuA, emuB)
+	use(t, e, "sess-1", emuA)
+	use(t, e, "sess-2", emuB)
+	attach(w, emuC, "09:59") // a third, started by hand a moment under the quiet time ago
+	if killed := retire(t, e, w); killed != "" {
+		t.Fatalf("shut down %s before anyone could have taken it", killed)
+	}
+	w.uptimes[w.avds[emuC]] = "10:00"
+	if killed := retire(t, e, w); killed != emuC {
+		t.Errorf("shut down %q, want the one nobody took, %s", killed, emuC)
+	}
+}
+
+func TestEmulatorBeingRestartedCountsAsRunning(t *testing.T) {
+	e, w := stable(t, emuA, emuB)
+	w.now += e.Workspaces.LeaseSeconds
+	// A third is mid-restart: gone from adb, but coming back.
+	if err := e.saveHealth(map[string]Dict{emuC: {"restarting_until": w.now + 300}}); err != nil {
+		t.Fatal(err)
+	}
+	if killed := retire(t, e, w); killed != emuA {
+		t.Errorf("shut down %q; with one restarting three count, so want %s", killed, emuA)
+	}
+}
+
+// At the limit the roster starts nothing: an emulator started outside it has the place.
+func TestRosterStartsNothingAtTheLimit(t *testing.T) {
+	e, w := rosterFixture(t)
+	e.Devices.MaxEmulators = 2
+	w.devices = []string{rosterB, "emulator-5564"}
+	sweeps(t, e, w, e.Devices.RosterGraceSeconds+60)
+	if len(w.started) != 0 {
+		t.Fatalf("started %q with two emulators already running", w.started)
+	}
+	if text := e.rosterText(rosterA, e.loadRoster()[rosterA], w.now); !strings.Contains(text, "2 emulators are running, the most this machine runs at once") {
+		t.Errorf("the board does not say why it is down: %s", text)
+	}
+	w.devices = []string{rosterB}
+	sweeps(t, e, w, rosterSweepSeconds)
+	if got := startedSerials(w); got != "5556" {
+		t.Fatalf("started %q once a place was free, want 5556", got)
+	}
+	if text := e.rosterText(rosterA, e.loadRoster()[rosterA], w.now); !strings.Contains(text, "booting") {
+		t.Errorf("the board still says it is held back: %s", text)
+	}
+}
+
+// Both roster emulators are down and one place is free: only one is started.
+func TestRosterFillsOnlyTheFreePlaces(t *testing.T) {
+	e, w := rosterFixture(t)
+	e.Devices.MaxEmulators = 2
+	w.devices = []string{"emulator-5564"}
+	w.onStart = func(argv []string) { w.devices = append(w.devices, "emulator-"+argv[len(argv)-1]) }
+	sweeps(t, e, w, e.Devices.RosterGraceSeconds+300)
+	if got := startedSerials(w); got != "5556" {
+		t.Errorf("started %q, want 5556 alone", got)
+	}
+}
