@@ -1,0 +1,237 @@
+# Changelog
+
+All notable changes to panopticon. Panopticon has no tagged releases, so
+entries are grouped by the date they landed on `main`, newest first. Each
+entry names its commit.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## 2026-12-15
+
+### Added
+- ATC: with `agents.separate` on, each sub-agent of a session holds its own
+  leases and place in line, so two sub-agents of one session exclude each
+  other as two sessions do. A session still shares with its own sub-agents.
+  A finished sub-agent hands back what it held (`SubagentStop`), and one that
+  leaves its leases unused for `agents.idle_seconds` gives way to a sibling.
+  (`ebc5219`)
+- ATC dashboard: a radar-scope logo and tab icon (`/favicon.svg`). (`10f0fc4`)
+
+### Fixed
+- ATC: a Gradle build run from a shell script without a `.sh` extension got
+  past the build limit. Any file starting with a `#!` line now counts as a
+  script. (`3a94ea1`)
+- ATC: the check that refuses a Gradle install naming no device matched the
+  command's text. It refused messages and searches that only mentioned an
+  install, and treated `installDist` as a device install. It now looks at the
+  Gradle tasks themselves and leaves `install…Dist` tasks alone. (`3a94ea1`)
+
+## 2026-12-10
+
+### Added
+- Ticketing provider plugins. Panopticon no longer has Jira built in: each
+  merged SELF PR goes to the active provider, and the J panel shows that
+  provider's items and actions. A provider is either compiled in (via the now
+  public `cli.Main`) or a separate program speaking newline-delimited JSON-RPC
+  on stdio. It is chosen with `config.json` `ticketing` or the settings
+  screen's tickets row, and shared session helpers moved to `pluginkit`.
+  (`ee73206`)
+
+### Changed
+- **Breaking:** the `jiraSite`, `jiraApproval` and `versionFiles` config keys
+  are refused at startup, with a pointer to `ticketing.options`. (`ee73206`)
+- A merge the ticketing provider can't take waits in `tickets-pending.json`
+  and is handed over on the next poll or watch tick. Before, poll left
+  `state.json` unsaved (re-notifying the merge every cycle) and watch dropped
+  the merge. (`1a96408`)
+- Headless sessions keep their stderr and exit status, so a beg session that
+  dies says why in `job-<n>-last-error.txt`. (`1a96408`)
+- ATC: a build is refused with a retry hint when the process list doesn't
+  answer, ATC state stays locked, or the hook runs past
+  `builds.hook_deadline_seconds` (default 20). Commands that aren't builds are
+  still let through. The suggested hook timeout went from 5 to 30 seconds.
+  (`f125ed4`)
+
+### Fixed
+- `gh` replies that aren't JSON ("no healthy upstream", "invalid
+  character …") are retried like other transient failures, including
+  `start`'s `gh repo view`. (`1a96408`)
+- ATC: a wrapper script that changes into another worktree had its build
+  recorded under the script's folder, so the same session kept getting new
+  build slots. The build and lease are now recorded in the worktree it builds
+  in. (`53617d9`)
+
+## 2026-12-09
+
+### Added
+- ATC plugins: a configured program can be asked about matching Bash
+  commands, and can refuse the command, lease the resources it names, or pass
+  notes to the session. A plugin that fails is logged and ignored. (`8bf7d06`)
+- ATC emulator roster (`devices.roster`): emulators the machine should keep
+  running, each with its start command. The service restarts missing ones one
+  at a time, with backoff, and doesn't interfere with recycles or manual
+  boots. Missing roster emulators show in `atc emulators`, the tab and the web
+  dashboard. (`8bf7d06`)
+
+### Changed
+- ATC web dashboard: each emulator's restarts and memory history open under
+  its row. The module build lane moved in with the other builds, merged
+  worktrees in with the worktrees, and the summaries show space used over
+  capacity, warnings and errors in the last hour, and load against core count.
+  (`9ebf145`)
+
+### Fixed
+- ATC: the event log's folder is created before the first event is written.
+  (`8bf7d06`)
+
+## 2026-12-08
+
+### Added
+- ATC: every 15 minutes, disk space that can be regenerated is reclaimed:
+  - git-ignored build output in idle checkouts, waiting less the less space
+    is free;
+  - stale build-cache entries;
+  - sub-agent worktrees with no commits or changes of their own;
+  - APKs older than two days;
+  - tool caches no Gradle wrapper uses.
+
+  Identical run files share storage through copy-on-write clones. (`a67d51b`)
+- ATC: free space is recorded every five minutes. The disk report, ATC tab
+  and web view show how fast it is falling and when builds would be held, and
+  a daily ledger of folder sizes shows which folders grew. (`a67d51b`)
+
+### Fixed
+- Jira transitions are sent as `transition {"id"|"name"}`, matching
+  Barndoor's changed `transitionJiraIssue` schema. Since 2026-12-07, every
+  move to Done had failed. (`fff95d9`)
+
+## 2026-12-07
+
+### Added
+- **Air traffic control (ATC)**, ported from the Python scripts to Go as
+  `panopticon atc …`, using the same state files (`04c85f6`). ATC keeps one
+  session per worktree and per emulator, limits concurrent Gradle builds and
+  recycles emulators. It also brings:
+  - an ATC tab in watch (`3` or `a`);
+  - disk monitoring that holds builds below `disk.critical_gb`;
+  - `atc serve` and `atc service install` (launchd);
+  - `atc dashboard`, the web view.
+- The ATC tab matches the web view: time waiting in line, recent build-limit
+  decisions, each emulator's restarts and memory trend, and recent events,
+  with a filter (`/`) and a toggle for lapsed leases (`l`). The web view gained
+  the disk tile, the build-hold banner and the merged-worktree queue.
+  (`1985327`)
+- Merged PRs' worktrees are removed as they go. Watch reports each merge to
+  ATC, and the service removes the worktree and its local branch once nothing
+  holds or builds in it. The sweep runs every `disk.merged_seconds` and is
+  turned off with `disk.cleanup_merged`. `atc merged` lists the queue and
+  `merged-sweep` runs a sweep by hand. (`775ad33`)
+- Full clean-up streams each step's progress, shown by `atc disk` and the ATC
+  tab, and there is a new `worktrees --gc --progress`. (`775ad33`)
+- Job sessions aren't started in a worktree another process is using. Such a
+  PR waits without using up a job slot, and its row says why. (`f689092`)
+
+### Changed
+- The job dispatcher asks ATC whether a worktree is in use, so idle Gradle
+  daemons, parked shells and the PR's own finished job no longer block a job.
+  (`04c85f6`)
+- Org-specific values moved to `config.json`, with neutral defaults: Jira
+  updates off, base branch `main`, no Fix Version prediction. The keys are
+  `jiraSite`, `baseBranch`, `versionFiles` and `begChannel`. (`dacccdc`)
+- ATC's launchd job runs at Interactive priority, and stopping it no longer
+  takes restarted emulators down with it. An emulator restarted at background
+  priority had taken 205 s to boot. (`b36a8aa`)
+
+### Fixed
+- `git worktree remove` can drop a worktree and then fail with "Directory not
+  empty", leaving an orphan folder. The merged sweep and full clean-up now both
+  finish such removals, using shared `wtstatus` code. (`20c2fdb`, `d1b2e93`)
+- Commands that time out (such as `ps` or `adb` under load) are named in the
+  error. (`b36a8aa`)
+
+## 2026-12-04
+
+### Added
+- Approved, clean, non-draft SELF PRs targeting `develop` (the configurable `baseBranch`
+  since 2026-12-07) join the
+  merge queue automatically, pinned to the head commit. A commit that was
+  queued once is never re-sent, and failed attempts retry after 30 minutes.
+  Turned off with `autoQueue` or `PANOPTICON_AUTOQUEUE`. (`7c86015`)
+- Others' PRs I reviewed get re-reviewed automatically when new commits land
+  (🔁), with their own `reviewModel` setting (default opus). (`24a755f`)
+- An `auto-review` toggle (`autoReview`, `PANOPTICON_AUTOREVIEW=0`) for those
+  re-reviews. (`2ec9990`)
+- Pluggable notifications (`PANOPTICON_NOTIFIER`: `auto`, `rex`,
+  `terminal-notifier`, `osascript`, `none`). Inside a Rex pane they arrive as
+  native Rex notifications (OSC 777). (`d8ad264`)
+
+### Changed
+- The README is now an overview, with detailed docs next to the code in each
+  directory. (`556247c`)
+
+### Removed
+- `PANOPTICON_SESSION_TIMEOUT`, which was parsed but never enforced.
+  (`d742ced`)
+
+### Fixed
+- The status sweep restamped unchanged jobs on every tick, so a finished job
+  never aged out and its PR was never dispatched again. (`5f712f3`)
+- Failed notification sends are logged with `--debug` instead of vanishing.
+  (`d8ad264`)
+
+## 2026-12-03
+
+### Added
+- A `model` setting for job and beg sessions (`fixModel`,
+  `PANOPTICON_FIX_MODEL`). A re-attached job resumes in the model it started
+  with. (`fc1bf3a`)
+- The Jira ticket of a merged SELF PR moves to Done and gets a predicted Fix
+  Version, through Barndoor, reviewed in the J panel. (`d97c313`)
+- Jira sessions run behind a fail-closed `PreToolUse` guard and may only
+  write the validated plan. A `jira` setting chooses `auto` (default) or
+  `approve`. (`df63d5a`)
+- Worktree classification ported from Python: dangling, in-use, wip, merged,
+  dead or parked. Available as `panopticon worktrees [--gc]` and
+  `cmd/worktree-status`, and each SELF row shows its worktree's state.
+  (`d08b783`)
+
+### Fixed
+- A Jira prepare session could transition a ticket before approval. It is now
+  read-only. (`df63d5a`)
+
+## 2026-12-02
+
+### Added
+- Job sessions run as Rex tabs when watch runs in a Rex pane
+  (`PANOPTICON_MUX_BACKEND`: `auto`, `pty`, `rex`). Rex jobs survive quitting
+  and are adopted by the next watch. (`922a396`)
+
+### Changed
+- Job sessions start with the task as their first message, and panopticon's
+  contract goes in `--append-system-prompt`. (`922a396`)
+- A corrupt state, config, jobs, beg, holds or dropped file stops the
+  command and names the file, instead of being read as empty. (`041d338`)
+- The `--debug` log rotates at 20 MB. (`041d338`)
+- PR list and search calls ask for up to 1000 results, and a full page fails
+  the gather instead of silently dropping PRs. (`041d338`)
+
+## 2026-12-01
+
+### Added
+- First release: a Go TUI/CLI that watches your GitHub PRs and others'
+  review requests, works out review, CI and merge state, and dispatches
+  Claude Code sessions for fixes, CI triage, rebases and review-request
+  drafts. (`cdf0260`)
+
+### Changed
+- SELF PR details are fetched in batched GraphQL queries: 9 `gh` calls instead
+  of 89 for 88 PRs, and roughly half the gather time. (`b089714`)
+- `gh` calls retry on transient errors, and only one writer runs at a time
+  (`flock`). (`c84fec1`)
+
+### Fixed
+- Job prompts were given empty head and base branch names. (`c84fec1`)
+- A dropped PR whose lookup failed was pruned or misreported as closed.
+  (`c84fec1`)
+- Bot comments counted as human replies. (`b089714`)
+- A data race in mux session teardown. (`c75f4cd`)
