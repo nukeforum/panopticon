@@ -1206,6 +1206,16 @@ func TestDashboardHTTP(t *testing.T) {
 	want(t, "by name, with a query", get("GET", "/index.html?x=1", "localhost:9000").Body.Len(), len(dashboardPage))
 	want(t, "no port in the host", get("GET", "/", "localhost").Code, 200)
 
+	logo := get("GET", "/favicon.svg", "127.0.0.1:8765")
+	want(t, "the logo", []any{logo.Code, logo.Header().Get("Content-Type"), logo.Body.String()},
+		[]any{200, "image/svg+xml", string(dashboardLogo)})
+	if !strings.HasPrefix(logo.Body.String(), "<svg ") {
+		t.Errorf("the logo is an SVG image: %.40q", logo.Body.String())
+	}
+	if !strings.Contains(string(dashboardPage), `<link rel="icon" type="image/svg+xml" href="/favicon.svg">`) {
+		t.Error("the page names the logo as its tab icon")
+	}
+
 	api := get("GET", "/api/state?nocache=1", "127.0.0.1:8765")
 	want(t, "the state", []any{api.Code, api.Header().Get("Content-Type"), api.Header().Get("Content-Length")},
 		[]any{200, "application/json", fmt.Sprint(api.Body.Len())})

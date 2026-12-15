@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ATC board</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 :root {
   color-scheme: light;
@@ -32,6 +33,7 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 h3 { font-size: 12px; margin: 0 0 4px; color: var(--text2); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 .top { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .top .sub { color: var(--text2); }
+.top .logo { align-self: center; }
 #stale { display: none; margin: 0 0 10px; padding: 8px 12px; border-radius: 6px; font-weight: 600;
   background: var(--error-bg); border: 1px solid var(--critical); }
 #stale.on { display: block; }
@@ -144,6 +146,7 @@ summary { cursor: pointer; color: var(--text2); }
 </head>
 <body>
 <div class="top">
+  <img class="logo" src="/favicon.svg" alt="" width="24" height="24">
   <h1>ATC board</h1>
   <span class="sub" id="refreshed">loading…</span>
   <span class="spacer"></span>

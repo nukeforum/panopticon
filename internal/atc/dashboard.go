@@ -35,6 +35,11 @@ import (
 //go:embed dashboard/index.html
 var dashboardPage []byte
 
+// The logo: the browser tab's icon, and the mark beside the page's heading.
+//
+//go:embed dashboard/favicon.svg
+var dashboardLogo []byte
+
 const (
 	dashHost           = "127.0.0.1"
 	dashPortsTried     = 50
@@ -376,6 +381,8 @@ func (d *dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusOK, "application/json", d.state())
 	case "/", "/index.html":
 		reply(http.StatusOK, "text/html; charset=utf-8", dashboardPage)
+	case "/favicon.svg":
+		reply(http.StatusOK, "image/svg+xml", dashboardLogo)
 	default:
 		reply(http.StatusNotFound, "text/plain", []byte("not found"))
 	}
