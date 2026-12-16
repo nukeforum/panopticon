@@ -36,6 +36,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   waited. `builds.watch_seconds` (10) sets how often it looks; 0 for never.
   (`bf8f599`)
 
+### Changed
+- ATC: under pressure the `pressure.shed` commands now run before an idle
+  emulator is shut down, not after. (`768df22`)
+
 ### Fixed
 - A beg session, or a plugin's session started with the new
   `pluginkit.RunSessionRetry`, waits up to a minute for `claude` when it
