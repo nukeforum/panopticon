@@ -93,7 +93,7 @@ func (b *Board) queuedDenial(key, session, what string) string {
 			minutes(e.Devices.ClaimSeconds), e.Devices.BumpPlaces, e.Devices.MaxMisses)
 	}
 	return fmt.Sprintf("ATC: %s Your request (%s) was not run; you now hold ticket %s. To be told when it is your turn, "+
-		"run `%s wait %s` with run_in_background: true. It exits when the resource is reserved for you; then retry this command "+
+		"run `%s wait %s` with run_in_background: true."+waitAlone+" It exits when the resource is reserved for you; then retry this command "+
 		"within %s.%s Without that wait running, retry at least every %s to keep your place. Meanwhile do other work, or use a "+
 		"different %s %sand give up your place with `%s leave %s`. Reads are not restricted. Do not release another session's "+
 		"lease yourself without the user's say-so.",
@@ -111,7 +111,7 @@ func (b *Board) slotDenial(session string, emulators []string) string {
 	entry["emulators"] = named
 	ticket := str(entry, "ticket")
 	return fmt.Sprintf("ATC: build limit reached. %s Your build was not started; you now hold ticket %s. To be told when a "+
-		"slot is yours, run `%s wait %s` with run_in_background: true. It exits when a slot is reserved for you; then run this "+
+		"slot is yours, run `%s wait %s` with run_in_background: true."+waitAlone+" It exits when a slot is reserved for you; then run this "+
 		"same build within %s. Any worktree this command needed is leased to you while you wait. Emulators are different: while "+
 		"you are in this line, an emulator you hold but have not used for %s is open to other sessions, so do not count on "+
 		"keeping one for after the build; check `%s emulators` when the build is done and take a free one. Do other work that "+
@@ -131,7 +131,7 @@ func (b *Board) laneDenial(session string) string {
 	return fmt.Sprintf("ATC: build limit reached. %s Your build was not started; you now hold ticket %s. This build qualifies "+
 		"for the module-build line because every task names a module and none is in %s; that line is separate from the general "+
 		"build line and is served by its own slot. To be told when the slot is yours, run `%s wait %s` with run_in_background: "+
-		"true. It exits when the slot is reserved for you; then run this same build within %s. Do other work that needs no build "+
+		"true."+waitAlone+" It exits when the slot is reserved for you; then run this same build within %s. Do other work that needs no build "+
 		"meanwhile. Do not retry in a loop, do not start the build from a script or background process to get around the limit, "+
 		"and do not split a larger build into module tasks to use this line. If you no longer need the build: `%s leave %s`.",
 		b.lineStatus(LaneSlot, session), ticket, strings.Join(e.Builds.HeavyModules, ", "), e.Command, ticket,
@@ -190,3 +190,9 @@ func hookOutput(reason string, notes []string) string {
 	}
 	return string(encode(Dict{"hookSpecificOutput": output}, false)) + "\n"
 }
+
+// waitAlone follows the instruction to run `wait` in the background. Agents that did not
+// know the wait ends by itself wrapped it in loops that watched for it with pgrep, which
+// matched the loop's own command line and never ended.
+const waitAlone = " Make that the whole background command: it ends by itself (status 0 when it is your turn, 1 when " +
+	"the ticket has left the line), so do not wrap it in a loop or watch for it with pgrep or ps."

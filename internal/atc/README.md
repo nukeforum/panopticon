@@ -43,6 +43,11 @@ misses drop it from the line). The build line is not strictly first come: a
 build whose emulator has sat idle for 10 minutes moves ahead of builds that are
 not holding an emulator, each of which is overtaken at most twice.
 
+Run `wait` as the whole background command. It ends by itself, so nothing needs
+to watch it: a loop that polls for it with `pgrep -f` matches its own command
+line and never ends. `panopticon atc status` lists any process still waiting
+for a ticket that is in no line (`stale waiter: …`).
+
 ### Sub-agents
 
 By default a session and every sub-agent it starts are one holder, so two
@@ -145,7 +150,7 @@ in `CLAUDE.md`.
 ```
 panopticon atc [status]                    the board: builds, leases and queues
 panopticon atc emulators                   which emulators are free, and which roster ones are down
-panopticon atc wait <ticket>               block until the ticket's turn comes
+panopticon atc wait <ticket>               block until the ticket's turn comes (exit 0) or it has left the line (exit 1)
 panopticon atc leave <ticket>              give up a place in line
 panopticon atc release <key>               give up a worktree or emulator
 panopticon atc seed <key> <session-name>   record a lease for a live session

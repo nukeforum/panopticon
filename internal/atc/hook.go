@@ -459,7 +459,7 @@ func (e *Env) Stop(in io.Reader) (output string, err error) {
 					}
 					reasons = append(reasons, fmt.Sprintf("ATC: this session is still in line for %s (ticket %s%s) and nothing "+
 						"is set to wake it. Before stopping, either run "+
-						"`%s wait %s` with run_in_background: true, so you are woken when it is your turn and can finish the "+
+						"`%s wait %s` with run_in_background: true and nothing around it (it ends by itself), so you are woken when it is your turn and can finish the "+
 						"queued work (with that wait running you may end your turn and keep your place), or, only if the "+
 						"queued work is no longer needed at all, give the place up with `%s leave %s`. Do not leave just to "+
 						"end your turn: asking again later puts you at the back of the line.",

@@ -16,7 +16,7 @@ const Usage = `Air traffic control for concurrent Claude Code sessions on one ma
 
 usage: panopticon atc [status]                      the board: builds, leases and queues
        panopticon atc emulators                     which emulators are free, and which roster ones are down
-       panopticon atc wait <ticket>                 block until the ticket's turn comes
+       panopticon atc wait <ticket>                 block until the ticket's turn comes (exit 0) or the ticket has left the line (exit 1); run it alone in the background, never polled with pgrep
        panopticon atc leave <ticket>                give up a place in line
        panopticon atc release <key>                 give up a worktree or emulator
        panopticon atc seed <key> <session-name>     record a lease for a live session
@@ -333,6 +333,16 @@ func (e *Env) Status(out io.Writer) (err error) {
 			}
 			fmt.Fprintf(out, "%-32s %-30s %-10s %-26s %s%s\n", key, holder, idle, buildText, state, queueSummary(queue, false))
 		}
+		known := map[string]bool{}
+		for _, key := range b.queues.order() {
+			for _, entry := range b.queue(key) {
+				known[str(entry, "ticket")] = true
+			}
+		}
+		processes, _ := e.Run(4*time.Second, "ps", "-axo", "pid=,etime=,command=") // without it there is nothing to list
+		for _, stale := range staleWaiters(processes, known) {
+			fmt.Fprintln(out, stale)
+		}
 		for _, running := range builds {
 			leased := false
 			for key := range b.leases {
@@ -446,4 +456,23 @@ func programStamp() (path string, stamp int64) {
 		return "", 0
 	}
 	return path, info.ModTime().UnixNano()
+}
+
+var waitsForRE = regexp.MustCompile(`wait["']?\s+(t-[0-9a-f]{6})\b`)
+
+// staleWaiters is a line for each process whose command line waits for a ticket that is
+// in no line: a loop left watching for a `wait` that ended long ago. The `wait` itself
+// is never one, since it ends within seconds of its ticket leaving the line.
+func staleWaiters(processes string, known map[string]bool) []string {
+	var stale []string
+	for _, line := range strings.Split(processes, "\n") {
+		fields := strings.Fields(line)
+		m := waitsForRE.FindStringSubmatch(line)
+		if m == nil || len(fields) < 3 || known[m[1]] {
+			continue
+		}
+		stale = append(stale, fmt.Sprintf("stale waiter: pid %s, up %s, waits for ticket %s, which is in no line: %s",
+			fields[0], fields[1], m[1], clip(strings.Join(fields[2:], " "))))
+	}
+	return stale
 }

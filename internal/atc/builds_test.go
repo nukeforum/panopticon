@@ -237,3 +237,52 @@ func TestBuildBehindAFunctionOrGroupIsHeldToTheLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusListsLoopsLeftWaitingForATicketThatIsGone(t *testing.T) {
+	known := map[string]bool{"t-aaaaaa": true}
+	processes := strings.Join([]string{
+		`101 19:02:11 /bin/zsh -c until ! pgrep -f "atc wait t-f284d4"; do sleep 30; done`,
+		`102 00:05 panopticon atc wait t-aaaaaa`,
+		`103 00:09 /bin/zsh -c until ! pgrep -f 'atc wait t-aaaaaa'; do sleep 30; done`,
+		`104 01:00 vim notes-about-wait.txt`,
+		`105 02:00 /usr/bin/java -jar /w/gradle/wrapper/gradle-wrapper.jar assembleDebug`,
+		``,
+	}, "\n")
+	got := staleWaiters(processes, known)
+	if len(got) != 1 || !strings.Contains(got[0], "pid 101, up 19:02:11, waits for ticket t-f284d4, which is in no line") {
+		t.Fatalf("want only the loop on the ticket that is gone, got %q", got)
+	}
+	if none := staleWaiters("", known); len(none) != 0 {
+		t.Errorf("no processes gave %q", none)
+	}
+
+	e, w := fixture(t)
+	w.procs = []string{`/bin/zsh -c until ! pgrep -f "atc wait t-f284d4"; do sleep 30; done`}
+	var out strings.Builder
+	if err := e.Status(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "stale waiter: pid 7000, up 02:00, waits for ticket t-f284d4") {
+		t.Errorf("status does not list it:\n%s", out.String())
+	}
+}
+
+func TestDenialsSayToRunTheWaitAlone(t *testing.T) {
+	e, w := fixture(t)
+	alpha := worktree(e, "alpha")
+	for i := 0; i < e.buildLimit(); i++ {
+		w.builds[worktree(e, "busy"+string(rune('a'+i)))] = 4001 + i
+	}
+	held := edit(t, e, "sess-1", alpha)
+	if held != "" {
+		t.Fatal(held)
+	}
+	for name, reason := range map[string]string{
+		"worktree":   edit(t, e, "sess-2", alpha),
+		"build slot": bash(t, e, "sess-3", "./gradlew assembleDebug", worktree(e, "beta")),
+	} {
+		if !strings.Contains(reason, "ticket t-") || !strings.Contains(reason, "do not wrap it in a loop or watch for it with pgrep") {
+			t.Errorf("%s denial does not say to run the wait alone: %s", name, reason)
+		}
+	}
+}

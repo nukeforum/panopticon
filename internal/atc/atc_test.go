@@ -115,6 +115,9 @@ func (w *machine) run(_ time.Duration, argv ...string) (string, error) {
 			}
 		}
 		if argv[2] != "command=" {
+			for i, line := range w.procs {
+				out += fmt.Sprintf("%d 02:00 %s\n", 7000+i, line)
+			}
 			pid := 5000
 			for _, avd := range w.avds {
 				pid++
