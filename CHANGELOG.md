@@ -6,6 +6,28 @@ entry names its commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-12-16
+
+### Added
+- ATC: a pressure monitor. `pressure.probes` names commands that each print a
+  number and the levels at which it is a warning or critical. While one is
+  over, the service takes one step a sweep: shut down an emulator nobody
+  holds, run the `pressure.shed` commands that stop idle things, then lower
+  the build limit. Nothing in use is stopped. The roster starts nothing and
+  the tuner raises nothing until it has been calm for
+  `pressure.calm_seconds`; then the limit is put back. `panopticon atc
+  pressure` shows what each probe reads. Off with no probes. (`dc2d5a1`)
+- ATC: `disk.warn_gb` and `disk.fall_gb` warn once when free space is low or
+  has fallen fast. Nothing is held for either. (`dc2d5a1`)
+- ATC: `announce`, a command that tells other sessions of pressure and of the
+  disk warnings. (`dc2d5a1`)
+
+### Fixed
+- ATC: the limit on emulators judged an emulator whose lease had been released
+  by how long it had been up, so it could shut down one used minutes before.
+  A release now records when, and the limit and the recycler count from it.
+  (`dc2d5a1`)
+
 ## 2026-12-15
 
 ### Added
