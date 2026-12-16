@@ -41,6 +41,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   was reported installed. Those now fail. (`b40cbf7`)
 - ATC: settings that cannot be read left no event while the hook let every
   call through. Logged now as `settings-error`, once per error. (`b40cbf7`)
+- ATC: a script whose only Gradle invocation is a query (`--status`), and a
+  build script a shell only reads (`sh -n`), were held to the build limit.
+  Neither is a build. (`3d9565b`)
 
 ## 2026-12-15
 
