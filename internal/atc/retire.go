@@ -12,6 +12,9 @@ import (
 // has been unused longest, one a sweep, until the machine is back at the limit. The
 // roster does not start one of its own while the machine is at the limit, so an emulator
 // somebody starts by hand takes the place of a roster emulator until it goes away.
+//
+// The idle time: devices.idle_seconds is how long an emulator may go unused before it is
+// shut down, at the limit or under it.
 
 // emulatorsPresent is the emulators that count against the limit: those adb lists, those
 // the recycler is restarting and those the roster is booting.
@@ -62,26 +65,31 @@ func (b *Board) spareEmulator(listed map[string]string, health map[string]Dict, 
 // one nobody holds, waits for or has used for the longest. One that is in use, or that
 // came up too recently for anyone to have taken it, is never shut down, so with none to
 // spare the machine stays over the limit until one falls free.
+//
+// With devices.idle_seconds set it also shuts down one that has gone unused for that
+// long, limit or no limit: an emulator nobody uses holds memory that builds could have.
+// The roster leaves such an emulator down until it is wanted (roster.go).
 func (e *Env) RetireSweep(out io.Writer) (err error) {
 	defer catch(&err)
-	limit := e.Devices.MaxEmulators
-	if limit <= 0 {
+	limit, idleFor := e.Devices.MaxEmulators, e.Devices.IdleSeconds
+	if limit <= 0 && idleFor <= 0 {
 		return nil
 	}
 	listed, err := e.listedDevices()
 	must(err)
-	if len(e.emulatorsPresent(listed, e.loadHealth(), e.loadRoster(), e.Now())) <= limit {
+	if idleFor <= 0 && len(e.emulatorsPresent(listed, e.loadHealth(), e.loadRoster(), e.Now())) <= limit {
 		return nil // the usual case, without the process list
 	}
 	procs := e.emulatorProcesses()
-	retire, idle, running := "", 0.0, 0
+	retire, idle, running, over := "", 0.0, 0, false
 	must(e.locked(func() error {
 		b, health := e.newBoard(), e.loadHealth()
-		present := e.emulatorsPresent(listed, health, e.loadRoster(), b.now)
-		if running = len(present); running <= limit {
-			return nil
+		running = len(e.emulatorsPresent(listed, health, e.loadRoster(), b.now))
+		over = limit > 0 && running > limit
+		spare, unused := b.spareEmulator(listed, health, procs)
+		if over || (idleFor > 0 && unused >= idleFor) {
+			retire, idle = spare, unused
 		}
-		retire, idle = b.spareEmulator(listed, health, procs)
 		b.save()
 		return nil
 	}))
@@ -91,9 +99,25 @@ func (e *Env) RetireSweep(out io.Writer) (err error) {
 	// Logged once the emulator has been told to go: one that could not be reached was not shut down.
 	_, err = e.Check(15*time.Second, "adb", "-s", retire, "emu", "kill")
 	must(err)
-	must(e.logEvent("retired", F("worktree", retire), F("avd", procs[retire].avd), F("idle_seconds", int(idle)),
-		F("running", running), F("limit", limit)))
-	fmt.Fprintf(out, "EMULATORS: shut down %s (%s), unused for %s: %d were running and the limit is %d.\n",
-		retire, procs[retire].avd, minutes(idle), running, limit)
+	if over {
+		must(e.logEvent("retired", F("worktree", retire), F("avd", procs[retire].avd), F("idle_seconds", int(idle)),
+			F("running", running), F("limit", limit)))
+		fmt.Fprintf(out, "EMULATORS: shut down %s (%s), unused for %s: %d were running and the limit is %d.\n",
+			retire, procs[retire].avd, minutes(idle), running, limit)
+		return nil
+	}
+	// The roster would start it again after its grace: this tells it not to, until it is wanted.
+	must(e.locked(func() error {
+		health := e.loadHealth()
+		if health[retire] == nil {
+			health[retire] = Dict{}
+		}
+		health[retire]["idled"] = e.Now()
+		return e.saveHealth(health)
+	}))
+	must(e.logEvent("retired-idle", F("worktree", retire), F("avd", procs[retire].avd), F("idle_seconds", int(idle)),
+		F("idle_limit_seconds", int(idleFor))))
+	fmt.Fprintf(out, "EMULATORS: shut down %s (%s), unused for %s (emulators unused for %s are shut down).\n",
+		retire, procs[retire].avd, minutes(idle), minutes(idleFor))
 	return nil
 }

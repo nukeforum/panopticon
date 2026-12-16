@@ -30,6 +30,9 @@ func (e *Env) Serve(out io.Writer) error {
 	if e.Devices.MaxEmulators > 0 {
 		started += fmt.Sprintf(", emulator limit (%d)", e.Devices.MaxEmulators)
 	}
+	if e.Devices.IdleSeconds > 0 {
+		started += fmt.Sprintf(", idle emulators shut down (after %s)", minutes(e.Devices.IdleSeconds))
+	}
 	if len(e.Pressure.Probes) > 0 {
 		started += fmt.Sprintf(", pressure monitor (%d)", len(e.Pressure.Probes))
 	}
@@ -48,7 +51,7 @@ func (e *Env) Serve(out io.Writer) error {
 	if len(e.Devices.Roster) > 0 {
 		go every(rosterSweepSeconds, "ROSTER", func() error { return e.RosterSweep(say) })
 	}
-	if e.Devices.MaxEmulators > 0 {
+	if e.Devices.MaxEmulators > 0 || e.Devices.IdleSeconds > 0 {
 		go every(rosterSweepSeconds, "EMULATORS", func() error { return e.RetireSweep(say) })
 	}
 	if len(e.Pressure.Probes) > 0 {

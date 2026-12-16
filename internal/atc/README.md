@@ -206,6 +206,7 @@ through and the services do not start; the event log says so once
 | `devices.idle_boost_seconds`, `boost_max_overtakes` | 600, 2 | When a build waiting with an idle emulator moves up the build line, and how often any one build can be overtaken. |
 | `devices.roster` | `[]` | The emulators the machine is meant to have running: `{"serial": "emulator-5556", "command": ["~/…/emulator", "-avd", "<name>", "-port", "5556"]}` each. The service starts one that is gone with its command, which must bring it up on that serial's port. See [The roster](#the-roster). |
 | `devices.max_emulators` | 0 | How many emulators the machine runs at once, whoever started them; 0 for no limit. Over it, the free one unused longest is shut down, and the roster starts none. See [The limit on emulators](#the-limit-on-emulators). |
+| `devices.idle_seconds` | 0 | An emulator nobody has held or used for this long is shut down, to give its memory back; 0 for never. One on the roster comes back when it is wanted. See [Idle emulators](#idle-emulators). |
 | `devices.roster_grace_seconds` | 120 | How long a roster emulator may be gone before the service starts it, so that someone restarting it by hand is not raced. |
 | `recycle.footprint_mb`, `uptime_seconds` | 16384, 86400 | An emulator over either is due a restart. |
 | `recycle.quiet_seconds` | 600 | A due emulator is restarted only once nobody has used or queued for it for this long. |
@@ -440,7 +441,7 @@ between passes is in `reclaim.json`.
 | Tuner | minute | Samples builds, queue length and CPU idle into `tune.log`; raises the build limit by one when the machine has spent a full window at the limit with builds waiting and CPU to spare. Up only, and not under [pressure](#pressure). |
 | Recycler | `recycle.sweep_seconds` | Measures each emulator's host memory and uptime; restarts one that is due and that nobody is using or waiting for, and notes the others so their holders are told. |
 | Roster | 30 s | Starts a roster emulator that has been gone for the grace. Only runs when `devices.roster` is set. See [The roster](#the-roster). |
-| Emulators | 30 s | Shuts down the free emulator unused longest when more are running than `devices.max_emulators`. Only runs when that is set. See [The limit on emulators](#the-limit-on-emulators). |
+| Emulators | 30 s | Shuts down the free emulator unused longest when more are running than `devices.max_emulators`, and one unused for `devices.idle_seconds`. Only runs when either is set. See [The limit on emulators](#the-limit-on-emulators) and [Idle emulators](#idle-emulators). |
 | Pressure | `pressure.seconds` | Runs the probes; while one is over its level, stops one idle thing; puts the build limit back once it has been calm. Only runs when `pressure.probes` is set. See [Pressure](#pressure). |
 | Disk monitor | `disk.check_seconds` | Warns once when free space goes under the threshold, and once when it recovers. Records free space for the rate. |
 | Merged clean-up | `disk.merged_seconds` | Removes the worktrees of merged pull requests that nothing uses any more. See [Merged worktrees](#merged-worktrees). |
@@ -478,9 +479,12 @@ on it. Every 30 seconds the service looks at each one:
   started once the other one is gone.
 - The machine is under [pressure](#pressure), or was until less than
   `pressure.calm_seconds` ago: not started.
+- Shut down for going unused ([Idle emulators](#idle-emulators)): not started
+  until it is wanted.
 
 The roster only starts emulators. It never stops one, and it does not stop
-other emulators from being started beside it (the limit below does both). A
+other emulators from being started beside it (the limit and the idle time
+below do). A
 roster emulator that is down is
 listed by `panopticon atc emulators`, the ATC tab and the web dashboard with
 where it stands, and a session whose command names it is told that ATC is
@@ -510,6 +514,26 @@ emulator adb lists, on the roster or not, and any being restarted or booted.
   which is listed as down for that reason and comes back once a place is free.
 
 Its data (apps, sign-in) is kept; what was running in it is not.
+
+### Idle emulators
+
+An emulator that nobody uses still holds its memory. With `devices.idle_seconds`
+set, the service shuts down one a sweep that nobody holds, nobody is in line
+for and nobody has used for that long, whether or not a limit is set and
+whether or not it is on the roster. It is chosen by the rule the limit uses,
+so one in use is never shut down. The event is `retired-idle`.
+
+A roster emulator shut down this way is not started again after the grace. It
+is listed as down for that reason, and comes back when it is wanted:
+
+- **A command names it.** The hook lets the command through with a note that
+  ATC is starting it, and the roster starts it at its next sweep.
+- **No running emulator is free.** Every one is held or has a line, and none
+  is booting: the roster starts the first one it shut down, after the grace,
+  so that a session looking for an emulator finds one.
+
+Both are logged as `roster-woken`, with which it was. An emulator that is not
+on the roster stays down, as with the limit. Its data is kept.
 
 ### Pressure
 
@@ -645,7 +669,7 @@ rename, under an exclusive `flock` on `lock`.
 | `build-grants.json` | builds let through that still hold a slot: not yet shown by `ps`, running, or only just ended |
 | `module-builds.json` | builds running in the module-build slot |
 | `config.json` | the build limit in force |
-| `emulator-health.json` | each emulator's last measured memory and uptime, and restart state |
+| `emulator-health.json` | each emulator's last measured memory and uptime, its restart state, when its lease was last released, and whether it was shut down for going unused |
 | `roster.json` | where each roster emulator stood at the last sweep; `roster-<serial>.log` is the output of its start command |
 | `disk.json`, `cleanup.json` | the disk monitor's last state, and which warnings it has given; the running clean-up's PID and progress |
 | `pressure.json` | the pressure monitor's level and since when, what it has stopped and lowered, when each shed command last ran, a rising probe's recent readings |

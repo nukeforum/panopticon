@@ -195,7 +195,14 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 		health := e.loadHealth()
 		for _, key := range targets.keys {
 			directory := targets.dirs[key]
-			if note := e.rosterNote(key, b.now); note != "" {
+			if num(health[key], "idled") > 0 && e.onRoster(key) {
+				// Shut down for going unused, and now wanted: the roster starts it again.
+				delete(health[key], "idled")
+				must(e.saveHealth(health))
+				b.log("roster-woken", F("worktree", key), F("session", me), F("why", "a command names it"))
+				notes = append(notes, "ATC: "+key+" was shut down after going unused, and your command has asked for it back: "+
+					"ATC is starting it, which takes a few minutes. Wait for it, or use another (`"+e.Command+" emulators`).")
+			} else if note := e.rosterNote(key, b.now); note != "" {
 				notes = append(notes, note)
 			}
 			if restarting := num(health[key], "restarting_until"); restarting > b.now {

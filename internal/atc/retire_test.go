@@ -279,3 +279,104 @@ func TestEmulatorThatRefusedToShutDownIsNotLoggedAsRetired(t *testing.T) {
 		t.Fatalf("an emulator that refused is logged as retired:\n%s\n%q", log, out.String())
 	}
 }
+
+// idling is a machine whose two roster emulators are up and are shut down after two
+// hours unused. A was used and released at the start; B is the other.
+func idling(t *testing.T) (*Env, *machine) {
+	t.Helper()
+	e, w := rosterFixture(t)
+	e.Devices.IdleSeconds = 2 * 3600
+	w.uptimes = map[string]string{}
+	attach(w, rosterA, "1-00:00:00")
+	attach(w, rosterB, "1-00:00:00")
+	use(t, e, "sess-1", rosterA)
+	release(t, e, rosterA)
+	return e, w
+}
+
+func TestEmulatorUnusedForTheIdleTimeIsShutDownAndNoneInUse(t *testing.T) {
+	e, w := idling(t)
+	w.now += e.Devices.IdleSeconds - 1
+	use(t, e, "sess-2", rosterB)
+	if killed := retire(t, e, w); killed != "" {
+		t.Fatalf("shut down %q a second short of the idle time", killed)
+	}
+	w.now += 1
+	use(t, e, "sess-2", rosterB)
+	if killed := retire(t, e, w); killed != rosterA {
+		t.Fatalf("shut down %q, want %s: unused for the idle time, and %s is in use", killed, rosterA, rosterB)
+	}
+	want := fmt.Sprintf(`"event": "retired-idle", "worktree": "%s", "avd": "avd-5556", "idle_seconds": %d`, rosterA, int(e.Devices.IdleSeconds))
+	if log := events(t, e); !strings.Contains(log, want) {
+		t.Errorf("not logged (%s):\n%s", want, log)
+	}
+	// The one in use stays, however long.
+	for range 5 {
+		w.now += e.Recycle.QuietSeconds
+		use(t, e, "sess-2", rosterB)
+		retire(t, e, w)
+	}
+	if killed := shutDown(w); killed != rosterA {
+		t.Errorf("shut down %q: the emulator in use went too", killed)
+	}
+}
+
+func TestIdleEmulatorsAreLeftAloneUnlessTheSettingIsOn(t *testing.T) {
+	e, w := idling(t)
+	e.Devices.IdleSeconds = 0
+	w.now += 30 * 24 * 3600
+	if killed := retire(t, e, w); killed != "" {
+		t.Fatalf("shut down %q with devices.idle_seconds off", killed)
+	}
+}
+
+func TestEmulatorShutDownForIdlenessStaysDownUntilItIsWanted(t *testing.T) {
+	e, w := idling(t)
+	w.now += e.Devices.IdleSeconds
+	use(t, e, "sess-2", rosterB)
+	release(t, e, rosterB) // B is up and free
+	if killed := retire(t, e, w); killed != rosterA {
+		t.Fatalf("shut down %q, want %s", killed, rosterA)
+	}
+	sweeps(t, e, w, e.Devices.RosterGraceSeconds+300)
+	if len(w.started) != 0 {
+		t.Fatalf("the roster started %q again though nobody wants it and %s is free", startedSerials(w), rosterB)
+	}
+	if text := e.rosterText(rosterA, e.loadRoster()[rosterA], w.now); !strings.Contains(text, "shut down after going unused for 120m") {
+		t.Errorf("the board does not say why it is down: %s", text)
+	}
+
+	// A command that names it brings it back.
+	reason, note := call(t, e, "sess-3", "Bash", map[string]any{"command": "adb -s " + rosterA + " shell input tap 1 1"}, e.Home)
+	if reason != "" || !strings.Contains(note, rosterA+" was shut down after going unused") || !strings.Contains(note, "ATC is starting it") {
+		t.Fatalf("reason %q, note %q", reason, note)
+	}
+	sweeps(t, e, w, rosterSweepSeconds)
+	if got := startedSerials(w); got != "5556" {
+		t.Fatalf("started %q after a command named it, want 5556", got)
+	}
+	if log := events(t, e); !strings.Contains(log, `"event": "roster-woken", "worktree": "`+rosterA+`", "session": "s3", "why": "a command names it"`) {
+		t.Errorf("the waking is not logged:\n%s", log)
+	}
+}
+
+func TestEmulatorShutDownForIdlenessComesBackWhenNoneIsFree(t *testing.T) {
+	e, w := idling(t)
+	w.now += e.Devices.IdleSeconds
+	use(t, e, "sess-2", rosterB)
+	if killed := retire(t, e, w); killed != rosterA {
+		t.Fatalf("shut down %q, want %s", killed, rosterA)
+	}
+	// B is held, so a session that wants an emulator would find none.
+	if out := rosterSweep(t, e); !strings.Contains(out, "no running emulator is free") {
+		t.Fatalf("not woken with no emulator free: %q", out)
+	}
+	w.now += rosterSweepSeconds
+	sweeps(t, e, w, e.Devices.RosterGraceSeconds)
+	if got := startedSerials(w); got != "5556" {
+		t.Fatalf("started %q, want 5556, with no emulator free", got)
+	}
+	if log := events(t, e); !strings.Contains(log, `"event": "roster-woken", "worktree": "`+rosterA+`", "why": "no running emulator is free"`) {
+		t.Errorf("the waking is not logged:\n%s", log)
+	}
+}

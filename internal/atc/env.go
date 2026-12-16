@@ -89,7 +89,11 @@ type Settings struct {
 		// IdleBoostSeconds: a queued build that is for an emulator idle this long moves
 		// ahead of the builds that are not waiting on one. No waiting build is overtaken
 		// more than BoostMaxOvertakes times, and an emulator earns one boost per idle spell.
-		IdleBoostSeconds  float64 `json:"idle_boost_seconds"`
+		IdleBoostSeconds float64 `json:"idle_boost_seconds"`
+		// IdleSeconds: an emulator nobody has held or used for this long is shut down, to
+		// give its memory back. One on the roster is started again when a command names
+		// it, or when no running emulator is free. 0: never shut down for being idle.
+		IdleSeconds       float64 `json:"idle_seconds"`
 		BoostMaxOvertakes int     `json:"boost_max_overtakes"`
 	} `json:"devices"`
 	Recycle struct {

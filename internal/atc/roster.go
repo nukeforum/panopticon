@@ -148,9 +148,15 @@ func (e *Env) RosterSweep(out io.Writer) (err error) {
 	var procs map[string]emulator
 	present := len(e.emulatorsPresent(listed, health, after, now))
 	pressed := e.pressureHold() != ""
+	health = e.wakeIdled(out, listed, after, health)
 	for _, entry := range e.Devices.Roster {
 		serial, is := entry.Serial, after[entry.Serial]
 		if state := str(is, "state"); state != rosterDown && state != rosterFailed && state != rosterElsewhere {
+			continue
+		}
+		// Shut down for going unused: it stays down until it is wanted (wakeIdled).
+		if delete(is, "idle"); num(health[serial], "idled") > 0 {
+			is["idle"] = true
 			continue
 		}
 		// Under pressure, and until it has been calm for a while, nothing is started.
@@ -203,6 +209,63 @@ func (e *Env) RosterSweep(out io.Writer) (err error) {
 	return nil
 }
 
+// wakeIdled forgets that an emulator was shut down for going unused (devices.idle_seconds)
+// once it is up again, and when no running emulator is free it forgets it for the first
+// such roster emulator, which the sweep then starts: a session that wants an emulator
+// should find one. A command that names one wakes it too (the hook). It returns the
+// emulator health as it now stands.
+func (e *Env) wakeIdled(out io.Writer, listed map[string]string, roster, health map[string]Dict) map[string]Dict {
+	idled := false
+	for _, state := range health {
+		idled = idled || num(state, "idled") > 0
+	}
+	if !idled {
+		return health // the usual case, without the lock
+	}
+	must(e.locked(func() error {
+		b := e.newBoard()
+		health = e.loadHealth()
+		free, coming := false, false
+		for serial, state := range listed {
+			if !isSerial(serial) {
+				continue
+			}
+			if state != "device" {
+				coming = true
+				continue
+			}
+			delete(health[serial], "idled")
+			free = free || (b.held(serial) == nil && len(b.current(serial)) == 0)
+		}
+		for _, is := range roster {
+			state := str(is, "state")
+			coming = coming || state == rosterStarting || state == rosterRestarting
+		}
+		if !free && !coming {
+			for _, entry := range e.Devices.Roster {
+				if num(health[entry.Serial], "idled") > 0 {
+					delete(health[entry.Serial], "idled")
+					must(e.logEvent("roster-woken", F("worktree", entry.Serial), F("why", "no running emulator is free")))
+					fmt.Fprintf(out, "ROSTER: %s was shut down for going unused; no running emulator is free, so it is started again.\n", entry.Serial)
+					break
+				}
+			}
+		}
+		return e.saveHealth(health)
+	}))
+	return health
+}
+
+// onRoster reports whether serial is one of the roster's emulators.
+func (e *Env) onRoster(serial string) bool {
+	for _, entry := range e.Devices.Roster {
+		if entry.Serial == serial {
+			return true
+		}
+	}
+	return false
+}
+
 // booted reports that the emulator has finished booting.
 func (e *Env) booted(serial string) bool {
 	state, err := e.Run(10*time.Second, "adb", "-s", serial, "shell", "getprop", "sys.boot_completed")
@@ -250,6 +313,10 @@ func (e *Env) rosterText(serial string, is Dict, now float64) string {
 		return "DOWN; being restarted to free host memory"
 	case rosterBooting, rosterUp:
 		return "coming up; adb does not list it as ready yet"
+	}
+	if truthy(is["idle"]) {
+		return "DOWN; shut down after going unused for " + minutes(e.Devices.IdleSeconds) +
+			". ATC starts it again when a command names it or when no running emulator is free"
 	}
 	if truthy(is["pressure"]) {
 		return "DOWN; the machine is or has just been under pressure, so ATC starts it once that has been over for " +
