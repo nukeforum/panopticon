@@ -3,6 +3,7 @@ package atc
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -205,6 +206,9 @@ func (e *Env) buildLimit() int {
 }
 
 func (e *Env) setBuildLimit(limit int) error {
+	if limit < 1 {
+		return fmt.Errorf("the build limit cannot be under 1 (%d)", limit)
+	}
 	return writeFile(e.limitPath(), encode(Dict{"build_limit": limit}, false))
 }
 

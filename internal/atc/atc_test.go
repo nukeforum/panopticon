@@ -38,6 +38,7 @@ type machine struct {
 	started  [][]string        // each command Start was given
 	startErr error
 	slow     bool     // the process list does not answer in time
+	deaf     bool     // an emulator told to shut down does not answer in time
 	procs    []string // other command lines running, as `ps -axo command=` lists them
 	onStart  func(argv []string)
 }
@@ -132,6 +133,9 @@ func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
 		case "emu avd name":
 			return w.avds[argv[2]] + "\nOK\n", nil
 		case "emu kill":
+			if w.deaf {
+				return "", slowError{"adb -s " + argv[2] + " emu kill did not answer within 15s"}
+			}
 			var left []string
 			for _, serial := range w.devices {
 				if serial != argv[2] {

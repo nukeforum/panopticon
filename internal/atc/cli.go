@@ -20,7 +20,7 @@ usage: panopticon atc [status]                      the board: builds, leases an
        panopticon atc leave <ticket>                give up a place in line
        panopticon atc release <key>                 give up a worktree or emulator
        panopticon atc seed <key> <session-name>     record a lease for a live session
-       panopticon atc limit [N]                     show or set the build limit
+       panopticon atc limit [N]                     show or set the build limit (1 or more)
        panopticon atc emulator-memory               each emulator's host memory and uptime
        panopticon atc recycle <serial> [--auto]     restart an emulator to free its memory
        panopticon atc recycle-sweep                 measure emulators; restart one that is due and free

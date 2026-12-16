@@ -81,18 +81,18 @@ func (e *Env) RetireSweep(out io.Writer) (err error) {
 		if running = len(present); running <= limit {
 			return nil
 		}
-		if retire, idle = b.spareEmulator(listed, health, procs); retire != "" {
-			b.log("retired", F("worktree", retire), F("avd", procs[retire].avd), F("idle_seconds", int(idle)),
-				F("running", running), F("limit", limit))
-		}
+		retire, idle = b.spareEmulator(listed, health, procs)
 		b.save()
 		return nil
 	}))
 	if retire == "" {
 		return nil
 	}
+	// Logged once the emulator has been told to go: one that could not be reached was not shut down.
 	_, err = e.Run(15*time.Second, "adb", "-s", retire, "emu", "kill")
 	must(err)
+	must(e.logEvent("retired", F("worktree", retire), F("avd", procs[retire].avd), F("idle_seconds", int(idle)),
+		F("running", running), F("limit", limit)))
 	fmt.Fprintf(out, "EMULATORS: shut down %s (%s), unused for %s: %d were running and the limit is %d.\n",
 		retire, procs[retire].avd, minutes(idle), running, limit)
 	return nil

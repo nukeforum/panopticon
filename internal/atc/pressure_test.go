@@ -821,3 +821,24 @@ func TestDiskFallingFastIsSaidOnce(t *testing.T) {
 		t.Errorf("a second fast fall after the first was over is news again:\n%s", events(t, e))
 	}
 }
+
+func TestEmulatorThatCouldNotBeShutDownIsNotLoggedAsShed(t *testing.T) {
+	e, w := watched(t, emuA)
+	w.plugins[memProbe] = "2\n"
+	w.deaf = true
+	out := pressure(t, e)
+	log := events(t, e)
+	if strings.Contains(log, `"event": "pressure-shed"`) || strings.Contains(out, "PRESSURE: shut down") {
+		t.Fatalf("an emulator that was not shut down is logged as shed:\n%s\n%q", log, out)
+	}
+	if !strings.Contains(log, `"event": "pressure-shed-error", "what": "emulator"`) || e.buildLimit() != 3 {
+		t.Errorf("the failure is logged and the next step taken: limit %d, want 3\n%s", e.buildLimit(), log)
+	}
+	// Once it answers, it is shut down and logged.
+	w.deaf = false
+	w.now += e.Pressure.Seconds
+	pressure(t, e)
+	if shutDown(w) != emuA || !strings.Contains(events(t, e), `"event": "pressure-shed", "what": "emulator", "worktree": "`+emuA+`"`) {
+		t.Errorf("shut down %q, want %s, and logged:\n%s", shutDown(w), emuA, events(t, e))
+	}
+}

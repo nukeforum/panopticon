@@ -396,17 +396,18 @@ func (e *Env) shedEmulator(out io.Writer) (serial string, err error) {
 	idle := 0.0
 	must(e.locked(func() error {
 		b := e.newBoard()
-		if serial, idle = b.spareEmulator(listed, e.loadHealth(), procs); serial != "" {
-			b.log("pressure-shed", F("what", "emulator"), F("worktree", serial), F("avd", procs[serial].avd), F("idle_seconds", int(idle)))
-		}
+		serial, idle = b.spareEmulator(listed, e.loadHealth(), procs)
 		b.save()
 		return nil
 	}))
 	if serial == "" {
 		return "", nil
 	}
-	_, err = e.Run(15*time.Second, "adb", "-s", serial, "emu", "kill")
-	must(err)
+	// Logged once the emulator has been told to go, as the limit on emulators does.
+	if _, err = e.Run(15*time.Second, "adb", "-s", serial, "emu", "kill"); err != nil {
+		return "", err
+	}
+	must(e.logEvent("pressure-shed", F("what", "emulator"), F("worktree", serial), F("avd", procs[serial].avd), F("idle_seconds", int(idle))))
 	fmt.Fprintf(out, "PRESSURE: shut down %s (%s), unused for %s.\n", serial, procs[serial].avd, minutes(idle))
 	return serial, nil
 }

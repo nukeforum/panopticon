@@ -233,3 +233,36 @@ func TestEmulatorJustReleasedIsNotQuietYet(t *testing.T) {
 		t.Fatal("an emulator released the quiet period ago is still not quiet")
 	}
 }
+
+func TestEmulatorThatCouldNotBeShutDownIsNotLoggedAsRetired(t *testing.T) {
+	e, w := stable(t, emuA, emuB, emuC)
+	w.deaf = true
+	var out strings.Builder
+	if err := e.RetireSweep(&out); err == nil {
+		t.Fatal("a shutdown that did not answer is not reported as an error")
+	}
+	if log := events(t, e); strings.Contains(log, `"event": "retired"`) || strings.Contains(out.String(), "shut down") {
+		t.Fatalf("an emulator that was not shut down is logged as retired:\n%s\n%q", log, out.String())
+	}
+	// Once it answers, it is shut down and logged.
+	w.deaf = false
+	if killed := retire(t, e, w); killed == "" || !strings.Contains(events(t, e), `"event": "retired", "worktree": "`+killed+`"`) {
+		t.Fatalf("shut down %q, and the log does not say so:\n%s", killed, events(t, e))
+	}
+}
+
+func TestBuildLimitUnderOneIsRefused(t *testing.T) {
+	e, _ := fixture(t)
+	before := e.buildLimit()
+	for _, limit := range []int{0, -1} {
+		if err := e.setBuildLimit(limit); err == nil {
+			t.Errorf("a build limit of %d was accepted", limit)
+		}
+	}
+	if e.buildLimit() != before {
+		t.Errorf("the limit in force changed to %d", e.buildLimit())
+	}
+	if err := e.setBuildLimit(1); err != nil || e.buildLimit() != 1 {
+		t.Errorf("a build limit of 1 is refused: %v, limit %d", err, e.buildLimit())
+	}
+}
