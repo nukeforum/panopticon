@@ -107,17 +107,23 @@ func (e *Env) RetireSweep(out io.Writer) (err error) {
 		return nil
 	}
 	// The roster would start it again after its grace: this tells it not to, until it is wanted.
-	must(e.locked(func() error {
-		health := e.loadHealth()
-		if health[retire] == nil {
-			health[retire] = Dict{}
-		}
-		health[retire]["idled"] = e.Now()
-		return e.saveHealth(health)
-	}))
+	e.staysDown(retire)
 	must(e.logEvent("retired-idle", F("worktree", retire), F("avd", procs[retire].avd), F("idle_seconds", int(idle)),
 		F("idle_limit_seconds", int(idleFor))))
 	fmt.Fprintf(out, "EMULATORS: shut down %s (%s), unused for %s (emulators unused for %s are shut down).\n",
 		retire, procs[retire].avd, minutes(idle), minutes(idleFor))
 	return nil
+}
+
+// staysDown marks an emulator that was shut down because nobody was using it, so the
+// roster leaves it down until it is wanted (roster.go, wakeIdled).
+func (e *Env) staysDown(serial string) {
+	must(e.locked(func() error {
+		health := e.loadHealth()
+		if health[serial] == nil {
+			health[serial] = Dict{}
+		}
+		health[serial]["idled"] = e.Now()
+		return e.saveHealth(health)
+	}))
 }

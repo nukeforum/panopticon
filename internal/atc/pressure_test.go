@@ -860,3 +860,28 @@ func TestShedOrAnnounceCommandThatExitsNonZeroIsLoggedAsFailed(t *testing.T) {
 		t.Errorf("an announce command that failed is not logged:\n%s", log)
 	}
 }
+
+// Shut down for pressure, every roster emulator used to be started again once it had
+// been calm, wanted or not, and their coming back together brought the pressure back.
+func TestEmulatorsShutDownForPressureComeBackOnlyAsWanted(t *testing.T) {
+	e, w := idling(t)
+	e.Devices.IdleSeconds = 0
+	e.Pressure.Probes = []PressureProbe{{Name: "memory", Command: []string{memProbe}, Warning: over(2)}}
+	e.Pressure.Emulators = true
+	w.plugins = map[string]string{memProbe: "2\n"}
+	w.now += 2 * e.Recycle.QuietSeconds
+	pressure(t, e)
+	w.now += e.Pressure.Seconds
+	pressure(t, e)
+	if got := shutDown(w); got != rosterA+" "+rosterB && got != rosterB+" "+rosterA {
+		t.Fatalf("shut down %q, want both roster emulators", got)
+	}
+	w.plugins[memProbe] = "1\n"
+	pressure(t, e)
+	w.now += e.Pressure.CalmSeconds + 60
+	pressure(t, e)
+	sweeps(t, e, w, e.Devices.RosterGraceSeconds+300)
+	if len(w.started) != 1 {
+		t.Fatalf("started %q once it was calm, want one emulator for whoever comes next and the other left down", startedSerials(w))
+	}
+}

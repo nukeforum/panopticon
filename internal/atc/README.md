@@ -617,6 +617,9 @@ measures again before the next:
    kill`), by the rule [the limit on emulators](#the-limit-on-emulators) uses:
    never one in use, and never one up or untouched for less than
    `recycle.quiet_seconds`.
+   A roster emulator shut down this way stays down until it is wanted, as one
+   shut down for [going unused](#idle-emulators) does: started again all
+   together once it was calm, they brought the pressure back.
 3. **The build limit**, lowered by one. Builds already running carry on; fewer
    start. It goes at most `pressure.limit_drop` under where it was, one step
    every `pressure.limit_seconds`, never under 1, and not at all once you
