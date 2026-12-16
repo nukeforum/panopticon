@@ -37,6 +37,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`bf8f599`)
 
 ### Changed
+- ATC: a refusal now says to run `panopticon atc wait <ticket>` as the whole
+  background command, since it ends by itself, and not to poll for it.
+  `panopticon atc status` lists processes still waiting for a ticket that is
+  in no line (`stale waiter`). (`6699d58`)
 - ATC: under pressure the `pressure.shed` commands now run before an idle
   emulator is shut down, not after. (`768df22`)
 
