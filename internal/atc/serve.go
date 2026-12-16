@@ -48,6 +48,9 @@ func (e *Env) Serve(out io.Writer) error {
 	tuner := &Tuner{e: e}
 	go every(55, "TUNER", func() error { return tuner.Step(say) })
 	go every(e.Recycle.SweepSeconds, "RECYCLER", func() error { return e.RecycleSweep(say, false) })
+	if e.Builds.WatchSeconds > 0 {
+		go every(e.Builds.WatchSeconds, "BUILDS", e.BuildWatch)
+	}
 	if len(e.Devices.Roster) > 0 {
 		go every(rosterSweepSeconds, "ROSTER", func() error { return e.RosterSweep(say) })
 	}

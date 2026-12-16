@@ -150,6 +150,7 @@ panopticon atc leave <ticket>              give up a place in line
 panopticon atc release <key>               give up a worktree or emulator
 panopticon atc seed <key> <session-name>   record a lease for a live session
 panopticon atc limit [N]                   show or set the build limit (1 or more)
+panopticon atc builds [HOURS]              how long builds have taken, and how often a slot stood empty
 panopticon atc emulator-memory             each emulator's host memory and uptime
 panopticon atc recycle <serial> [--auto]   restart an emulator to free its memory
 panopticon atc recycle-sweep               measure emulators; restart one that is due and free
@@ -197,6 +198,7 @@ through and the services do not start; the event log says so once
 | `builds.command_pattern` | `^(gradlew\|gradle\|build\w*\.sh)$` | Basenames that are a build command. |
 | `builds.lane_slots` | 1 | Slots kept for module builds. |
 | `builds.grant_pending_seconds`, `builds.grant_gap_seconds` | 60, 30 | How long a build let through holds its slot before its process shows up, and after its process has gone. One command can run several builds in a row (a script that builds a tool, then the app); without the gap the slot was offered to the next in line between two of them, and that session was then refused. A session starting its own next build does not wait the gap out. |
+| `builds.watch_seconds` | 10 | How often the service looks for builds that have ended, to record how long each ran. See [Build times](#build-times). 0 for never. |
 | `builds.hook_deadline_seconds` | 20 | A build the hook cannot judge within this long is refused and told to retry. Keep it under the hook's `timeout` in `settings.json`. 0 for no deadline. |
 | `builds.heavy_modules` | `[]` | Modules whose tasks do not qualify for the module-build slot. |
 | `devices.run_directory` | — | A folder under a root holding one sub-folder per emulator serial; working in `…/<run_directory>/emulator-5554` counts as using that emulator. |
@@ -440,6 +442,7 @@ between passes is in `reclaim.json`.
 |---|---|---|
 | Tuner | minute | Samples builds, queue length and CPU idle into `tune.log`; raises the build limit by one when the machine has spent a full window at the limit with builds waiting and CPU to spare. Up only, and not under [pressure](#pressure). |
 | Recycler | `recycle.sweep_seconds` | Measures each emulator's host memory and uptime; restarts one that is due and that nobody is using or waiting for, and notes the others so their holders are told. |
+| Builds | `builds.watch_seconds` | Logs how long each build ran once it has ended. See [Build times](#build-times). |
 | Roster | 30 s | Starts a roster emulator that has been gone for the grace. Only runs when `devices.roster` is set. See [The roster](#the-roster). |
 | Emulators | 30 s | Shuts down the free emulator unused longest when more are running than `devices.max_emulators`, and one unused for `devices.idle_seconds`. Only runs when either is set. See [The limit on emulators](#the-limit-on-emulators) and [Idle emulators](#idle-emulators). |
 | Pressure | `pressure.seconds` | Runs the probes; while one is over its level, stops one idle thing; puts the build limit back once it has been calm. Only runs when `pressure.probes` is set. See [Pressure](#pressure). |
@@ -448,12 +451,12 @@ between passes is in `reclaim.json`.
 | Reclaim | `disk.reclaim.seconds` | Removes stale build output, build-cache entries, finished subagent worktrees, old run files and caches of unused tool versions. See [Continuous clean-up](#continuous-clean-up). |
 | Ledger | half an hour | Measures folder sizes when a measurement is due and no build is running. See [Where the space goes](#where-the-space-goes). |
 
-One failed pass is printed (`TUNER error`, `RECYCLER error`, `ROSTER error`, `EMULATORS error`, `PRESSURE error`, `DISK error`,
+One failed pass is printed (`TUNER error`, `BUILDS error`, `RECYCLER error`, `ROSTER error`, `EMULATORS error`, `PRESSURE error`, `DISK error`,
 `CLEANUP error`, `RECLAIM error`, `LEDGER error`) and
 does not stop the loop. `panopticon atc service install` writes a launchd job
 (`~/Library/LaunchAgents/com.panopticon.atc.plist`) that starts `serve` at
 login and restarts it if it dies, with output in `~/.claude/atc/serve.log`.
-The hook works without the services; you only lose tuning, automatic emulator
+The hook works without the services; you only lose tuning, build times, automatic emulator
 restarts, the roster, the limit on emulators, the response to pressure, the disk warning (the disk hold itself is in the hook), the
 removal of merged worktrees, which then wait in line, and the continuous
 clean-up.
@@ -534,6 +537,38 @@ is listed as down for that reason, and comes back when it is wanted:
 
 Both are logged as `roster-woken`, with which it was. An emulator that is not
 on the roster stays down, as with the limit. Its data is kept.
+
+### Build times
+
+Every `builds.watch_seconds` the service notes the builds running. When one
+has gone it logs `build-finished`: the worktree, how long the build ran, the
+mean number of builds running while it did (`with`), and the start of its
+command line (`tasks`). The start comes from the process's own elapsed time,
+so a build already running when the service starts is timed in full. The end
+is when the build was last seen, so a time is short by up to one interval,
+and a build that starts and ends between two looks is not recorded. A look
+the machine is too busy to answer is skipped.
+
+`panopticon atc builds [HOURS]` sums up the last hours (24 by default):
+
+```
+builds finished in the last 24h: 41 (1.7 an hour), 5h12m of building in all
+  average 7m36s, median 5m02s, 9 in 10 under 18m40s
+  longest 31m05s: /work/alpha :app:assembleDebug
+  by how many builds ran at once:
+    1 at once: 6 build(s), average 3m10s, median 2m45s
+    3 at once: 35 build(s), average 8m22s, median 6m10s
+slots, from the tuner's 1440 samples (one a minute):
+  builds were waiting in 900; a slot was not building in 140 of those (16%)
+  CPU idle averaged 4% with every slot building (760 samples)
+  CPU idle averaged 38% with fewer (680 samples)
+```
+
+The second half is read from `tune.log`, which holds a day at most. A slot
+that is not building while builds wait is one being handed over: offered to
+the session first in line, which has yet to start its build, or held for
+`builds.grant_gap_seconds` after a build ended. Each CPU figure is a
+five-second reading taken once a minute.
 
 ### Pressure
 
@@ -668,6 +703,7 @@ rename, under an exclusive `flock` on `lock`.
 | `queues.json` | resource → the sessions in line, in order, with tickets and offers |
 | `build-grants.json` | builds let through that still hold a slot: not yet shown by `ps`, running, or only just ended |
 | `module-builds.json` | builds running in the module-build slot |
+| `builds-running.json` | the builds seen running at the service's last look, each with when it started |
 | `config.json` | the build limit in force |
 | `emulator-health.json` | each emulator's last measured memory and uptime, its restart state, when its lease was last released, and whether it was shut down for going unused |
 | `roster.json` | where each roster emulator stood at the last sweep; `roster-<serial>.log` is the output of its start command |
@@ -677,7 +713,7 @@ rename, under an exclusive `flock` on `lock`.
 | `reclaim.json` | what the continuous clean-up has already gone through: checkouts trimmed, subagent worktrees kept, run files hashed, the last cache check |
 | `disk-samples.jsonl` | free space and running builds, one line every five minutes |
 | `disk-ledger.jsonl` | folder sizes, one line per measurement |
-| `events.jsonl` | one line per decision (`deny`, `queued`, `granted-from-queue`, `release`, `limit`, `recycled`, `disk-critical`, `cleanup-merged`, `pressure`, `pressure-shed`, `error`, …) |
+| `events.jsonl` | one line per decision (`deny`, `queued`, `granted-from-queue`, `release`, `limit`, `recycled`, `build-finished`, `disk-critical`, `cleanup-merged`, `pressure`, `pressure-shed`, `error`, …) |
 | `tune.log` | the tuner's samples |
 | `dashboard-samples.jsonl` | the web dashboard's own history (free slots, emulator states and memory, one line every 30 s, kept for 24 h); written only while the dashboard runs, read by the ATC tab too |
 | `atc.json` | the settings |

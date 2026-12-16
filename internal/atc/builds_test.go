@@ -1,0 +1,197 @@
+package atc
+
+import (
+	"strings"
+	"testing"
+)
+
+// look is one pass of the build watch.
+func look(t *testing.T, e *Env) {
+	t.Helper()
+	if err := e.BuildWatch(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// finishedLines is the build-finished events logged so far.
+func finishedLines(t *testing.T, e *Env) []string {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(events(t, e), "\n") {
+		if strings.Contains(line, `"event": "build-finished"`) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// The fake machine's builds have always been running for a minute when first seen.
+func TestBuildTimeIsLoggedOnceWhenTheBuildEnds(t *testing.T) {
+	e, w := fixture(t)
+	alpha := worktree(e, "alpha")
+	w.builds[alpha] = 4001
+	for i := 0; i < 3; i++ { // seen at 0s, 10s and 20s
+		look(t, e)
+		w.now += 10
+	}
+	if got := finishedLines(t, e); len(got) != 0 {
+		t.Fatalf("logged while still running: %v", got)
+	}
+	delete(w.builds, alpha)
+	look(t, e)
+	got := finishedLines(t, e)
+	if len(got) != 1 {
+		t.Fatalf("want one build-finished, got %v", got)
+	}
+	for _, want := range []string{`"dir": "` + alpha + `"`, `"seconds": 80`, `"with": 1.0`, `"tasks": "assembleDebug"`} {
+		if !strings.Contains(got[0], want) {
+			t.Errorf("event lacks %s: %s", want, got[0])
+		}
+	}
+	look(t, e)
+	if again := finishedLines(t, e); len(again) != 1 {
+		t.Errorf("logged again on the next look: %v", again)
+	}
+}
+
+func TestBuildTimeRecordsHowManyBuildsRanAlongside(t *testing.T) {
+	e, w := fixture(t)
+	alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+	w.builds[alpha] = 4001
+	look(t, e) // alone
+	w.builds[beta] = 4002
+	look(t, e) // two
+	look(t, e) // two
+	delete(w.builds, alpha)
+	look(t, e)
+	got := finishedLines(t, e)
+	if len(got) != 1 || !strings.Contains(got[0], `"with": 1.7`) || !strings.Contains(got[0], alpha) {
+		t.Fatalf("want alpha finished with 1.7 alongside, got %v", got)
+	}
+}
+
+func TestBuildWatchSkipsALookTheMachineIsTooBusyFor(t *testing.T) {
+	e, w := fixture(t)
+	alpha := worktree(e, "alpha")
+	w.builds[alpha] = 4001
+	look(t, e)
+	w.slow = true
+	w.now += 10
+	look(t, e) // no process list: the build must not be taken for ended
+	w.slow = false
+	w.now += 10
+	look(t, e)
+	if got := finishedLines(t, e); len(got) != 0 {
+		t.Fatalf("a build still running was logged as finished: %v", got)
+	}
+	delete(w.builds, alpha)
+	look(t, e)
+	if got := finishedLines(t, e); len(got) != 1 || !strings.Contains(got[0], `"seconds": 80`) {
+		t.Fatalf("want one build of 80s, got %v", got)
+	}
+}
+
+func TestBuildWatchTellsAReusedProcessIDFromTheBuildBefore(t *testing.T) {
+	e, w := fixture(t)
+	alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+	w.builds[alpha] = 4001
+	look(t, e)
+	delete(w.builds, alpha)
+	w.builds[beta] = 4001 // between two looks
+	w.now += 10
+	look(t, e)
+	got := finishedLines(t, e)
+	if len(got) != 1 || !strings.Contains(got[0], alpha) {
+		t.Fatalf("want alpha's build finished, got %v", got)
+	}
+	delete(w.builds, beta)
+	look(t, e)
+	if got := finishedLines(t, e); len(got) != 2 || !strings.Contains(got[1], beta) {
+		t.Fatalf("want beta's build finished next, got %v", got)
+	}
+}
+
+func TestBuildWatchKeepsALongCommandLineShort(t *testing.T) {
+	e, w := fixture(t)
+	w.builds[worktree(e, "alpha")] = 4001
+	look(t, e)
+	if got := e.loadWatched()["4001"].Tasks; got != "assembleDebug" {
+		t.Fatalf("tasks = %q", got)
+	}
+	if got := firstRunes(strings.Repeat("é", maxTasks+50), maxTasks); got != strings.Repeat("é", maxTasks) {
+		t.Errorf("kept %d characters of a long command line", len([]rune(got)))
+	}
+	if got := firstRunes("", maxTasks); got != "" {
+		t.Errorf("nothing became %q", got)
+	}
+}
+
+// report is what `builds` prints for the last hours.
+func report(t *testing.T, e *Env, hours float64) string {
+	t.Helper()
+	var out strings.Builder
+	if err := e.BuildReport(&out, hours); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+func TestBuildReportWithNothingRecorded(t *testing.T) {
+	e, _ := fixture(t)
+	got := report(t, e, 24)
+	for _, want := range []string{"no build is recorded as finished in the last 24h", "the tuner has no samples"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("report lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestBuildReportSumsUpTheWindow(t *testing.T) {
+	e, w := fixture(t)
+	finished := func(seconds int, with float64, dir string) {
+		t.Helper()
+		if err := e.logEvent("build-finished", F("dir", dir), F("seconds", seconds), F("with", round1(with)), F("tasks", "assemble")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finished(5000, 1, "/old") // three hours before the report: outside a two-hour window
+	w.now += 3 * 3600
+	finished(60, 1, "/a")
+	finished(120, 1.4, "/b")
+	finished(300, 2.6, "/c")
+	finished(600, 3, "/d")
+	tune := ""
+	for _, sample := range []string{
+		`"builds": 3, "limit": 3, "queued": 2, "idle": 0`,
+		`"builds": 3, "limit": 3, "queued": 2, "idle": 10`,
+		`"builds": 2, "limit": 3, "queued": 2, "idle": 40`,
+		`"builds": 1, "limit": 3, "queued": 0, "idle": 80`,
+	} {
+		tune += `{"t": "` + e.stamp("15:04:05") + `", ` + sample + "}\n"
+		w.now += 60
+	}
+	write(t, e.tunePath(), tune)
+
+	got := report(t, e, 2)
+	for _, want := range []string{
+		"builds finished in the last 2h: 4 (2.0 an hour), 18m00s of building in all",
+		"average 4m30s, median 2m00s, 9 in 10 under 10m00s",
+		"longest 10m00s: /d assemble",
+		"1 at once: 2 build(s), average 1m30s, median 1m00s",
+		"3 at once: 2 build(s), average 7m30s, median 5m00s",
+		"from the tuner's 4 samples",
+		"builds were waiting in 3; a slot was not building in 1 of those (33%)",
+		"CPU idle averaged 5% with every slot building (2 samples)",
+		"CPU idle averaged 60% with fewer (2 samples)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("report lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "/old") || strings.Contains(got, "2 at once") {
+		t.Errorf("report counts a build outside the window or a group with no builds:\n%s", got)
+	}
+	if all := report(t, e, 4); !strings.Contains(all, "in the last 4h: 5 ") || !strings.Contains(all, "longest 1h23m: /old") {
+		t.Errorf("a longer window should take in the older build:\n%s", all)
+	}
+}

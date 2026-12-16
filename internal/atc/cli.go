@@ -21,6 +21,7 @@ usage: panopticon atc [status]                      the board: builds, leases an
        panopticon atc release <key>                 give up a worktree or emulator
        panopticon atc seed <key> <session-name>     record a lease for a live session
        panopticon atc limit [N]                     show or set the build limit (1 or more)
+       panopticon atc builds [HOURS]                how long builds have taken, and how often a slot stood empty (default: the last 24 hours)
        panopticon atc emulator-memory               each emulator's host memory and uptime
        panopticon atc recycle <serial> [--auto]     restart an emulator to free its memory
        panopticon atc recycle-sweep                 measure emulators; restart one that is due and free
@@ -100,6 +101,16 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		}
 		fmt.Fprintf(out, "build limit: %d\n", env.buildLimit())
 		return 0
+	case "builds":
+		hours := 24.0
+		if value := arg(1); value != "" {
+			given, err := strconv.ParseFloat(value, 64)
+			if err != nil || given <= 0 {
+				return report(fmt.Errorf("builds: %q is not a number of hours", value))
+			}
+			hours = given
+		}
+		return report(env.BuildReport(out, hours))
 	case "emulator-memory":
 		return report(env.RecycleSweep(out, true))
 	case "recycle-sweep":

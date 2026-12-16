@@ -53,6 +53,9 @@ type Settings struct {
 		// GrantGapSeconds: a granted build still counts for this long after its process
 		// has gone, since its command may start another build.
 		GrantGapSeconds float64 `json:"grant_gap_seconds"`
+		// WatchSeconds is how often the service looks for builds that have ended, to
+		// record how long each ran (builds.go). 0 for never.
+		WatchSeconds float64 `json:"watch_seconds"`
 		// HookDeadlineSeconds: a build the hook cannot judge within this long of starting
 		// is refused. Claude Code runs a command whose hook has not answered by the hook's
 		// own timeout, so this must be shorter than that. 0 for no deadline.
@@ -250,6 +253,7 @@ func DefaultSettings() Settings {
 	s.Builds.LaneSlots = 1
 	s.Builds.GrantPendingSeconds = 60
 	s.Builds.GrantGapSeconds = 30
+	s.Builds.WatchSeconds = 10
 	s.Builds.HookDeadlineSeconds = 20
 	s.Devices.ParkedLeaseSeconds = 5 * 60
 	s.Devices.RosterGraceSeconds = 2 * 60

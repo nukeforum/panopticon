@@ -265,6 +265,7 @@ type build struct {
 	dir     string
 	pid     string
 	elapsed string
+	tasks   string // what follows the wrapper jar on its command line
 }
 
 // runningBuilds lists the Gradle clients now running, one per worktree directory, in
@@ -277,12 +278,12 @@ func (e *Env) runningBuilds(timeout time.Duration) ([]build, error) {
 	var builds []build
 	index := map[string]int{}
 	for _, line := range strings.Split(out, "\n") {
-		m := wrapperJarRE.FindStringSubmatch(line)
+		m := wrapperJarRE.FindStringSubmatchIndex(line)
 		if m == nil {
 			continue
 		}
 		fields := strings.Fields(line)
-		b := build{dir: m[1], pid: fields[0], elapsed: fields[1]}
+		b := build{dir: line[m[2]:m[3]], pid: fields[0], elapsed: fields[1], tasks: strings.TrimSpace(line[m[1]:])}
 		if at, seen := index[b.dir]; seen {
 			builds[at] = b
 		} else {
