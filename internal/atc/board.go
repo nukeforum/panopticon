@@ -3,6 +3,7 @@ package atc
 import (
 	"encoding/hex"
 	"math"
+	"sort"
 	"time"
 )
 
@@ -42,6 +43,10 @@ type Board struct {
 	builds      []build
 	buildAt     map[string]int
 	buildsKnown bool
+
+	// dropped is the places in line current left out, by ticket: logged when the board
+	// is saved, which is when they are gone for good.
+	dropped map[string][]field
 }
 
 func (e *Env) newBoard() *Board {
@@ -121,9 +126,22 @@ func (b *Board) freeSlots() int {
 func (b *Board) current(key string) []Dict {
 	var queue []Dict
 	for _, entry := range b.queues.get(key) {
-		if b.alive(str(entry, "session")) && b.now-num(entry, "seen") < b.e.Queues.TTLSeconds {
+		unseen := b.now - num(entry, "seen")
+		why := ""
+		switch {
+		case !b.alive(str(entry, "session")):
+			why = "its session is not running"
+		case unseen >= b.e.Queues.TTLSeconds:
+			why = "it was not retried or waited on"
+		default:
 			queue = append(queue, entry)
+			continue
 		}
+		if b.dropped == nil {
+			b.dropped = map[string][]field{}
+		}
+		b.dropped[key+" "+str(entry, "ticket")] = []field{F("worktree", key), F("session", str(entry, "name")),
+			F("ticket", str(entry, "ticket")), F("why", why), F("unseen_seconds", int(unseen))}
 	}
 	return queue
 }
@@ -448,6 +466,17 @@ func (b *Board) findTicket(ticket string) (string, Dict) {
 }
 
 func (b *Board) save() {
+	// A place in line that lapsed is gone once the line is written without it: say so,
+	// or a session finds its ticket unknown with nothing to show why.
+	places := make([]string, 0, len(b.dropped))
+	for place := range b.dropped {
+		places = append(places, place)
+	}
+	sort.Strings(places)
+	for _, place := range places {
+		b.log("queue-dropped", b.dropped[place]...)
+	}
+	b.dropped = nil
 	must(b.e.saveLeases(b.leases))
 	must(b.e.saveQueues(b.queues))
 	must(b.e.saveGrants(b.grants))

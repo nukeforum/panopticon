@@ -188,7 +188,7 @@ error, not ignored.
 |---|---|---|
 | `workspaces.roots` | `["~/.claude/worktrees/*"]` | Folders whose children are worktrees. A trailing `/*` means one level further down (one folder per repository). |
 | `workspaces.lease_seconds` | 1800 | How long a worktree or emulator stays held after its holder's last activity. |
-| `queues.ttl_seconds` | 1200 | A place in line lapses if its session neither retries nor has a `wait` running for this long. |
+| `queues.ttl_seconds` | 1200 | A place in line lapses if its session neither retries nor has a `wait` running for this long. A place dropped for this, or because its session is no longer running, is logged as `queue-dropped` with the reason. |
 | `queues.offer_seconds` | 600 | How long a freed worktree or build slot is kept for the session first in line. |
 | `builds.limit` | 4 | Concurrent builds. `panopticon atc limit N`, the tuner and [pressure](#pressure) change the limit in force (`config.json`); this is only its starting value. |
 | `builds.command_pattern` | `^(gradlew\|gradle\|build\w*\.sh)$` | Basenames that are a build command. |

@@ -1005,3 +1005,58 @@ func TestGradleInstallThatNamesNoDeviceIsRefused(t *testing.T) {
 		t.Errorf("with one device attached there is nothing to choose between: %s", reason)
 	}
 }
+
+func TestPlaceInLineThatIsDroppedIsLoggedWithWhy(t *testing.T) {
+	dropped := func(log string) int { return strings.Count(log, `"event": "queue-dropped"`) }
+	t.Run("its session is gone", func(t *testing.T) {
+		e, w := fixture(t)
+		alpha := worktree(e, "alpha")
+		edit(t, e, "sess-1", alpha)
+		edit(t, e, "sess-2", alpha) // sess-2 waits
+		if dropped(events(t, e)) != 0 {
+			t.Fatalf("a place still held is logged as dropped:\n%s", events(t, e))
+		}
+		w.dead[1002] = true
+		edit(t, e, "sess-1", alpha)
+		log := events(t, e)
+		if dropped(log) != 1 || !strings.Contains(log, `"session": "s2"`) || !strings.Contains(log, `"why": "its session is not running"`) {
+			t.Fatalf("the dropped place is logged once, with who and why:\n%s", log)
+		}
+		// Gone from the line, it is not logged again.
+		edit(t, e, "sess-1", alpha)
+		if dropped(events(t, e)) != 1 {
+			t.Errorf("a place already dropped is logged again:\n%s", events(t, e))
+		}
+	})
+	t.Run("it lapsed", func(t *testing.T) {
+		e, w := fixture(t)
+		alpha := worktree(e, "alpha")
+		edit(t, e, "sess-1", alpha)
+		edit(t, e, "sess-2", alpha)
+		w.now += e.Queues.TTLSeconds - 1
+		edit(t, e, "sess-1", alpha)
+		if dropped(events(t, e)) != 0 {
+			t.Fatalf("a place just short of lapsing is dropped:\n%s", events(t, e))
+		}
+		w.now += 1
+		edit(t, e, "sess-1", alpha)
+		log := events(t, e)
+		want := fmt.Sprintf(`"why": "it was not retried or waited on", "unseen_seconds": %d`, int(e.Queues.TTLSeconds))
+		if dropped(log) != 1 || !strings.Contains(log, want) {
+			t.Fatalf("the lapsed place is logged with why and for how long (%s):\n%s", want, log)
+		}
+	})
+	t.Run("looking at the board logs nothing", func(t *testing.T) {
+		e, w := fixture(t)
+		alpha := worktree(e, "alpha")
+		edit(t, e, "sess-1", alpha)
+		edit(t, e, "sess-2", alpha)
+		w.dead[1002] = true
+		if err := e.locked(func() error { e.newBoard().current(alpha); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if dropped(events(t, e)) != 0 {
+			t.Errorf("a board that was only read logged a drop:\n%s", events(t, e))
+		}
+	})
+}
