@@ -45,6 +45,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   emulator is shut down, not after. (`768df22`)
 
 ### Fixed
+- ATC: `atc wait` ended with exit 1, which means "the ticket left the line",
+  when the machine was too busy for its process listing to answer in time,
+  so a waiter still in line gave up its place. It now says so and looks
+  again. (`3a0f3d6`)
 - ATC: with several roster emulators shut down for going unused, the one
   woken for whoever comes next was followed by another each sweep until all
   were running again. One is now woken, and another only if it fails to
