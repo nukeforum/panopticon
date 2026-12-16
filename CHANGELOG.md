@@ -27,6 +27,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   by how long it had been up, so it could shut down one used minutes before.
   A release now records when, and the limit and the recycler count from it.
   (`dc2d5a1`)
+- ATC: the limit on emulators and the pressure monitor logged an emulator as
+  shut down before telling it to go, so one that did not answer was logged
+  as done. They now log after the command. (`96b5722`)
+- ATC: `panopticon atc limit` accepted 0 or less, which stops every build. A
+  limit under 1 is now refused. (`96b5722`)
 
 ## 2026-12-15
 
