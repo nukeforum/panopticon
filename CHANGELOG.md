@@ -41,6 +41,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   emulator is shut down, not after. (`768df22`)
 
 ### Fixed
+- ATC: roster emulators shut down for pressure were all started again once
+  it had been calm, wanted or not, which brought the pressure back. One shut
+  down for pressure now stays down until it is wanted. (`f3af53e`)
 - A beg session, or a plugin's session started with the new
   `pluginkit.RunSessionRetry`, waits up to a minute for `claude` when it
   can't start, instead of failing. Claude Code's npm autoupdate reinstalls
