@@ -123,8 +123,13 @@ type Provider interface {
 - **Items** carry their own presentation: `Label`, `State`, `Tone`, `Summary`,
   `Note` and `Details`, the `Actions` that apply now (`enter` runs the first),
   `Attention` (counted in the header, `<title>: N waiting on you (J)`; `J`
-  opens on the first one) and `Busy`. All provider text is shown as printable
-  ASCII only, so a provider can't put control sequences on the terminal.
+  opens on the first one), `Busy`, and `URL`, the ticket's web page, which the
+  panel's `o` key opens in the browser. All provider text is shown as printable
+  ASCII only, so a provider can't put control sequences on the terminal, and
+  only an absolute `http`/`https` URL with no spaces or control characters is
+  opened.
+- **The panel's own keys** are `↑`/`↓` (`k`/`j`), `o`, `J`, `esc` and `q`. An
+  action can't use one of them: the panel handles the key itself.
 - **`Commander`** (optional) gives a provider commands of its own, run as
   separate processes: `Env.Self` plus arguments. Compiled in, `Env.Self` is
   `panopticon __ticketing <name>`; side-loaded, it is the program itself. This

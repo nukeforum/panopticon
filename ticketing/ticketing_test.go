@@ -69,7 +69,7 @@ func (f *fakeProvider) Record(prs []MergedPR) (Outcome, error) {
 		if _, ok := f.items[id]; ok {
 			continue
 		}
-		f.items[id] = Item{ID: id, PR: pr.Number, Label: pr.Title, State: "working", Busy: true}
+		f.items[id] = Item{ID: id, PR: pr.Number, Label: pr.Title, State: "working", Busy: true, URL: "https://tickets.example/" + id}
 		f.order = append(f.order, id)
 		o.Work = append(o.Work, id)
 	}
@@ -320,7 +320,8 @@ func TestRPCRoundTrip(t *testing.T) {
 		t.Errorf("Work = %+v, %v", o, err)
 	}
 	items, err := c.Items()
-	want := []Item{{ID: "7", PR: 7, Label: "t", State: "ready", Attention: true, Actions: []Action{{Key: "x", Label: "dismiss"}}}}
+	want := []Item{{ID: "7", PR: 7, Label: "t", State: "ready", Attention: true, Actions: []Action{{Key: "x", Label: "dismiss"}},
+		URL: "https://tickets.example/7"}}
 	if err != nil || !reflect.DeepEqual(items, want) {
 		t.Errorf("Items = %+v, %v", items, err)
 	}

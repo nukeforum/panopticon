@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -234,9 +237,9 @@ func (m Model) selectedTicket() (ticketing.Item, bool) {
 }
 
 // handleTicketsKey routes keys while the tickets panel is open: ↑/↓ (k/j) select, J/esc/q
-// close, ctrl+c quits; enter runs the selected item's first action, and any other key
-// the item lists as an action runs that action. The outcome shows on the panel's status
-// line.
+// close, ctrl+c quits, o opens the selected item's URL in the browser; enter runs the
+// selected item's first action, and any other key the item lists as an action runs that
+// action. The outcome shows on the panel's status line.
 func (m Model) handleTicketsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
@@ -260,6 +263,15 @@ func (m Model) handleTicketsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if !ok || m.tickets.p == nil {
 		return m, nil
 	}
+	if key == "o" {
+		u, err := ticketURL(it.URL)
+		if err != nil {
+			(&m).setTransient(fmt.Sprintf("can't open %s: %s", core.Asciiize(it.Label), err))
+			return m, nil
+		}
+		(&m).setTransient(fmt.Sprintf("opening %s…", core.Asciiize(it.Label)))
+		return m, openURLCmd(u)
+	}
 	if key == "enter" {
 		if len(it.Actions) == 0 {
 			(&m).setTransient(fmt.Sprintf("nothing to do on %s now — it is %s", it.Label, it.State))
@@ -281,6 +293,27 @@ func (m Model) handleTicketsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.ticketsOpen = false
 	}
 	return m, tea.Batch(cmds...)
+}
+
+// ticketURL checks an item's URL before the o key hands it to the browser. A
+// side-loaded provider is another program, so only an absolute http(s) URL with a host
+// and no whitespace or control characters is opened: never a file, an app scheme, or
+// text that a shell or the opener would read as more than one argument.
+func ticketURL(raw string) (string, error) {
+	if raw == "" {
+		return "", errors.New("it has no link")
+	}
+	if strings.IndexFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return "", errors.New("its link contains spaces or control characters")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", errors.New("its link is not a URL")
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", errors.New("its link is not an http(s) URL")
+	}
+	return u.String(), nil
 }
 
 func hasAction(it ticketing.Item, key string) bool {
@@ -332,7 +365,7 @@ func (m Model) ticketsPanel(budget int) []string {
 	}
 	inner = append(inner,
 		sgr(color, "1", fmt.Sprintf("%s — %d waiting on you", title, m.ticketsAttention())),
-		sgr(color, "2", "↑/↓ select · enter or an item's keys act on it · J/esc/q close"))
+		sgr(color, "2", "↑/↓ select · enter or an item's keys act on it · o opens its page · J/esc/q close"))
 	if m.tickets.err != "" {
 		inner = append(inner, sgr(color, "31", "! "+core.Asciiize(m.tickets.err)))
 	}
@@ -374,15 +407,15 @@ func (m Model) ticketsPanel(budget int) []string {
 				}
 			}
 		}
-		if len(it.Actions) > 0 {
-			hint := ""
-			for i, a := range it.Actions {
-				if i > 0 {
-					hint += " · "
-				}
-				hint += core.Asciiize(a.Key + " " + a.Label)
-			}
-			inner = append(inner, "", sgr(color, "2", hint))
+		var hints []string
+		for _, a := range it.Actions {
+			hints = append(hints, core.Asciiize(a.Key+" "+a.Label))
+		}
+		if _, err := ticketURL(it.URL); err == nil {
+			hints = append(hints, "o open in browser")
+		}
+		if len(hints) > 0 {
+			inner = append(inner, "", sgr(color, "2", strings.Join(hints, " · ")))
 		}
 	}
 	return renderPanel(color, title, jobsTitleStyle, jobsBorderStyle, inner, innerW)

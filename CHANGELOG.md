@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## 2026-12-16
 
 ### Added
+- Tickets panel (`J`): `o` opens the selected ticket's page in the browser.
+  Providers give the page as the new `ticketing.Item` field `URL`. Only an
+  absolute `http`/`https` URL with no spaces or control characters is opened,
+  and the panel offers `o` only on an item that has one. `o` is now one of the
+  panel's own keys, so an item's action can't use it.
 - ATC: a pressure monitor. `pressure.probes` names commands that each print a
   number and the levels at which it is a warning or critical. While one is
   over, the service takes one step a sweep: shut down an emulator nobody

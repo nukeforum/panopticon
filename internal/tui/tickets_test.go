@@ -183,6 +183,14 @@ func (b *boardProvider) Items() ([]ticketing.Item, error) {
 	var out []ticketing.Item
 	for id, it := range b.load() {
 		item := ticketing.Item{ID: id, PR: it.PR, Label: "B-" + id, Title: it.Title, State: it.Phase, Summary: "summary of " + id}
+		// The title picks the item's link, for the o key's tests.
+		switch it.Title {
+		case "unlinked":
+		case "file link":
+			item.URL = "file:///etc/passwd"
+		default:
+			item.URL = "https://board.example/browse/B-" + id
+		}
 		switch it.Phase {
 		case "queued", "applying":
 			item.Busy, item.State = true, it.Phase+"…"
@@ -557,6 +565,130 @@ func TestTicketsPanelSanitizesProviderText(t *testing.T) {
 	for _, want := range []string{"L]52;c;", "T]52", "S]52", "U]52", "N]52", "D]52", "a A]52"} {
 		if !containsStripped(out, want) {
 			t.Errorf("sanitized text %q missing from the panel", want)
+		}
+	}
+}
+
+// ticketsOpenSeam points the browser seam at a script that records the URL it is given,
+// and returns the file it records to.
+func ticketsOpenSeam(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "url.txt")
+	opener := filepath.Join(dir, "opener.sh")
+	if err := os.WriteFile(opener, []byte("#!/bin/bash\nprintf '%s' \"$1\" > "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PANOPTICON_OPEN_CMD", opener)
+	return marker
+}
+
+// mergedTitles is a tick in which SELF PRs 7, 8, … merge, titled as given.
+func mergedTitles(titles ...string) collectDoneMsg {
+	msg := collectDoneMsg{rm: core.RenderModel{GeneratedAt: "t"}}
+	for i, title := range titles {
+		n := 7 + i
+		msg.mergedSelf = append(msg.mergedSelf, core.DispRec{Number: n, Title: title,
+			URL: fmt.Sprintf("https://gh/%d", n), Disposition: "merged", Base: "develop"})
+	}
+	return msg
+}
+
+// TestTicketsOpenKey: o opens the selected item's URL in the browser, whether or not the
+// item has actions, without passing the key to the provider; the panel offers it only
+// for an item with a link.
+func TestTicketsOpenKey(t *testing.T) {
+	marker := ticketsOpenSeam(t)
+	m := boardModel(t, false)
+	nm, _ := m.Update(mergedSelfTick())
+	m = nm.(Model)
+	m, _ = pressT(t, m, key('J'))
+	// Still queued: the item has no actions, and o still opens it.
+	if len(m.tickets.items[0].Actions) != 0 {
+		t.Fatalf("the item should have no actions yet: %+v", m.tickets.items[0])
+	}
+	if !containsStripped(m.render(), "o open in browser") {
+		t.Errorf("an item with a link should offer o:\n%s", m.render())
+	}
+	m, cmd := pressT(t, m, key('o'))
+	if cmd == nil {
+		t.Fatal("o on an item with a link must return a URL-open command")
+	}
+	if !containsStripped(m.render(), "opening B-7") {
+		t.Errorf("o should say what it opens:\n%s", m.render())
+	}
+	cmd()
+	if b, _ := os.ReadFile(marker); string(b) != "https://board.example/browse/B-7" {
+		t.Errorf("the browser got %q, want the item's URL", string(b))
+	}
+	if it := m.tickets.items[0]; it.State != "queued…" || !m.ticketsOpen {
+		t.Errorf("o must not act on the item or close the panel: open=%v %+v", m.ticketsOpen, it)
+	}
+}
+
+// TestTicketsOpenKeyRefusesMissingOrUnsafeLinks: o on an item with no link, or with a
+// link that is not http(s), opens nothing and says why.
+func TestTicketsOpenKeyRefusesMissingOrUnsafeLinks(t *testing.T) {
+	marker := ticketsOpenSeam(t)
+	m := boardModel(t, false)
+	nm, _ := m.Update(mergedTitles("unlinked", "file link"))
+	m = nm.(Model)
+	m, _ = pressT(t, m, key('J'))
+	for _, tc := range []struct{ label, why string }{
+		{"B-8", "its link is not an http(s) URL"}, // "file link"; newest PR first
+		{"B-7", "it has no link"},                 // "unlinked"
+	} {
+		it, _ := m.selectedTicket()
+		if it.Label != tc.label {
+			t.Fatalf("selected %s, want %s", it.Label, tc.label)
+		}
+		var cmd tea.Cmd
+		m, cmd = pressT(t, m, key('o'))
+		if cmd != nil {
+			t.Errorf("%s: o must open nothing", tc.label)
+		}
+		if want := "can't open " + tc.label + ": " + tc.why; !containsStripped(m.render(), want) {
+			t.Errorf("%s: panel should say %q:\n%s", tc.label, want, m.render())
+		}
+		m, _ = pressT(t, m, key('j'))
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("the browser must not have been started: %v", err)
+	}
+	for sel, label := range map[int]string{0: "B-8, file link", 1: "B-7, unlinked"} {
+		m.ticketsSel = sel
+		if containsStripped(m.render(), "o open in browser") {
+			t.Errorf("%s: an item without an http(s) link must not offer o:\n%s", label, m.render())
+		}
+	}
+}
+
+func TestTicketURL(t *testing.T) {
+	for _, tc := range []struct {
+		in, want, err string
+	}{
+		{"https://example.atlassian.net/browse/ABC-1", "https://example.atlassian.net/browse/ABC-1", ""},
+		{"http://jira.local:8080/browse/X-2?focused=1#c", "http://jira.local:8080/browse/X-2?focused=1#c", ""},
+		{"", "", "it has no link"},
+		{"https://x/browse/A 1", "", "its link contains spaces or control characters"},
+		{"https://x/a\n; rm -rf ~", "", "its link contains spaces or control characters"},
+		{"https://x/\x1b[2J", "", "its link contains spaces or control characters"},
+		{"file:///etc/passwd", "", "its link is not an http(s) URL"},
+		{"javascript:alert(1)", "", "its link is not an http(s) URL"},
+		{"vscode://open?x", "", "its link is not an http(s) URL"},
+		{"https:///no-host", "", "its link is not an http(s) URL"},
+		{"/browse/ABC-1", "", "its link is not an http(s) URL"},
+		{"https://[::1", "", "its link is not a URL"},
+	} {
+		got, err := ticketURL(tc.in)
+		if tc.err == "" {
+			if err != nil || got != tc.want {
+				t.Errorf("ticketURL(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+			}
+			continue
+		}
+		if err == nil || err.Error() != tc.err || got != "" {
+			t.Errorf("ticketURL(%q) = %q, %v; want error %q", tc.in, got, err, tc.err)
 		}
 	}
 }

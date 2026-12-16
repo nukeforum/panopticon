@@ -62,7 +62,7 @@ const (
 
 // Action is a key the user may press on an item, and what it does, for the panel's hint.
 // Key is one key as Bubble Tea names it ("a", "r", "x"); enter runs an item's first
-// action. The panel's own keys (↑/↓ k/j, J/esc/q) can't be actions.
+// action. The panel's own keys (↑/↓ k/j, o, J/esc/q) can't be actions.
 type Action struct {
 	Key   string `json:"key"`
 	Label string `json:"label"`
@@ -87,6 +87,9 @@ type Item struct {
 	Details []string `json:"details,omitempty"`
 	// Actions are the keys that do something to this item now.
 	Actions []Action `json:"actions,omitempty"`
+	// URL is the ticket's web page, opened in the browser by the panel's o key. Only an
+	// absolute http or https URL is opened. Empty when the item has no page.
+	URL string `json:"url,omitempty"`
 }
 
 // Setting is one of a provider's own rows on the settings screen. ←/→ step Value through
