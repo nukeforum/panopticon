@@ -493,7 +493,7 @@ func (d *dashboard) compute() Dict {
 		"general_running": nil,
 		"build_limit":     limit,
 		"free_slots":      nil,
-		"builds_starting": len(b.grants),
+		"builds_starting": b.starting,
 		"build_queue":     len(slotQueue),
 		"lane_running":    nil, // includes one let through and still starting
 		"lane_slots":      e.Builds.LaneSlots,

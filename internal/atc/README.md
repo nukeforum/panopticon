@@ -196,6 +196,7 @@ through and the services do not start; the event log says so once
 | `builds.limit` | 4 | Concurrent builds. `panopticon atc limit N`, the tuner and [pressure](#pressure) change the limit in force (`config.json`); this is only its starting value. |
 | `builds.command_pattern` | `^(gradlew\|gradle\|build\w*\.sh)$` | Basenames that are a build command. |
 | `builds.lane_slots` | 1 | Slots kept for module builds. |
+| `builds.grant_pending_seconds`, `builds.grant_gap_seconds` | 60, 30 | How long a build let through holds its slot before its process shows up, and after its process has gone. One command can run several builds in a row (a script that builds a tool, then the app); without the gap the slot was offered to the next in line between two of them, and that session was then refused. A session starting its own next build does not wait the gap out. |
 | `builds.hook_deadline_seconds` | 20 | A build the hook cannot judge within this long is refused and told to retry. Keep it under the hook's `timeout` in `settings.json`. 0 for no deadline. |
 | `builds.heavy_modules` | `[]` | Modules whose tasks do not qualify for the module-build slot. |
 | `devices.run_directory` | — | A folder under a root holding one sub-folder per emulator serial; working in `…/<run_directory>/emulator-5554` counts as using that emulator. |
@@ -641,7 +642,7 @@ rename, under an exclusive `flock` on `lock`.
 |---|---|
 | `leases.json` | worktree or emulator → holding session, its name, last activity, the worktree's path |
 | `queues.json` | resource → the sessions in line, in order, with tickets and offers |
-| `build-grants.json` | builds let through in the last minute that `ps` may not show yet |
+| `build-grants.json` | builds let through that still hold a slot: not yet shown by `ps`, running, or only just ended |
 | `module-builds.json` | builds running in the module-build slot |
 | `config.json` | the build limit in force |
 | `emulator-health.json` | each emulator's last measured memory and uptime, and restart state |

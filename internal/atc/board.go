@@ -43,6 +43,9 @@ type Board struct {
 	builds      []build
 	buildAt     map[string]int
 	buildsKnown bool
+	// starting is the grants that hold a slot with no build running: one still starting,
+	// or one whose build has only just ended. Set by freeSlots.
+	starting int
 
 	// dropped is the places in line current left out, by ticket: logged when the board
 	// is saved, which is when they are gone for good.
@@ -102,14 +105,25 @@ func (b *Board) laneFree() int {
 	return max(0, b.e.Builds.LaneSlots-len(b.laneBuilds().dirs))
 }
 
-// freeSlots is the general build slots not taken by a running build or by one just let
-// through and still starting.
+// freeSlots is the general build slots not taken by a running build, by one just let
+// through and still starting, or by one whose command may be about to start another.
 func (b *Board) freeSlots() int {
 	var grants []Dict
+	b.starting = 0
 	for _, grant := range b.grants {
-		if b.now-num(grant, "t") < b.e.Builds.GrantPendingSeconds && !b.building(str(grant, "dir")) {
-			grants = append(grants, grant)
+		switch {
+		case b.building(str(grant, "dir")):
+			// Counted as a running build. The grant is kept: a command that runs one build
+			// after another (a script that builds a tool, then the app) has no build for a
+			// moment in between, and its slot is not free then.
+			grant["seen"] = b.now
+		case has(grant, "seen") && b.now-num(grant, "seen") < b.e.Builds.GrantGapSeconds,
+			!has(grant, "seen") && b.now-num(grant, "t") < b.e.Builds.GrantPendingSeconds:
+			b.starting++
+		default:
+			continue
 		}
+		grants = append(grants, grant)
 	}
 	b.grants = grants
 	lane := b.laneBuilds()
@@ -119,7 +133,20 @@ func (b *Board) freeSlots() int {
 			general++
 		}
 	}
-	return max(0, b.e.buildLimit()-general-len(b.grants))
+	return max(0, b.e.buildLimit()-general-b.starting)
+}
+
+// between drops the slots held for owner's commands, or for a build in dir, whose build
+// has ended: the next build is being asked for here, so no other is coming from them.
+func (b *Board) between(owner, dir string) {
+	var grants []Dict
+	for _, grant := range b.grants {
+		if has(grant, "seen") && !b.building(str(grant, "dir")) && (str(grant, "session") == owner || str(grant, "dir") == dir) {
+			continue
+		}
+		grants = append(grants, grant)
+	}
+	b.grants = grants
 }
 
 // current is the entries of a stored line whose session is alive and whose heartbeat has not lapsed.

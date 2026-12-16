@@ -307,8 +307,6 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				denials = append(denials, "ATC: "+hold+" Your build was not started. Do not delete anything yourself to make "+
 					"room, and do not retry in a loop: "+advice+" Work that needs no build can go on.")
 			} else if isGradle {
-				waiting := b.queue(BuildSlot)
-				mine := reservedFor(waiting, session)
 				buildDir := buildsIn
 				if buildDir == "" {
 					buildDir = targets.firstDir()
@@ -316,6 +314,9 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				if buildDir == "" {
 					buildDir = strings.TrimRight(cwd, "/")
 				}
+				b.between(session, buildDir)
+				waiting := b.queue(BuildSlot)
+				mine := reservedFor(waiting, session)
 				small := e.moduleBuild(command, cwd)
 				laneLine := b.queue(LaneSlot)
 				laneMine := reservedFor(laneLine, session)

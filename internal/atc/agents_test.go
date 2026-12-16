@@ -231,6 +231,7 @@ func TestEachSubAgentHasItsOwnPlaceInTheBuildLine(t *testing.T) {
 		t.Fatalf("and holds its own ticket: %q", ticketRE.FindString(first))
 	}
 	delete(w.builds, alpha)
+	w.now += e.Builds.GrantGapSeconds
 	if reason := as(t, e, "sess-1", "a2", gradlew, gamma); !strings.Contains(reason, "#2 of 2") {
 		t.Errorf("a freed slot is kept for the sub-agent that waited first, not its sibling: %q", reason)
 	}
@@ -252,6 +253,7 @@ func TestReservedPlacePassesBetweenKin(t *testing.T) {
 	as(t, e, "sess-1", "", gradlew, beta)
 	as(t, e, "sess-3", "", gradlew, worktree(e, "gamma"))
 	delete(w.builds, alpha)
+	w.now += e.Builds.GrantGapSeconds
 	if reason := as(t, e, "sess-1", "a1", gradlew, beta); reason != "" {
 		t.Fatalf("a sub-agent uses the slot reserved for its session: %s", reason)
 	}

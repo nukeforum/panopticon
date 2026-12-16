@@ -350,6 +350,7 @@ func TestBuildLimit(t *testing.T) {
 		}
 	}
 	delete(w.builds, alpha)
+	w.now += e.Builds.GrantGapSeconds
 	if reason := bash(t, e, "sess-3", build, worktree(e, "gamma")); !strings.Contains(reason, "build limit reached") {
 		t.Errorf("a freed slot is kept for the session first in line, not a newcomer: %q", reason)
 	}
@@ -1129,5 +1130,86 @@ func TestCommandThatExitsNonZeroIsAnErrorOnlyWhereItHasToSucceed(t *testing.T) {
 	}
 	if _, err := e.Check(time.Second, "another-tool"); err != nil {
 		t.Errorf("Check: a command that exits 0 is an error: %v", err)
+	}
+}
+
+func TestSlotIsNotOfferedBetweenTheBuildsOfOneCommand(t *testing.T) {
+	e, w := fixture(t)
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+	const build = "./gradlew assembleDebug"
+	offered := func(session string) bool {
+		t.Helper()
+		var is bool
+		if err := e.locked(func() error {
+			b := e.newBoard()
+			for _, entry := range b.queue(BuildSlot) {
+				is = is || (str(entry, "session") == session && has(entry, "offered"))
+			}
+			b.save()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return is
+	}
+	// sess-1's command builds a tool, then the app: two builds, with none for a moment between.
+	if reason := bash(t, e, "sess-1", build, alpha); reason != "" {
+		t.Fatal(reason)
+	}
+	w.builds[alpha] = 5001
+	w.now += 5
+	if reason := bash(t, e, "sess-2", build, beta); !strings.Contains(reason, "build limit reached") {
+		t.Fatalf("a second build is over the limit: %q", reason)
+	}
+	delete(w.builds, alpha) // the first build has ended
+	w.now += e.Builds.GrantGapSeconds - 1
+	if offered("sess-2") {
+		t.Fatal("the slot is offered to the next in line while its command may start another build")
+	}
+	w.builds[alpha] = 5002 // and it does
+	w.now += 600
+	if offered("sess-2") {
+		t.Fatal("the slot is offered while the command's second build runs")
+	}
+	// When that build has been gone for the gap, the slot is free.
+	delete(w.builds, alpha)
+	w.now += e.Builds.GrantGapSeconds - 1
+	if offered("sess-2") {
+		t.Fatal("the slot is offered just short of the gap")
+	}
+	w.now += 1
+	if !offered("sess-2") {
+		t.Fatal("the slot is not offered once the build has been gone for the gap")
+	}
+}
+
+func TestSessionStartsItsNextBuildWithoutWaitingOutTheGap(t *testing.T) {
+	e, w := fixture(t)
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+	const build = "./gradlew assembleDebug"
+	bash(t, e, "sess-1", build, alpha)
+	w.builds[alpha] = 5001
+	w.now += 5
+	// The board sees the build running.
+	if err := e.locked(func() error { b := e.newBoard(); b.freeSlots(); b.save(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	delete(w.builds, alpha)
+	w.now += 2
+	// Another session's build in another worktree waits out the gap; the same session's next build does not.
+	if reason := bash(t, e, "sess-2", build, beta); !strings.Contains(reason, "build limit reached") {
+		t.Fatalf("another session takes the slot inside the gap: %q", reason)
+	}
+	if err := e.locked(func() error { b := e.newBoard(); b.dequeue(BuildSlot, "sess-2"); b.save(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if reason := bash(t, e, "sess-1", build, alpha); reason != "" {
+		t.Fatalf("a session's next build waits for the gap its own last build left: %s", reason)
 	}
 }

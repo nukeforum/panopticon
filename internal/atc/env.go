@@ -50,6 +50,9 @@ type Settings struct {
 		// GrantPendingSeconds: a granted build counts against the limit for this long
 		// before its process shows up.
 		GrantPendingSeconds float64 `json:"grant_pending_seconds"`
+		// GrantGapSeconds: a granted build still counts for this long after its process
+		// has gone, since its command may start another build.
+		GrantGapSeconds float64 `json:"grant_gap_seconds"`
 		// HookDeadlineSeconds: a build the hook cannot judge within this long of starting
 		// is refused. Claude Code runs a command whose hook has not answered by the hook's
 		// own timeout, so this must be shorter than that. 0 for no deadline.
@@ -242,6 +245,7 @@ func DefaultSettings() Settings {
 	s.Builds.CommandPattern = `^(gradlew|gradle|build\w*\.sh)$`
 	s.Builds.LaneSlots = 1
 	s.Builds.GrantPendingSeconds = 60
+	s.Builds.GrantGapSeconds = 30
 	s.Builds.HookDeadlineSeconds = 20
 	s.Devices.ParkedLeaseSeconds = 5 * 60
 	s.Devices.RosterGraceSeconds = 2 * 60
