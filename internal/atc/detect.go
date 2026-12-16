@@ -143,6 +143,24 @@ func (e *Env) nestedScripts(text, cwd string, depth int) string {
 }
 
 // pyBase is Python's os.path.basename: everything after the last slash.
+// scriptBuilds reports whether a script's text starts a Gradle build: an invocation that
+// only asks Gradle something (--status and the like) is not one, as on a command line.
+func scriptBuilds(text string) bool {
+	for _, at := range scriptRunsGradleRE.FindAllStringIndex(text, -1) {
+		first := ""
+		if text[at[1]-1] != '\n' { // the arguments are on this line
+			line, _, _ := strings.Cut(text[at[1]:], "\n")
+			if words := strings.Fields(line); len(words) > 0 {
+				first = strings.Trim(words[0], `"'`)
+			}
+		}
+		if !gradleQuery([]string{first}) {
+			return true
+		}
+	}
+	return false
+}
+
 func pyBase(path string) string { return path[strings.LastIndexByte(path, '/')+1:] }
 
 // runsGradle reports whether command starts a Gradle build, and the text of the wrapper
@@ -160,7 +178,7 @@ func (e *Env) runsGradle(command, cwd string) (bool, string) {
 			}
 		} else if text, script := e.shellScript(c.word, command, cwd); script {
 			text += e.nestedScripts(text, cwd, 3)
-			if scriptRunsGradleRE.MatchString(stripHeredocs(text)) {
+			if scriptBuilds(stripHeredocs(text)) {
 				return true, text
 			}
 		}
@@ -218,8 +236,8 @@ func (e *Env) moduleBuild(command, cwd string) bool {
 		base := pyBase(c.word)
 		if text, script := e.shellScript(c.word, command, cwd); script {
 			text = stripHeredocs(text)
-			if !e.isBuildCommand(base) && !scriptRunsGradleRE.MatchString(text) {
-				if scriptRunsGradleRE.MatchString(stripHeredocs(e.nestedScripts(text, cwd, 3))) {
+			if !e.isBuildCommand(base) && !scriptBuilds(text) {
+				if scriptBuilds(stripHeredocs(e.nestedScripts(text, cwd, 3))) {
 					return false // a build a level further down cannot be judged by these arguments
 				}
 				continue

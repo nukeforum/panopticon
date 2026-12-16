@@ -392,8 +392,11 @@ func TestScriptWithoutAnExtensionThatRunsABuildIsABuild(t *testing.T) {
 	write(t, filepath.Join(beta, "scripts", "notes"), "run ./gradlew build first\n")
 	write(t, filepath.Join(beta, "scripts", "report"), "#!/usr/bin/env python3\n# run ./gradlew build first\n")
 	write(t, filepath.Join(beta, "tool"), tool)
+	write(t, filepath.Join(beta, "scripts", "daemons"), "#!/bin/sh\n./gradlew --status 2>/dev/null | grep IDLE\n../other/gradlew --stop\n")
+	write(t, filepath.Join(beta, "scripts", "both"), "#!/bin/sh\n./gradlew --status\n./gradlew assembleDebug\n")
 	for _, command := range []string{
 		"./scripts/tool --help 2>&1 | head -30", "bash scripts/tool list", beta + "/scripts/tool list", "./scripts/launcher list",
+		"./scripts/both", // asks Gradle a question, then builds
 	} {
 		if reason := bash(t, e, "sess-2", command, beta); !strings.Contains(reason, "build limit reached") {
 			t.Errorf("%s runs Gradle and counts against the limit: %q", command, reason)
@@ -405,6 +408,9 @@ func TestScriptWithoutAnExtensionThatRunsABuildIsABuild(t *testing.T) {
 		"./scripts/report",       // a script, but not a shell's
 		"./scripts/missing list", // no such file
 		"cat scripts/tool",       // named, not run
+		"./scripts/daemons",      // only asks Gradle about its daemons, as `./gradlew --status` does
+		"sh -n scripts/tool",     // checked for syntax, not run
+		"bash -n ./scripts/tool", // the same
 		"tool list",              // a bare word is looked up on the PATH, not in this folder
 	} {
 		if reason := bash(t, e, "sess-3", command, beta); reason != "" {

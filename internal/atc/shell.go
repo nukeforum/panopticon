@@ -28,6 +28,9 @@ var wrappers = map[string]bool{
 	"caffeinate": true, "eval": true, "timeout": true, "gtimeout": true, "nice": true, "env": true, "stdbuf": true,
 }
 
+// shells are the wrappers that take a script to run.
+var shells = map[string]bool{"sh": true, "zsh": true, "bash": true}
+
 func isWord(c byte) bool {
 	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
@@ -150,6 +153,10 @@ func firstWords(command string) []simpleCommand {
 	var found []simpleCommand
 	for _, segment := range segmentRE.Split(maskQuoted(command), -1) {
 		words := strings.Fields(envPrefixRE.ReplaceAllString(pyStrip(segment), ""))
+		// A shell told only to read a script (-n) runs nothing in it.
+		if len(words) > 1 && shells[words[0]] && words[1] == "-n" {
+			continue
+		}
 		wrapped := false
 		for len(words) > 0 && (wrappers[words[0]] || strings.HasPrefix(words[0], "-") ||
 			(wrapped && wrapperArgumentRE.MatchString(words[0]))) {

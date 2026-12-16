@@ -86,7 +86,8 @@ as its first argument), directly or through a wrapper (`timeout`, `nohup`,
 scripts deep. A shell script is a name ending in `.sh`, or a path to a file
 that starts with a shell's `#!` line (the Python original looked only inside
 `.sh` files, so a script kept without the extension ran its build past the
-limit). A build started by a script counts as running in the worktree
+limit). A script whose Gradle invocations are all queries is not a build, and
+nor is a script a shell only reads (`sh -n`). A build started by a script counts as running in the worktree
 the script changes into (its first `cd` that names one), wherever the script
 is kept: that worktree is leased, and the build's slot is held there until
 the build ends. The Python original recorded it under the first worktree the
