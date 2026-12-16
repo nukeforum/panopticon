@@ -125,6 +125,12 @@ type Settings struct {
 		Reclaim Reclaim `json:"reclaim"`
 		// SampleSeconds: how often free space is recorded, for the rate it is falling at.
 		SampleSeconds float64 `json:"sample_seconds"`
+		// WarnGB: with less free space than this the user and the sessions are told, once;
+		// nothing is held. FallGB: the same when free space has fallen by more than this
+		// within FallSeconds, going by the recorded samples. 0 turns either off.
+		WarnGB      float64 `json:"warn_gb"`
+		FallGB      float64 `json:"fall_gb"`
+		FallSeconds float64 `json:"fall_seconds"`
 		// Ledger: the folders whose size is measured for the ledger, at most every
 		// LedgerSeconds and only while no build runs. 0 turns it off.
 		Ledger        []string `json:"ledger"`
@@ -142,6 +148,27 @@ type Settings struct {
 		// a sub-agent finishing; this bounds how long its successor waits.
 		IdleSeconds float64 `json:"idle_seconds"`
 	} `json:"agents"`
+	// Pressure: what the service does when the machine runs short of something a probe
+	// measures (pressure.go). With no probes it does nothing.
+	Pressure struct {
+		// Seconds: how often the probes are run. At most one thing is stopped each time.
+		Seconds float64         `json:"seconds"`
+		Probes  []PressureProbe `json:"probes"`
+		// Emulators: shut down an emulator nobody holds or waits for, before anything else.
+		Emulators bool `json:"emulators"`
+		// Shed: commands that stop idle things, tried in order after the emulators.
+		Shed []ShedStep `json:"shed"`
+		// LimitDrop: how far under the limit in force the build limit may be lowered when
+		// nothing idle is left, one step every LimitSeconds. 0: never lowered.
+		LimitDrop    int     `json:"limit_drop"`
+		LimitSeconds float64 `json:"limit_seconds"`
+		// CalmSeconds: how long every probe must have been normal before the build limit
+		// is put back and the roster and the tuner carry on.
+		CalmSeconds float64 `json:"calm_seconds"`
+	} `json:"pressure"`
+	// Announce is a command that tells the other sessions something (a message bus, a
+	// chat tool); the message is added as its last argument. Empty: nobody is told.
+	Announce []string `json:"announce"`
 	// Plugins teach the hook about tools it does not know (plugin.go).
 	Plugins []Plugin `json:"plugins"`
 }
@@ -238,6 +265,12 @@ func DefaultSettings() Settings {
 	s.Disk.CleanupMerged = true
 	s.Disk.MergedSeconds = 300
 	s.Disk.SampleSeconds = 300
+	s.Disk.FallSeconds = 3600
+	s.Pressure.Seconds = 60
+	s.Pressure.Emulators = true
+	s.Pressure.LimitDrop = 1
+	s.Pressure.LimitSeconds = 10 * 60
+	s.Pressure.CalmSeconds = 30 * 60
 	s.Disk.LedgerSeconds = 24 * 3600
 	s.Disk.Ledger = []string{"~/.gradle/caches/build-cache-1", "~/.gradle", "~/.android/avd", "~/Library/Caches", "~/.npm"}
 	s.Disk.Reclaim = Reclaim{
@@ -345,6 +378,9 @@ func NewEnv(world World) (*Env, error) {
 		return nil, err
 	}
 	if err = checkRoster(e.Devices.Roster); err != nil {
+		return nil, err
+	}
+	if err = checkPressure(&e.Settings); err != nil {
 		return nil, err
 	}
 	return e, nil

@@ -140,7 +140,73 @@ func (e *Env) DiskCheck(out io.Writer) error {
 			fmt.Fprintf(out, "DISK ok: %.1f GB free; builds may start again\n", float64(freeGB))
 		}
 	}
-	return writeFile(e.diskPath(), encode(Dict{"state": state, "free_bytes": view.FreeBytes, "checked": e.Now()}, false))
+	record := Dict{"state": state, "free_bytes": view.FreeBytes, "checked": e.Now()}
+	if err := e.diskWarnings(out, view, last, record); err != nil {
+		return err
+	}
+	return writeFile(e.diskPath(), encode(record, false))
+}
+
+// diskWarnings tells the user and the sessions, once each, that free space is under
+// disk.warn_gb or has fallen by more than disk.fall_gb within disk.fall_seconds. Nothing
+// is held for either: they are the notice that comes before the hold. What has been
+// said is kept in record, the monitor's state.
+func (e *Env) diskWarnings(out io.Writer, view DiskView, last, record Dict) error {
+	if view.TotalBytes == 0 {
+		// The disk could not be read: say nothing, and keep what was said.
+		for _, key := range []string{"low", "falling"} {
+			if truthy(last[key]) {
+				record[key] = true
+			}
+		}
+		return nil
+	}
+	freeGB := float64(view.FreeBytes) / gigabyte
+	if e.Disk.WarnGB > 0 && freeGB < e.Disk.WarnGB {
+		record["low"] = true
+		if !truthy(last["low"]) {
+			if err := e.logEvent("disk-low", F("free_gb", round1(freeGB)), F("warn_gb", e.Disk.WarnGB)); err != nil {
+				return err
+			}
+			text := fmt.Sprintf("%.1f GB of disk is free, under the %.0f GB to be warned at. Builds are held under %.0f GB.",
+				freeGB, e.Disk.WarnGB, e.Disk.CriticalGB)
+			fmt.Fprintf(out, "DISK low: %s\n", text)
+			e.notify("Disk space is getting low", text)
+			e.announce("ATC: " + text)
+		}
+	} else if truthy(last["low"]) {
+		if err := e.logEvent("disk-low-ok", F("free_gb", round1(freeGB))); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "DISK no longer low: %.1f GB free\n", freeGB)
+	}
+	if fell := e.diskFall(freeGB); e.Disk.FallGB > 0 && fell > e.Disk.FallGB {
+		record["falling"] = true
+		if !truthy(last["falling"]) {
+			if err := e.logEvent("disk-falling", F("free_gb", round1(freeGB)), F("fell_gb", round1(fell)), F("seconds", e.Disk.FallSeconds)); err != nil {
+				return err
+			}
+			text := fmt.Sprintf("Free disk space has fallen %.1f GB in the last %s, to %.1f GB.", fell, minutes(e.Disk.FallSeconds), freeGB)
+			fmt.Fprintf(out, "DISK falling: %s\n", text)
+			e.notify("Disk space is falling fast", text)
+			e.announce("ATC: " + text)
+		}
+	}
+	return nil
+}
+
+// diskFall is how far free space is under the most recorded within disk.fall_seconds.
+func (e *Env) diskFall(freeGB float64) float64 {
+	if e.Disk.FallGB <= 0 {
+		return 0
+	}
+	now, most := e.Now(), freeGB
+	for _, sample := range tailJSONLines(e.diskSamplesPath(), 64<<10) {
+		if now-num(sample.d, "t") <= e.Disk.FallSeconds {
+			most = max(most, num(sample.d, "free_gb"))
+		}
+	}
+	return most - freeGB
 }
 
 // notify shows the user a desktop notification; best effort.

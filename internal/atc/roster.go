@@ -147,9 +147,15 @@ func (e *Env) RosterSweep(out io.Writer) (err error) {
 	}
 	var procs map[string]emulator
 	present := len(e.emulatorsPresent(listed, health, after, now))
+	pressed := e.pressureHold() != ""
 	for _, entry := range e.Devices.Roster {
 		serial, is := entry.Serial, after[entry.Serial]
 		if state := str(is, "state"); state != rosterDown && state != rosterFailed && state != rosterElsewhere {
+			continue
+		}
+		// Under pressure, and until it has been calm for a while, nothing is started.
+		if delete(is, "pressure"); pressed {
+			is["pressure"] = true
 			continue
 		}
 		// At the limit, an emulator started outside the roster has this one's place.
@@ -244,6 +250,10 @@ func (e *Env) rosterText(serial string, is Dict, now float64) string {
 		return "DOWN; being restarted to free host memory"
 	case rosterBooting, rosterUp:
 		return "coming up; adb does not list it as ready yet"
+	}
+	if truthy(is["pressure"]) {
+		return "DOWN; the machine is or has just been under pressure, so ATC starts it once that has been over for " +
+			minutes(e.Pressure.CalmSeconds)
 	}
 	if truthy(is["full"]) {
 		return fmt.Sprintf("DOWN; %d emulators are running, the most this machine runs at once, so ATC starts it when one of them goes",

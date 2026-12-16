@@ -32,6 +32,7 @@ the worktree and build-limit rules apply to any repository.
 | Emulator | One session at a time may drive it (install, input, `am start`, UI automation). Reading from it (`logcat`, `dumpsys`) is not restricted. An emulator held by a session that is itself waiting for a build slot is given up after 5 minutes. |
 | Build slots | At most `builds.limit` Gradle builds run at once (default 4). One more slot is kept for builds that only name tasks in light modules (`:module:task`), so a quick module test does not wait behind full builds. |
 | Disk | Under `disk.critical_gb` free, no new build starts until a clean-up has run. The worktree of a merged pull request is removed once nothing uses it. See [Disk space](#disk-space). |
+| Pressure | Off unless `pressure.probes` is set. While a probe reads over its level (memory, swap), the service stops what is idle, one thing at a time, and never anything in use. See [Pressure](#pressure). |
 
 A refused tool call is not an error to the session: the hook's answer says who
 holds the resource, puts the session in a first-come line, and gives it a
@@ -152,12 +153,13 @@ panopticon atc emulator-memory             each emulator's host memory and uptim
 panopticon atc recycle <serial> [--auto]   restart an emulator to free its memory
 panopticon atc recycle-sweep               measure emulators; restart one that is due and free
 panopticon atc disk                        free disk space, and whether builds are held back
+panopticon atc pressure                    what each pressure probe reads now, and what has been stopped for it
 panopticon atc cleanup [--apply]           show what the disk clean-up would remove; --apply removes it
 panopticon atc merged                      merged pull requests' worktrees waiting to be removed
 panopticon atc merged-sweep                remove those that nothing uses any more
 panopticon atc reclaim                     one pass of the continuous clean-up (see Continuous clean-up)
 panopticon atc ledger                      measure the ledger's folders now, if a measurement is due
-panopticon atc serve                       run the tuner, recycler, disk monitor, merged clean-up and reclaim
+panopticon atc serve                       run the tuner, recycler, disk and pressure monitors, merged clean-up and reclaim
 panopticon atc service [install|uninstall] the launchd job that keeps 'serve' running; bare: its status
 panopticon atc dashboard [--port N]        the web dashboard, on 127.0.0.1
 panopticon atc hook | stop-hook            called by Claude Code, with the tool call on stdin
@@ -188,7 +190,7 @@ error, not ignored.
 | `workspaces.lease_seconds` | 1800 | How long a worktree or emulator stays held after its holder's last activity. |
 | `queues.ttl_seconds` | 1200 | A place in line lapses if its session neither retries nor has a `wait` running for this long. |
 | `queues.offer_seconds` | 600 | How long a freed worktree or build slot is kept for the session first in line. |
-| `builds.limit` | 4 | Concurrent builds. `panopticon atc limit N` and the tuner change the limit in force (`config.json`); this is only its starting value. |
+| `builds.limit` | 4 | Concurrent builds. `panopticon atc limit N`, the tuner and [pressure](#pressure) change the limit in force (`config.json`); this is only its starting value. |
 | `builds.command_pattern` | `^(gradlew\|gradle\|build\w*\.sh)$` | Basenames that are a build command. |
 | `builds.lane_slots` | 1 | Slots kept for module builds. |
 | `builds.hook_deadline_seconds` | 20 | A build the hook cannot judge within this long is refused and told to retry. Keep it under the hook's `timeout` in `settings.json`. 0 for no deadline. |
@@ -212,10 +214,19 @@ error, not ignored.
 | `disk.merged_seconds` | 300 | How often the service tries the merged worktrees still waiting. |
 | `disk.reclaim` | see [Continuous clean-up](#continuous-clean-up) | What the service removes by itself because it can be made again: `seconds`, `tiers`, `build_output`, `build_cache`, `subagents`, `run_files`, `run_file_days`, `caches`, `cache_seconds`. |
 | `disk.sample_seconds` | 300 | How often free space is recorded for the rate. 0 turns it off. |
+| `disk.warn_gb` | 0 | Free space under which you and the sessions are told, once. Nothing is held. 0 turns it off. |
+| `disk.fall_gb`, `disk.fall_seconds` | 0, 3600 | The same when free space has fallen by more than this many GB within this long, going by the recorded samples. 0 GB turns it off. |
 | `disk.ledger`, `disk.ledger_seconds` | Gradle, emulator, cache folders; a day | The folders measured for the ledger besides the worktree roots, and how often. 0 turns it off. |
 | `dashboard.port` | 8765 | The web dashboard's port. |
 | `agents.separate` | false | Give each sub-agent leases and places in line of its own. Turn it on only with the `SubagentStop` hook registered. See [Sub-agents](#sub-agents). |
 | `agents.idle_seconds` | 300 | A sub-agent that has left what it holds unused this long gives way to another sub-agent of its session. |
+| `pressure.probes` | `[]` | What is measured, and the levels that are a warning or critical. With none, pressure is not watched. See [Pressure](#pressure). |
+| `pressure.seconds` | 60 | How often the probes are run. At most one thing is stopped each time. |
+| `pressure.emulators` | true | Under pressure, shut down an emulator nobody holds or waits for, before anything else. |
+| `pressure.shed` | `[]` | Commands that stop idle things of your own (build daemons), tried in order after the emulators. |
+| `pressure.limit_drop`, `limit_seconds` | 1, 600 | How far the build limit may be lowered when nothing idle is left, and the least time between two steps down. 0 for never. |
+| `pressure.calm_seconds` | 1800 | How long every probe must have been normal before the build limit is put back and the roster and the tuner carry on. |
+| `announce` | `[]` | A command that tells the other sessions something; the message is added as its last argument. Run when pressure starts, gets worse and ends, and for the disk warnings. Empty: nobody is told. |
 | `plugins` | `[]` | Programs that tell the hook about tools it does not know. See [Plugins](#plugins). |
 
 `$ATC_DIR` moves the state folder (default `~/.claude/atc`).
@@ -279,6 +290,13 @@ and it sees Bash commands only.
 A build that runs out of disk fails in ways that look like anything but that,
 and many worktrees each with a build folder fill a disk quickly.
 
+- **Notice.** Two warnings can come before any of this, both off unless set:
+  free space under `disk.warn_gb` (`disk-low`, a `DISK low` line; `disk-low-ok`
+  when it is back over), and free space that has fallen by more than
+  `disk.fall_gb` within `disk.fall_seconds` (`disk-falling`, a `DISK falling`
+  line). Each is said once, as a desktop notification and to the other
+  sessions through `announce`, and holds nothing. A disk that cannot be read
+  is not taken for a low one.
 - **Warning.** When free space on the home volume drops under
   `disk.critical_gb`, the service logs `disk-critical`, prints a `DISK critical`
   line and sends one desktop notification. The ATC tab and the dashboard show
@@ -411,26 +429,27 @@ between passes is in `reclaim.json`.
 
 ## The services
 
-`panopticon atc serve` runs seven loops in one process:
+`panopticon atc serve` runs these loops in one process:
 
 | Loop | Every | Does |
 |---|---|---|
-| Tuner | minute | Samples builds, queue length and CPU idle into `tune.log`; raises the build limit by one when the machine has spent a full window at the limit with builds waiting and CPU to spare. Up only. |
+| Tuner | minute | Samples builds, queue length and CPU idle into `tune.log`; raises the build limit by one when the machine has spent a full window at the limit with builds waiting and CPU to spare. Up only, and not under [pressure](#pressure). |
 | Recycler | `recycle.sweep_seconds` | Measures each emulator's host memory and uptime; restarts one that is due and that nobody is using or waiting for, and notes the others so their holders are told. |
 | Roster | 30 s | Starts a roster emulator that has been gone for the grace. Only runs when `devices.roster` is set. See [The roster](#the-roster). |
 | Emulators | 30 s | Shuts down the free emulator unused longest when more are running than `devices.max_emulators`. Only runs when that is set. See [The limit on emulators](#the-limit-on-emulators). |
+| Pressure | `pressure.seconds` | Runs the probes; while one is over its level, stops one idle thing; puts the build limit back once it has been calm. Only runs when `pressure.probes` is set. See [Pressure](#pressure). |
 | Disk monitor | `disk.check_seconds` | Warns once when free space goes under the threshold, and once when it recovers. Records free space for the rate. |
 | Merged clean-up | `disk.merged_seconds` | Removes the worktrees of merged pull requests that nothing uses any more. See [Merged worktrees](#merged-worktrees). |
 | Reclaim | `disk.reclaim.seconds` | Removes stale build output, build-cache entries, finished subagent worktrees, old run files and caches of unused tool versions. See [Continuous clean-up](#continuous-clean-up). |
 | Ledger | half an hour | Measures folder sizes when a measurement is due and no build is running. See [Where the space goes](#where-the-space-goes). |
 
-One failed pass is printed (`TUNER error`, `RECYCLER error`, `ROSTER error`, `EMULATORS error`, `DISK error`,
+One failed pass is printed (`TUNER error`, `RECYCLER error`, `ROSTER error`, `EMULATORS error`, `PRESSURE error`, `DISK error`,
 `CLEANUP error`, `RECLAIM error`, `LEDGER error`) and
 does not stop the loop. `panopticon atc service install` writes a launchd job
 (`~/Library/LaunchAgents/com.panopticon.atc.plist`) that starts `serve` at
 login and restarts it if it dies, with output in `~/.claude/atc/serve.log`.
 The hook works without the services; you only lose tuning, automatic emulator
-restarts, the roster, the limit on emulators, the disk warning (the disk hold itself is in the hook), the
+restarts, the roster, the limit on emulators, the response to pressure, the disk warning (the disk hold itself is in the hook), the
 removal of merged worktrees, which then wait in line, and the continuous
 clean-up.
 
@@ -453,6 +472,8 @@ on it. Every 30 seconds the service looks at each one:
 - Its AVD (the `-avd` name in the command) is already running on another
   serial: not started, since a second start of the same AVD fails. It is
   started once the other one is gone.
+- The machine is under [pressure](#pressure), or was until less than
+  `pressure.calm_seconds` ago: not started.
 
 The roster only starts emulators. It never stops one, and it does not stop
 other emulators from being started beside it (the limit below does both). A
@@ -472,16 +493,95 @@ emulator adb lists, on the roster or not, and any being restarted or booted.
 - When more are running, the service shuts down one a sweep (`adb emu kill`)
   until the machine is back at the limit: the one nobody holds, nobody is in
   line for, and nobody has used for the longest. An emulator never leased has
-  been unused since it came up. The event is `retired`.
+  been unused since it came up, and one whose holder released it since the
+  release. The event is `retired`.
 - An emulator in use is never shut down, and nor is one that has been up or
   untouched for less than `recycle.quiet_seconds`, so one just started has
   time to be taken. With none to spare the machine stays over the limit until
   one falls free.
+- An emulator shut down for [pressure](#pressure) is shut down by the same
+  rule, whether or not a limit is set.
 - At the limit the roster starts nothing. An emulator started outside the
   roster so takes the place of the roster emulator that was unused longest,
   which is listed as down for that reason and comes back once a place is free.
 
 Its data (apps, sign-in) is kept; what was running in it is not.
+
+### Pressure
+
+A machine short of memory slows every session on it, and what frees memory
+soonest is whatever is running with nobody using it. `pressure.probes` names
+what to measure; with none set, none of this runs. ATC does not know what a
+probe measures: each is a command that prints a number, and the levels at
+which that number is a warning or critical.
+
+```json
+{"pressure": {
+   "probes": [
+     {"name": "memory", "command": ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+      "warning": 2, "critical": 4},
+     {"name": "swap", "command": ["sysctl", "-n", "vm.swapusage"],
+      "pattern": "used = ([0-9.]+)M", "rise": 4096, "rise_seconds": 600}],
+   "shed": [{"name": "idle build daemons", "command": ["~/.claude/atc/stop-idle-daemons"]}]},
+ "announce": ["~/bin/tell-sessions"]}
+```
+
+| Probe key | Meaning |
+|---|---|
+| `name` | What the probe is called in messages and in the event log. |
+| `command` | The program and its arguments. A leading `~/` is the home folder. |
+| `pattern` | A regular expression whose first group is the number in what the command prints. Without it the output must be the number alone. |
+| `warning`, `critical` | The number at or over which the probe is at that level. |
+| `rise`, `rise_seconds` | A warning when the number has grown by more than `rise` within `rise_seconds`. |
+| `timeout_seconds` | How long the command may take. Default 10. |
+
+Every `pressure.seconds` the service runs the probes. While one is over a
+level it takes one step, the first of these that has something to do, and
+measures again before the next:
+
+1. **An idle emulator** (`pressure.emulators`). The one nobody holds, nobody is
+   in line for and nobody has used for the longest is shut down (`adb emu
+   kill`), by the rule [the limit on emulators](#the-limit-on-emulators) uses:
+   never one in use, and never one up or untouched for less than
+   `recycle.quiet_seconds`.
+2. **The shed commands** (`pressure.shed`), in the order listed. Each is a
+   program of yours that stops idle things of one kind, which ATC knows
+   nothing about: for instance one that asks the build tool for its daemons
+   and stops those it lists as idle. It prints one line for each thing it
+   stopped, and nothing when there was nothing idle. Each has a `name`, a
+   `command`, a `timeout_seconds` (60) and an `again_seconds` (600), the least
+   time between two runs of it. One that prints nothing, fails, or ran too
+   recently gives way to the next step.
+3. **The build limit**, lowered by one. Builds already running carry on; fewer
+   start. It goes at most `pressure.limit_drop` under where it was, one step
+   every `pressure.limit_seconds`, never under 1, and not at all once you
+   have set the limit by hand in the meantime.
+
+When no step has anything to do, the service says so once (a `PRESSURE` line
+and a desktop notification) and does nothing more. **ATC never stops a
+running build or an emulator in use**: that is your decision.
+
+- **A probe that does not answer** (it cannot be run, runs out of time, or
+  prints no number) is not acted on. The probes that did answer still count.
+  While one is silent the pressure is not called over either.
+- **Recovery.** When every probe reads normal again the service says so. The
+  build limit stays lowered, the tuner raises nothing and the roster starts
+  nothing until that has lasted `pressure.calm_seconds`; then the limit is
+  put back where it was (unless you set it by hand since) and the roster
+  brings its emulators back. An emulator that is not on the roster stays
+  down. Pressure that returns within the calm period starts it again.
+- **Telling people.** The start, a step up from warning to critical and the
+  recovery are told to the other sessions with the `announce` command, if
+  one is set; the start and a step up also as a desktop notification.
+
+The events are `pressure` (a change of level, with the probe and its
+reading), `pressure-shed` (each thing stopped), `limit` (each step down, and
+the putting back), `pressure-nothing-idle`, `pressure-ok` (the recovery),
+`pressure-probe-error` and `pressure-shed-error`, and `announce-error` for an
+`announce` command that could not be run. The service prints `PRESSURE` and
+`LIMIT` lines for the same. `panopticon atc pressure` runs the probes now and
+prints what each reads and where the monitor stands; it stops nothing. What
+the monitor remembers between passes is in `pressure.json`.
 
 ## Seeing the board
 
@@ -543,12 +643,13 @@ rename, under an exclusive `flock` on `lock`.
 | `config.json` | the build limit in force |
 | `emulator-health.json` | each emulator's last measured memory and uptime, and restart state |
 | `roster.json` | where each roster emulator stood at the last sweep; `roster-<serial>.log` is the output of its start command |
-| `disk.json`, `cleanup.json` | the disk monitor's last state; the running clean-up's PID and progress |
+| `disk.json`, `cleanup.json` | the disk monitor's last state, and which warnings it has given; the running clean-up's PID and progress |
+| `pressure.json` | the pressure monitor's level and since when, what it has stopped and lowered, when each shed command last ran, a rising probe's recent readings |
 | `merged.json` | merged pull requests' worktrees waiting to be removed, each with why it is still waiting |
 | `reclaim.json` | what the continuous clean-up has already gone through: checkouts trimmed, subagent worktrees kept, run files hashed, the last cache check |
 | `disk-samples.jsonl` | free space and running builds, one line every five minutes |
 | `disk-ledger.jsonl` | folder sizes, one line per measurement |
-| `events.jsonl` | one line per decision (`deny`, `queued`, `granted-from-queue`, `release`, `limit`, `recycled`, `disk-critical`, `cleanup-merged`, `error`, …) |
+| `events.jsonl` | one line per decision (`deny`, `queued`, `granted-from-queue`, `release`, `limit`, `recycled`, `disk-critical`, `cleanup-merged`, `pressure`, `pressure-shed`, `error`, …) |
 | `tune.log` | the tuner's samples |
 | `dashboard-samples.jsonl` | the web dashboard's own history (free slots, emulator states and memory, one line every 30 s, kept for 24 h); written only while the dashboard runs, read by the ATC tab too |
 | `atc.json` | the settings |
@@ -596,12 +697,13 @@ owner.go         who holds a lease or a place in line: a session, or one of its 
 plugin.go        plugins: programs the hook asks about commands it does not know
 recycle.go       emulator memory, restart, sweep
 roster.go        the roster: emulators the service keeps running
-retire.go        the limit on emulators: shutting down the one unused longest
-disk.go          the disk hold, the monitor's check, the clean-up
+retire.go        the limit on emulators: shutting down the one unused longest (and which one that is)
+pressure.go      pressure: the probes, the steps taken while one is over its level, the putting back
+disk.go          the disk hold, the monitor's check and its warnings, the clean-up
 merged.go        merged pull requests' worktrees: the line, the sweep, the git remover
 reclaim.go       the continuous clean-up: build output, build cache, subagent worktrees, run files, tool caches
 disk_trend.go    free-space samples and the rate; the ledger of folder sizes
-serve.go         the services: tuner (and its rule, tuneRule), recycler loop, roster loop, disk monitor, merged clean-up, reclaim, ledger
+serve.go         the services: tuner (and its rule, tuneRule), recycler loop, roster loop, pressure loop, disk monitor, merged clean-up, reclaim, ledger
 service.go       the launchd job
 snapshot.go      the read-only board for the TUI and the dispatcher
 history.go       the read-only history for the TUI: events, waits, build-limit decisions, emulators

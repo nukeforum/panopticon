@@ -35,6 +35,29 @@ func (e *Env) emulatorsPresent(listed map[string]string, health, roster map[stri
 	return present
 }
 
+// spareEmulator is the emulator to shut down when one has to go, and how long it has been
+// unused: the one nobody holds, waits for or has used for the longest. "" when every
+// one is in use or came up too recently for anyone to have taken it.
+func (b *Board) spareEmulator(listed map[string]string, health map[string]Dict, procs map[string]emulator) (spare string, idle float64) {
+	serials := make([]string, 0, len(procs))
+	for serial := range procs {
+		serials = append(serials, serial)
+	}
+	sort.Strings(serials)
+	for _, serial := range serials {
+		// An emulator nobody has leased has been idle since it came up, at most, or since
+		// its last holder released it.
+		unused := min(b.emulatorIdle(serial), procs[serial].uptime, b.now-num(health[serial], "last_used"))
+		if listed[serial] != "device" || !b.emulatorIsQuiet(health, serial) || unused < b.e.Recycle.QuietSeconds {
+			continue
+		}
+		if spare == "" || unused > idle {
+			spare, idle = serial, unused
+		}
+	}
+	return spare, idle
+}
+
 // RetireSweep shuts down one emulator when more are running than the limit allows: the
 // one nobody holds, waits for or has used for the longest. One that is in use, or that
 // came up too recently for anyone to have taken it, is never shut down, so with none to
@@ -58,22 +81,7 @@ func (e *Env) RetireSweep(out io.Writer) (err error) {
 		if running = len(present); running <= limit {
 			return nil
 		}
-		serials := make([]string, 0, len(procs))
-		for serial := range procs {
-			serials = append(serials, serial)
-		}
-		sort.Strings(serials)
-		for _, serial := range serials {
-			// An emulator nobody has leased has been idle since it came up, at most.
-			unused := min(b.emulatorIdle(serial), procs[serial].uptime)
-			if listed[serial] != "device" || !b.emulatorIsQuiet(health, serial) || unused < e.Recycle.QuietSeconds {
-				continue
-			}
-			if retire == "" || unused > idle {
-				retire, idle = serial, unused
-			}
-		}
-		if retire != "" {
+		if retire, idle = b.spareEmulator(listed, health, procs); retire != "" {
 			b.log("retired", F("worktree", retire), F("avd", procs[retire].avd), F("idle_seconds", int(idle)),
 				F("running", running), F("limit", limit))
 		}

@@ -21,6 +21,7 @@ type machine struct {
 	dead    map[int]bool
 	tickets int
 	free    uint64             // bytes free on the disk
+	noDisk  bool               // the disk cannot be read
 	idle    float64            // CPU idle %, as iostat reports it
 	ran     []string           // commands other than ps and adb, as run
 	onLine  func()             // called after each line a streamed command prints
@@ -41,7 +42,12 @@ type machine struct {
 	onStart  func(argv []string)
 }
 
-func (w *machine) DiskSpace(string) (free, total uint64) { return w.free, 1000 << 30 }
+func (w *machine) DiskSpace(string) (free, total uint64) {
+	if w.noDisk {
+		return 0, 0
+	}
+	return w.free, 1000 << 30
+}
 
 func (w *machine) HomeDir() string       { return w.home }
 func (w *machine) Now() float64          { return w.now }

@@ -179,3 +179,57 @@ func TestRosterFillsOnlyTheFreePlaces(t *testing.T) {
 		t.Errorf("started %q, want 5556 alone", got)
 	}
 }
+
+func TestReleasedEmulatorCountsFromItsReleaseNotFromWhenItCameUp(t *testing.T) {
+	e, w := stable(t, emuA, emuB, emuC)
+	// A was last used an hour before B, and both were released: no lease is left to say when.
+	use(t, e, "sess-1", emuA)
+	release(t, e, emuA)
+	w.now += 3600
+	use(t, e, "sess-1", emuB)
+	release(t, e, emuB)
+	// C is held, so one of the two released ones has to go.
+	use(t, e, "sess-2", emuC)
+	w.now += e.Recycle.QuietSeconds - 1
+	use(t, e, "sess-2", emuC)
+	if killed := retire(t, e, w); killed != emuA {
+		t.Fatalf("shut down %q, want %s: B was released under the quiet period ago", killed, emuA)
+	}
+	want := fmt.Sprintf(`"worktree": "%s", "avd": "avd-5556", "idle_seconds": %d`, emuA, int(3600+e.Recycle.QuietSeconds-1))
+	if log := events(t, e); !strings.Contains(log, want) {
+		t.Errorf("the idle time is not counted from the release (%s):\n%s", want, log)
+	}
+}
+
+func TestOfTwoReleasedEmulatorsTheOneReleasedFirstGoes(t *testing.T) {
+	e, w := stable(t, emuA, emuB, emuC)
+	e.Devices.MaxEmulators = 2
+	for _, serial := range []string{emuC, emuA, emuB} {
+		use(t, e, "sess-1", serial)
+		release(t, e, serial)
+		w.now += 3600
+	}
+	if killed := retire(t, e, w); killed != emuC {
+		t.Fatalf("shut down %q, want the one released first, %s", killed, emuC)
+	}
+}
+
+func TestEmulatorJustReleasedIsNotQuietYet(t *testing.T) {
+	e, w := stable(t, emuA)
+	use(t, e, "sess-1", emuA)
+	release(t, e, emuA)
+	quiet := func() (is bool) {
+		if err := e.locked(func() error { is = e.newBoard().emulatorIsQuiet(e.loadHealth(), emuA); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return is
+	}
+	w.now += e.Recycle.QuietSeconds - 1
+	if quiet() {
+		t.Fatal("an emulator released under the quiet period ago counts as quiet")
+	}
+	w.now += 1
+	if !quiet() {
+		t.Fatal("an emulator released the quiet period ago is still not quiet")
+	}
+}

@@ -162,6 +162,7 @@ func (b *Board) emulatorIsQuiet(health map[string]Dict, serial string) bool {
 	lease := b.leases[serial]
 	return b.held(serial) == nil && len(b.queue(serial)) == 0 &&
 		(len(lease) == 0 || b.now-num(lease, "last_seen") >= b.e.Recycle.QuietSeconds) &&
+		b.now-num(health[serial], "last_used") >= b.e.Recycle.QuietSeconds &&
 		num(health[serial], "restarting_until") < b.now
 }
 

@@ -30,6 +30,9 @@ func (e *Env) Serve(out io.Writer) error {
 	if e.Devices.MaxEmulators > 0 {
 		started += fmt.Sprintf(", emulator limit (%d)", e.Devices.MaxEmulators)
 	}
+	if len(e.Pressure.Probes) > 0 {
+		started += fmt.Sprintf(", pressure monitor (%d)", len(e.Pressure.Probes))
+	}
 	fmt.Fprintln(say, started)
 	every := func(seconds float64, name string, step func() error) {
 		for {
@@ -47,6 +50,9 @@ func (e *Env) Serve(out io.Writer) error {
 	}
 	if e.Devices.MaxEmulators > 0 {
 		go every(rosterSweepSeconds, "EMULATORS", func() error { return e.RetireSweep(say) })
+	}
+	if len(e.Pressure.Probes) > 0 {
+		go every(e.Pressure.Seconds, "PRESSURE", func() error { return e.PressureSweep(say) })
 	}
 	if e.Disk.CleanupMerged && e.Disk.MergedSeconds > 0 {
 		go every(e.Disk.MergedSeconds, "CLEANUP", func() error { return e.MergedSweep(say) })
@@ -89,7 +95,8 @@ func (w lineWriter) Write(p []byte) (int, error) {
 
 // Tuner right-sizes the build limit. It samples once a minute; when the machine has
 // spent a full window at the limit with builds waiting and CPU to spare, it raises the
-// limit by one. Up only, one step per window, capped.
+// limit by one. Up only, one step per window, capped, and not while the machine is
+// under pressure (pressure.go, which is what lowers the limit).
 type Tuner struct {
 	e       *Env
 	rule    tuneRule
@@ -175,6 +182,14 @@ func (t *Tuner) Step(out io.Writer) error {
 	}
 	switch verdict, mean := t.rule.sample(e, len(builds), limit, queued, idle); verdict {
 	case tuneRaise:
+		// Under pressure, and until it has been calm for a while, the limit is not raised.
+		if hold := e.pressureHold(); hold != "" {
+			if !t.settled {
+				fmt.Fprintf(out, "LIMIT holding at %d: %s\n", limit, hold)
+				t.settled = true
+			}
+			break
+		}
 		if err := e.setBuildLimit(limit + 1); err != nil {
 			return err
 		}

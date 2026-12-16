@@ -25,12 +25,13 @@ usage: panopticon atc [status]                      the board: builds, leases an
        panopticon atc recycle <serial> [--auto]     restart an emulator to free its memory
        panopticon atc recycle-sweep                 measure emulators; restart one that is due and free
        panopticon atc disk                          free disk space, and whether builds are held back
+       panopticon atc pressure                      what each pressure probe reads now, and what has been stopped for it
        panopticon atc cleanup [--apply]             show what the disk clean-up would remove; --apply removes it
        panopticon atc merged                        merged pull requests' worktrees waiting to be removed
        panopticon atc merged-sweep                  remove those that nothing uses any more
        panopticon atc reclaim                       one pass of the continuous clean-up: idle build output, finished subagent worktrees, old run files, unused caches
        panopticon atc ledger                        measure the ledger's folders now, if a measurement is due
-       panopticon atc serve                         run the tuner, recycler, disk monitor, merged clean-up and reclaim (for launchd)
+       panopticon atc serve                         run the tuner, recycler, disk and pressure monitors, merged clean-up and reclaim (for launchd)
        panopticon atc service [install|uninstall]   the launchd job that keeps 'serve' running; bare: its status
        panopticon atc dashboard [--port N]          serve the read-only web dashboard on 127.0.0.1
        panopticon atc hook | stop-hook              called by Claude Code, with the tool call on stdin
@@ -118,6 +119,8 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		return status
 	case "disk":
 		return report(env.DiskReport(out))
+	case "pressure":
+		return report(env.PressureReport(out))
 	case "cleanup":
 		status, err := env.Cleanup(out, arg(1) == "--apply")
 		if err != nil {
@@ -202,6 +205,18 @@ func (e *Env) change(out io.Writer, command, target, name string) (err error) {
 					previous = str(lease, "name")
 				}
 				delete(b.leases, target)
+				// The lease is where an emulator's last use is kept: without this a released
+				// emulator would look unused since it came up.
+				if isSerial(target) {
+					health := e.loadHealth()
+					if health[target] == nil {
+						health[target] = Dict{}
+					}
+					health[target]["last_used"] = b.now
+					if err := e.saveHealth(health); err != nil {
+						return err
+					}
+				}
 			}
 			b.log("release", F("worktree", target), F("previous", previous))
 			if waiting := b.queue(target); len(waiting) > 0 {
