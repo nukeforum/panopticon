@@ -1,6 +1,7 @@
 package atc
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -880,8 +881,42 @@ func TestEmulatorsShutDownForPressureComeBackOnlyAsWanted(t *testing.T) {
 	pressure(t, e)
 	w.now += e.Pressure.CalmSeconds + 60
 	pressure(t, e)
-	sweeps(t, e, w, e.Devices.RosterGraceSeconds+300)
+	// Long enough for the roster to have started both, one after the other.
+	for i := 0; i < 40; i++ {
+		rosterSweep(t, e)
+		for _, argv := range w.started { // what was started comes up
+			if serial := "emulator-" + argv[len(argv)-1]; !contains(w.devices, serial) {
+				attach(w, serial, "00:30")
+			}
+		}
+		w.now += rosterSweepSeconds
+	}
 	if len(w.started) != 1 {
 		t.Fatalf("started %q once it was calm, want one emulator for whoever comes next and the other left down", startedSerials(w))
+	}
+}
+
+func contains(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+// The emulator woken for whoever comes next may not start; then another is woken.
+func TestAnotherEmulatorIsWokenWhenTheFirstDoesNotStart(t *testing.T) {
+	e, w := idling(t)
+	e.staysDown(rosterA)
+	e.staysDown(rosterB)
+	w.devices = nil
+	w.startErr = errors.New("no such avd")
+	sweeps(t, e, w, e.Devices.RosterGraceSeconds+600)
+	log := events(t, e)
+	for _, serial := range []string{rosterA, rosterB} {
+		if !strings.Contains(log, `"event": "roster-woken", "worktree": "`+serial+`"`) {
+			t.Errorf("%s was not woken though nothing had started:\n%s", serial, log)
+		}
 	}
 }

@@ -241,6 +241,14 @@ func (e *Env) wakeIdled(out io.Writer, listed map[string]string, roster, health 
 			state := str(is, "state")
 			coming = coming || state == rosterStarting || state == rosterRestarting
 		}
+		// One already woken is on its way too, though the roster only starts it after its
+		// grace: without this every sweep in that time woke another, until all were back.
+		// One that keeps failing to start is not on its way.
+		for _, entry := range e.Devices.Roster {
+			if _, up := listed[entry.Serial]; !up && num(health[entry.Serial], "idled") == 0 && num(roster[entry.Serial], "failures") == 0 {
+				coming = true
+			}
+		}
 		if !free && !coming {
 			for _, entry := range e.Devices.Roster {
 				if num(health[entry.Serial], "idled") > 0 {
