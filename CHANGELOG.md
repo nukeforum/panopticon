@@ -32,6 +32,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as done. They now log after the command. (`96b5722`)
 - ATC: `panopticon atc limit` accepted 0 or less, which stops every build. A
   limit under 1 is now refused. (`96b5722`)
+- ATC: a place in line dropped because its session had gone, or because it
+  lapsed, left no trace. It is now logged as `queue-dropped` with the reason.
+  (`8659d53`)
 
 ## 2026-12-15
 
