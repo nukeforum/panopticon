@@ -37,6 +37,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`bf8f599`)
 
 ### Fixed
+- ATC: a build behind a shell function, a brace group or a branch (`gw() {
+  ./gradlew "$@"; }`, `{ ./gradlew …; }`, `then ./gradlew …`) was not seen
+  as a build, so it ran past the limit without a slot. (`e884458`)
 - ATC: the limit on emulators judged an emulator whose lease had been released
   by how long it had been up, so it could shut down one used minutes before.
   A release now records when, and the limit and the recycler count from it.
