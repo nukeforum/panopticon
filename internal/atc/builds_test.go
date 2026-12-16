@@ -195,3 +195,45 @@ func TestBuildReportSumsUpTheWindow(t *testing.T) {
 		t.Errorf("a longer window should take in the older build:\n%s", all)
 	}
 }
+
+// A build behind a function, a brace group or a branch is still a build: one such
+// command ran its builds past the limit, unseen.
+func TestBuildBehindAFunctionOrGroupIsHeldToTheLimit(t *testing.T) {
+	headless := "gw() { JAVA_TOOL_OPTIONS=\"-Da=true -Db=true\" ./gradlew \"-Dorg.gradle.jvmargs=$(grep '^org.gradle.jvmargs=' gradle.properties | cut -d= -f2-) -Dc=true\" \"$@\"; }\n" +
+		"gw :app:test --continue > /tmp/out.log 2>&1; echo \"exit=$?\""
+	for name, command := range map[string]string{
+		"function on one line":   "gw() { ./gradlew \"$@\"; }\ngw assembleDebug",
+		"function with settings": headless,
+		"brace group":            "{ ./gradlew assembleDebug; }",
+		"then branch":            "if true; then ./gradlew assembleDebug; fi",
+		"loop body":              "for i in 1 2; do ./gradlew assembleDebug; done",
+		"negated":                "! ./gradlew assembleDebug",
+		"script in a group":      "{ ./build.sh; }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, w := fixture(t)
+			for i := 0; i < e.buildLimit(); i++ {
+				w.builds[worktree(e, "busy"+string(rune('a'+i)))] = 4001 + i
+			}
+			if reason := bash(t, e, "sess-1", command, worktree(e, "alpha")); !strings.Contains(reason, "ticket t-") {
+				t.Fatalf("let through with every slot taken: %q", reason)
+			}
+		})
+	}
+	// What only looks like one of those is still not a build.
+	for name, command := range map[string]string{
+		"a query in a group":  "{ ./gradlew --status; }",
+		"a mention in a loop": "for f in gradlew settings.gradle; do echo $f; done",
+		"then echo":           "if true; then echo ./gradlew assembleDebug; fi",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, w := fixture(t)
+			for i := 0; i < e.buildLimit(); i++ {
+				w.builds[worktree(e, "busy"+string(rune('a'+i)))] = 4001 + i
+			}
+			if reason := bash(t, e, "sess-1", command, worktree(e, "alpha")); reason != "" {
+				t.Fatalf("refused: %q", reason)
+			}
+		})
+	}
+}

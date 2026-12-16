@@ -28,6 +28,24 @@ var wrappers = map[string]bool{
 	"caffeinate": true, "eval": true, "timeout": true, "gtimeout": true, "nice": true, "env": true, "stdbuf": true,
 }
 
+// opensCommand are the shell words a command can follow on the same line: a brace group
+// or function body, the end of a function's `()`, and the keywords of a compound command.
+var opensCommand = map[string]bool{
+	"{": true, "}": true, ")": true, "!": true,
+	"if": true, "then": true, "elif": true, "else": true, "while": true, "until": true, "do": true,
+}
+
+// commandWords is the words of the command in one segment of a command line, without
+// its env assignments and without what opens a group, a function body or a branch: the
+// command follows those, with env assignments of its own (`gw() { A=b ./gradlew "$@"; }`).
+func commandWords(segment string) []string {
+	words := strings.Fields(envPrefixRE.ReplaceAllString(pyStrip(segment), ""))
+	for len(words) > 0 && opensCommand[words[0]] {
+		words = strings.Fields(envPrefixRE.ReplaceAllString(strings.Join(words[1:], " "), ""))
+	}
+	return words
+}
+
 // shells are the wrappers that take a script to run.
 var shells = map[string]bool{"sh": true, "zsh": true, "bash": true}
 
@@ -152,7 +170,7 @@ type simpleCommand struct {
 func firstWords(command string) []simpleCommand {
 	var found []simpleCommand
 	for _, segment := range segmentRE.Split(maskQuoted(command), -1) {
-		words := strings.Fields(envPrefixRE.ReplaceAllString(pyStrip(segment), ""))
+		words := commandWords(segment)
 		// A shell told only to read a script (-n) runs nothing in it.
 		if len(words) > 1 && shells[words[0]] && words[1] == "-n" {
 			continue
@@ -289,7 +307,7 @@ func pyJoin(base, name string) string {
 // names), or "".
 func runsScript(command string) string {
 	for _, segment := range segmentRE.Split(command, -1) {
-		words := strings.Fields(envPrefixRE.ReplaceAllString(pyStrip(segment), ""))
+		words := commandWords(segment)
 		if len(words) > 0 {
 			switch words[0] {
 			case "sh", "zsh", "bash", "source", ".":
