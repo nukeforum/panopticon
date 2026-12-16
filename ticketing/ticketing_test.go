@@ -490,7 +490,13 @@ func TestServeCloseCancelsWork(t *testing.T) {
 	got := map[int64]wireResponse{}
 	done := make(chan struct{})
 	go func() {
-		for len(got) < 2 && dec.Decode(&r) == nil {
+		// A fresh value per reply: Decode keeps the fields a reply leaves out, so a
+		// reused one would give close's reply the work's error when work answers first.
+		for len(got) < 2 {
+			var r wireResponse
+			if dec.Decode(&r) != nil {
+				break
+			}
 			got[r.ID] = r
 		}
 		close(done)
