@@ -37,6 +37,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`bf8f599`)
 
 ### Fixed
+- A beg session, or a plugin's session started with the new
+  `pluginkit.RunSessionRetry`, waits up to a minute for `claude` when it
+  can't start, instead of failing. Claude Code's npm autoupdate reinstalls
+  `claude` in place, even at the same version: here it did so every few
+  minutes, and each time `claude` was missing for up to 12 seconds and then
+  briefly half-written. (`0977290`)
 - ATC: a build behind a shell function, a brace group or a branch (`gw() {
   ./gradlew "$@"; }`, `{ ./gradlew …; }`, `then ./gradlew …`) was not seen
   as a build, so it ran past the limit without a slot. (`e884458`)
