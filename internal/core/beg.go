@@ -1,8 +1,8 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -413,14 +413,9 @@ func (a *App) spawnBeg(j Job, phase string) (fixStatus, string, error) {
 		env = append(env, "PANOPTICON_MESSAGE="+j.BegMessage)
 	}
 
-	var c *exec.Cmd
-	if stub := os.Getenv("PANOPTICON_BEG_CMD"); stub != "" {
-		c = exec.Command("bash", "-c", stub)
-	} else {
-		if _, err := exec.LookPath("claude"); err != nil {
-			return fixStatus{}, "", errors.New("claude not found on PATH (required for beg)")
-		}
-		var args []string
+	name, args := "bash", []string{"-c", os.Getenv("PANOPTICON_BEG_CMD")}
+	if args[1] == "" {
+		name = "claude"
 		if phase == "compose" {
 			args = []string{"-p", a.begComposePrompt(j), "--output-format", "json", "--allowedTools", begComposeTools}
 		} else {
@@ -429,14 +424,19 @@ func (a *App) spawnBeg(j Job, phase string) (fixStatus, string, error) {
 		if a.FixModel != "" {
 			args = append(args, "--model", a.FixModel)
 		}
-		c = exec.Command("claude", args...)
 	}
-	c.Dir = a.cloneDir()
-	c.Env = env
-	out := pluginkit.RunSession(c)
+	out := pluginkit.RunSessionRetry(context.Background(), pluginkit.ClaudeStartWait, func() *exec.Cmd {
+		c := exec.Command(name, args...)
+		c.Dir = a.cloneDir()
+		c.Env = env
+		return c
+	})
 	raw := out.Stdout
 	if a.Debug {
 		a.appendDebug(fmt.Sprintf("--- beg %s session raw (%s) ---\n%s\n--- stderr ---\n%s\n", phase, out.Exit(), raw, out.Stderr))
+	}
+	if pluginkit.NotStarted(out.Err) {
+		return fixStatus{}, "", fmt.Errorf("could not start %s (required for beg): %v", name, out.Err)
 	}
 
 	sid := extractSessionID(raw)

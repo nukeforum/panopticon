@@ -118,7 +118,10 @@ ticketing system out of this repository.
    `Work` may be slow. Everything else is called from the UI thread.
 2. Keep your state in `Env.StateDir`. `Record` must save before it returns,
    because `poll` records without running `Work`. `pluginkit` has
-   `AtomicWrite` and helpers for running headless `claude` sessions.
+   `AtomicWrite` and helpers for running headless `claude` sessions. Start
+   them with `RunSessionRetry(ctx, pluginkit.ClaudeStartWait, …)`: Claude
+   Code's npm autoupdate takes `claude` away for several seconds while it
+   reinstalls, and the session waits for it to come back instead of failing.
 3. Ship it in one of two ways:
    - **Side-loaded:** a `main` that calls `os.Exit(ticketing.Main(p))`. Its
      `go.mod` needs `require panopticon v0.0.0` and
@@ -299,7 +302,7 @@ gofmt -l .             # should print nothing
 | `main.go` | Calls `cli.Main` |
 | `cli/` | Subcommand and flag parsing; wires `core` and `tui` together. Public, so another `main` can be panopticon with a provider compiled in |
 | [`ticketing/`](ticketing/README.md) | The ticketing plugin point: the Provider contract, compiled-in registry, side-loading protocol |
-| `pluginkit/` | Helpers panopticon shares with plugins: claude reply parsing, atomic writes, session-error records |
+| `pluginkit/` | Helpers panopticon shares with plugins: claude reply parsing, atomic writes, session runs that wait out a claude reinstall, session-error records |
 | [`internal/core/`](internal/core/README.md) | Gather → derive → notify → persist, jobs, beg, tickets, merge queue. No TUI dependency. |
 | [`internal/tui/`](internal/tui/README.md) | The Bubble Tea `watch` dashboard, the PTY job multiplexer, Rex hosting |
 | [`internal/wtstatus/`](internal/wtstatus/README.md) | Worktree classification and cleanup |

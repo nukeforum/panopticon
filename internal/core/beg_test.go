@@ -294,6 +294,28 @@ func TestBegCrashKeepsStderr(t *testing.T) {
 	}
 }
 
+// TestBegWaitsForClaudeToComeBack: claude missing from PATH when the compose phase starts
+// (Claude Code reinstalling itself) is waited for, not a failed job.
+func TestBegWaitsForClaudeToComeBack(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("PANOPTICON_BEG_CMD", "")
+	back := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		sh := "#!/bin/sh\nprintf '%s' '{\"status\":\"composed\",\"summary\":\"please review\",\"channel\":\"#dev\"}' > \"$PANOPTICON_STATUS_FILE\"\n"
+		back <- os.WriteFile(filepath.Join(bin, "claude"), []byte(sh), 0o755)
+	}()
+	a := stubApp(t, "confirm")
+	j := a.StartBegJob(NewBegJob(BegBatch{Target: "#x", PRs: []int{5}, URLs: []string{"u"}}))
+	if err := <-back; err != nil {
+		t.Fatal(err)
+	}
+	if j.State != JobReadyReview || j.BegMessage != "please review" {
+		t.Fatalf("want ready_review once claude is back, got %s err=%q", j.State, j.Error)
+	}
+}
+
 // ---- auto-clear on approval ------------------------------------------------
 
 func TestClearApprovedBegs(t *testing.T) {

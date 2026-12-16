@@ -2,11 +2,15 @@ package pluginkit
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,6 +28,52 @@ func RunSession(cmd *exec.Cmd) SessionOutput {
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
 	return SessionOutput{Stdout: out.String(), Stderr: errOut.String(), Err: err}
+}
+
+// ClaudeStartWait is how long a headless claude session waits for claude to come back
+// when it cannot start (see RunSessionRetry). A reinstall has been seen to take it away
+// for up to 12 seconds.
+const ClaudeStartWait = time.Minute
+
+// startRetryEvery is how long RunSessionRetry waits between tries; tests shorten it.
+var startRetryEvery = time.Second
+
+// RunSessionRetry is RunSession for a session whose program can be away for a moment. If
+// the command from build cannot start because its program is missing or is not yet a
+// whole executable (NotStarted), it builds and runs a new one every second until wait has
+// passed or ctx is done, and returns the last try. Claude Code's npm autoupdate reinstalls
+// claude in place, even at the same version: for several seconds claude is not on PATH,
+// and then for a moment it is only partly written. build is called once per try, because
+// an exec.Cmd runs only once.
+func RunSessionRetry(ctx context.Context, wait time.Duration, build func() *exec.Cmd) SessionOutput {
+	deadline := time.Now().Add(wait)
+	for {
+		out := RunSession(build())
+		if !NotStarted(out.Err) || time.Now().Add(startRetryEvery).After(deadline) {
+			return out
+		}
+		select {
+		case <-ctx.Done():
+			return out
+		case <-time.After(startRetryEvery):
+		}
+	}
+}
+
+// NotStarted reports whether err, from running a command, says its program could not be
+// started because it is missing or is not (yet) an executable. It is false for a program
+// that ran, whatever its exit, and for a missing working directory, which waiting does
+// not fix.
+func NotStarted(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) && pe.Op == "chdir" {
+		return false
+	}
+	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, syscall.ENOENT) ||
+		errors.Is(err, syscall.ENOEXEC) || errors.Is(err, syscall.ETXTBSY)
 }
 
 // Exit is how the session ended, for a record.
