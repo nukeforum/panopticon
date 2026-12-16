@@ -230,7 +230,7 @@ through and the services do not start; the event log says so once
 | `pressure.probes` | `[]` | What is measured, and the levels that are a warning or critical. With none, pressure is not watched. See [Pressure](#pressure). |
 | `pressure.seconds` | 60 | How often the probes are run. At most one thing is stopped each time. |
 | `pressure.emulators` | true | Under pressure, shut down an emulator nobody holds or waits for, before anything else. |
-| `pressure.shed` | `[]` | Commands that stop idle things of your own (build daemons), tried in order after the emulators. |
+| `pressure.shed` | `[]` | Commands that stop idle things of your own (build daemons), tried in order, before the emulators. |
 | `pressure.limit_drop`, `limit_seconds` | 1, 600 | How far the build limit may be lowered when nothing idle is left, and the least time between two steps down. 0 for never. |
 | `pressure.calm_seconds` | 1800 | How long every probe must have been normal before the build limit is put back and the roster and the tuner carry on. |
 | `announce` | `[]` | A command that tells the other sessions something; the message is added as its last argument. Run when pressure starts, gets worse and ends, and for the disk warnings. Empty: nobody is told. |
@@ -602,12 +602,7 @@ Every `pressure.seconds` the service runs the probes. While one is over a
 level it takes one step, the first of these that has something to do, and
 measures again before the next:
 
-1. **An idle emulator** (`pressure.emulators`). The one nobody holds, nobody is
-   in line for and nobody has used for the longest is shut down (`adb emu
-   kill`), by the rule [the limit on emulators](#the-limit-on-emulators) uses:
-   never one in use, and never one up or untouched for less than
-   `recycle.quiet_seconds`.
-2. **The shed commands** (`pressure.shed`), in the order listed. Each is a
+1. **The shed commands** (`pressure.shed`), in the order listed. Each is a
    program of yours that stops idle things of one kind, which ATC knows
    nothing about: for instance one that asks the build tool for its daemons
    and stops those it lists as idle. It prints one line for each thing it
@@ -615,6 +610,13 @@ measures again before the next:
    `command`, a `timeout_seconds` (60) and an `again_seconds` (600), the least
    time between two runs of it. One that prints nothing, fails (it cannot be
    run, or exits non-zero), or ran too recently gives way to the next step.
+   They come first: an idle daemon costs nothing to lose, and an emulator
+   takes minutes to bring back.
+2. **An idle emulator** (`pressure.emulators`). The one nobody holds, nobody is
+   in line for and nobody has used for the longest is shut down (`adb emu
+   kill`), by the rule [the limit on emulators](#the-limit-on-emulators) uses:
+   never one in use, and never one up or untouched for less than
+   `recycle.quiet_seconds`.
 3. **The build limit**, lowered by one. Builds already running carry on; fewer
    start. It goes at most `pressure.limit_drop` under where it was, one step
    every `pressure.limit_seconds`, never under 1, and not at all once you

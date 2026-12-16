@@ -239,18 +239,18 @@ func TestStepsAreTakenInOrderOneASweep(t *testing.T) {
 	w.plugins[stop] = "stopped daemon 4711 (12 GB)\nstopped daemon 4712 (9 GB)\n"
 	w.plugins[memProbe] = "2\n"
 
-	pressure(t, e)
-	if shutDown(w) != emuA || runs(w, "--idle") != 0 || e.buildLimit() != 4 {
-		t.Fatalf("first the idle emulator alone: shut down %q, shed command run %d time(s), limit %d", shutDown(w), runs(w, "--idle"), e.buildLimit())
-	}
-	w.now += e.Pressure.Seconds
 	out := pressure(t, e)
-	if runs(w, "--idle") != 1 || e.buildLimit() != 4 {
-		t.Fatalf("then the shed command alone: run %d time(s), limit %d", runs(w, "--idle"), e.buildLimit())
+	if shutDown(w) != "" || runs(w, "--idle") != 1 || e.buildLimit() != 4 {
+		t.Fatalf("first the shed command alone: shut down %q, shed command run %d time(s), limit %d", shutDown(w), runs(w, "--idle"), e.buildLimit())
 	}
 	if !strings.Contains(events(t, e), `"event": "pressure-shed", "what": "idle build daemons", "stopped": 2, "first": "stopped daemon 4711 (12 GB)"`) ||
 		!strings.Contains(out, "PRESSURE: idle build daemons: stopped daemon 4712 (9 GB)") {
 		t.Errorf("what the shed command stopped is logged and printed:\n%s\n%q", events(t, e), out)
+	}
+	w.now += e.Pressure.Seconds
+	pressure(t, e)
+	if shutDown(w) != emuA || runs(w, "--idle") != 1 || e.buildLimit() != 4 {
+		t.Fatalf("then the idle emulator alone: shut down %q, shed command run %d time(s), limit %d", shutDown(w), runs(w, "--idle"), e.buildLimit())
 	}
 	w.now += e.Pressure.Seconds
 	out = pressure(t, e)

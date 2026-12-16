@@ -13,8 +13,8 @@ import (
 // Pressure: the machine running short of something a probe can measure (memory, swap).
 // The settings name the probes, each a command that prints a number, and the levels at
 // which that number is a warning or critical. While a probe is over, the service stops
-// what is idle, one thing a sweep, measuring again in between: an emulator nobody holds
-// or waits for, then whatever the settings' shed commands stop (idle build daemons),
+// what is idle, one thing a sweep, measuring again in between: whatever the settings'
+// shed commands stop (idle build daemons), then an emulator nobody holds or waits for,
 // then one off the build limit. It never stops anything in use; when nothing idle is
 // left it says so and leaves the rest to the user. Once every probe is back to normal
 // and has stayed there for the calm period, the build limit is put back and the roster
@@ -325,20 +325,11 @@ func (e *Env) PressureSweep(out io.Writer) (err error) {
 	return nil
 }
 
-// shed takes the first step that has something to do: an idle emulator, then each shed
-// command, then the build limit. A step that fails is reported and the next one tried.
+// shed takes the first step that has something to do: each shed command, then an idle
+// emulator, then the build limit. The shed commands come first because what they stop
+// (idle daemons) costs nothing to lose, and an emulator takes minutes to bring back. A step that fails is reported and the next one tried.
 func (e *Env) shed(state *pressureState, out io.Writer, now float64) {
 	acted := func() { state.Actions++ }
-	if e.Pressure.Emulators {
-		serial, err := e.shedEmulator(out)
-		if err != nil {
-			must(e.logEvent("pressure-shed-error", F("what", "emulator"), F("error", err.Error())))
-			fmt.Fprintf(out, "PRESSURE: could not shut down an emulator: %v\n", err)
-		} else if serial != "" {
-			acted()
-			return
-		}
-	}
 	for _, step := range e.Pressure.Shed {
 		again := step.AgainSeconds
 		if again <= 0 {
@@ -366,6 +357,16 @@ func (e *Env) shed(state *pressureState, out io.Writer, now float64) {
 		}
 		acted()
 		return
+	}
+	if e.Pressure.Emulators {
+		serial, err := e.shedEmulator(out)
+		if err != nil {
+			must(e.logEvent("pressure-shed-error", F("what", "emulator"), F("error", err.Error())))
+			fmt.Fprintf(out, "PRESSURE: could not shut down an emulator: %v\n", err)
+		} else if serial != "" {
+			acted()
+			return
+		}
 	}
 	if e.lowerLimit(state, out, now) {
 		acted()
