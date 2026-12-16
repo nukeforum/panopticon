@@ -44,6 +44,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ATC: a script whose only Gradle invocation is a query (`--status`), and a
   build script a shell only reads (`sh -n`), were held to the build limit.
   Neither is a build. (`3d9565b`)
+- ATC: a build slot was offered to the next in line in the moment between
+  two builds of one command, and that session was then refused. A slot is
+  now held for `builds.grant_gap_seconds` (30) after its build ends, except
+  from the same session's next build. (`40621f4`)
 
 ## 2026-12-15
 
