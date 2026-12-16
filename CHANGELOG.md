@@ -35,6 +35,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ATC: a place in line dropped because its session had gone, or because it
   lapsed, left no trace. It is now logged as `queue-dropped` with the reason.
   (`8659d53`)
+- ATC: a command that exited non-zero counted as having worked, so an
+  emulator that refused to shut down was logged as shut down, a failed shed
+  or `announce` command was not logged, and a launchd job that would not load
+  was reported installed. Those now fail. (`b40cbf7`)
+- ATC: settings that cannot be read left no event while the hook let every
+  call through. Logged now as `settings-error`, once per error. (`b40cbf7`)
 
 ## 2026-12-15
 
