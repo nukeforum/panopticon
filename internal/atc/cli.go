@@ -1,6 +1,7 @@
 package atc
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -409,7 +410,7 @@ func (e *Env) Wait(out io.Writer, ticket string) (status int, err error) {
 		}
 		var message string
 		mine, gone := false, false
-		must(e.locked(func() error {
+		err := e.poll(func() error {
 			b := e.newBoard()
 			key, entry := b.findTicket(ticket)
 			if entry == nil {
@@ -427,7 +428,19 @@ func (e *Env) Wait(out io.Writer, ticket string) (status int, err error) {
 			}
 			b.save()
 			return nil
-		}))
+		})
+		// Out of time (ps or the state lock, under load) is not the end of the wait: the
+		// ticket keeps its place, and exit 1 must keep meaning that it left the line.
+		var slow slowError
+		if errors.As(err, &slow) {
+			if note := "ATC: still waiting; this look went unanswered (" + slow.Error() + "), looking again."; note != last {
+				fmt.Fprintln(out, note)
+				last = note
+			}
+			e.Sleep(10)
+			continue
+		}
+		must(err)
 		if gone {
 			fmt.Fprintf(out, "ATC: ticket %s is no longer in a queue: it was granted, left, or expired. "+
 				"`%s status` shows the board; retry your command to re-check or rejoin.\n", ticket, e.Command)
@@ -443,6 +456,13 @@ func (e *Env) Wait(out io.Writer, ticket string) (status int, err error) {
 		}
 		e.Sleep(10) // each poll costs a process listing; keep the queue itself cheap
 	}
+}
+
+// poll is one look under the state lock, for Wait: a failure fn raises is returned
+// rather than ending the wait, so Wait can tell running out of time from the rest.
+func (e *Env) poll(fn func() error) (err error) {
+	defer catch(&err)
+	return e.locked(fn)
 }
 
 // programStamp identifies the running program's file and its version on disk.

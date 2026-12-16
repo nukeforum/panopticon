@@ -44,6 +44,7 @@ type machine struct {
 	exits   map[string]int
 	procs   []string // other command lines running, as `ps -axo command=` lists them
 	onStart func(argv []string)
+	onSleep func() // called after each Sleep
 }
 
 func (w *machine) DiskSpace(string) (free, total uint64) {
@@ -53,11 +54,16 @@ func (w *machine) DiskSpace(string) (free, total uint64) {
 	return w.free, 1000 << 30
 }
 
-func (w *machine) HomeDir() string       { return w.home }
-func (w *machine) Now() float64          { return w.now }
-func (w *machine) Sleep(seconds float64) { w.now += seconds }
-func (w *machine) Alive(pid int) bool    { return !w.dead[pid] }
-func (w *machine) Signal(pid, _ int)     { w.dead[pid] = true }
+func (w *machine) HomeDir() string { return w.home }
+func (w *machine) Now() float64    { return w.now }
+func (w *machine) Sleep(seconds float64) {
+	w.now += seconds
+	if w.onSleep != nil {
+		w.onSleep()
+	}
+}
+func (w *machine) Alive(pid int) bool { return !w.dead[pid] }
+func (w *machine) Signal(pid, _ int)  { w.dead[pid] = true }
 func (w *machine) Start(argv []string, _ string) error {
 	if w.startErr != nil {
 		return w.startErr

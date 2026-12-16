@@ -1,6 +1,8 @@
 package atc
 
 import (
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -284,5 +286,43 @@ func TestDenialsSayToRunTheWaitAlone(t *testing.T) {
 		if !strings.Contains(reason, "ticket t-") || !strings.Contains(reason, "do not wrap it in a loop or watch for it with pgrep") {
 			t.Errorf("%s denial does not say to run the wait alone: %s", name, reason)
 		}
+	}
+}
+
+// TestWaitOutlastsAMachineTooBusyToList: a poll the process list does not answer in time
+// is not the end of the wait (exit 1 says the ticket left the line). The waiter says why
+// it is still waiting and looks again, and is told when its turn comes.
+func TestWaitOutlastsAMachineTooBusyToList(t *testing.T) {
+	e, w := fixture(t)
+	write(t, e.queuesPath(), fmt.Sprintf(`{"build-slot": [{"session": "sess-1", "name": "s1", "ticket": "t-1", "since": %[1]f, "seen": %[1]f, "offered": %[1]f}]}`, w.now))
+	w.slow = true
+	sleeps := 0
+	w.onSleep = func() {
+		if sleeps++; sleeps == 2 {
+			w.slow = false
+		}
+	}
+	var out strings.Builder
+	status, err := e.Wait(&out, "t-1")
+	if err != nil || status != 0 {
+		t.Fatalf("want the turn (0, nil), got %d, %v:\n%s", status, err, out.String())
+	}
+	if got := strings.Count(out.String(), "ps did not answer within 4s"); got != 1 {
+		t.Errorf("want the slow look said once, got %d:\n%s", got, out.String())
+	}
+	if sleeps != 2 {
+		t.Errorf("want two pauses before the look that answered, got %d", sleeps)
+	}
+}
+
+// TestWaitEndsOnAnErrorThatIsNotSlowness: only running out of time is waited out.
+func TestWaitEndsOnAnErrorThatIsNotSlowness(t *testing.T) {
+	e, _ := fixture(t)
+	file := filepath.Join(t.TempDir(), "a-file")
+	write(t, file, "")
+	e.Dir = filepath.Join(file, "atc") // cannot be made
+	var out strings.Builder
+	if _, err := e.Wait(&out, "t-1"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("a state folder that cannot be made must end the wait with its error, got %v:\n%s", err, out.String())
 	}
 }
