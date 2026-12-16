@@ -21,6 +21,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   has fallen fast. Nothing is held for either. (`dc2d5a1`)
 - ATC: `announce`, a command that tells other sessions of pressure and of the
   disk warnings. (`dc2d5a1`)
+- ATC: `devices.idle_seconds` shuts down an emulator nobody has held or used
+  for that long. A roster emulator shut down this way stays down until a
+  command names it or no running emulator is free. Off by default. (`728b7e3`)
 
 ### Fixed
 - ATC: the limit on emulators judged an emulator whose lease had been released
