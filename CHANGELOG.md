@@ -24,6 +24,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ATC: `devices.idle_seconds` shuts down an emulator nobody has held or used
   for that long. A roster emulator shut down this way stays down until a
   command names it or no running emulator is free. Off by default. (`728b7e3`)
+- ATC: build times. The service logs `build-finished` for each build that
+  has ended, with how long it ran and how many ran alongside. `panopticon atc
+  builds [HOURS]` gives the average, median and longest, split by how many
+  builds ran at once, and how often a slot was not building while builds
+  waited. `builds.watch_seconds` (10) sets how often it looks; 0 for never.
+  (`bf8f599`)
 
 ### Fixed
 - ATC: the limit on emulators judged an emulator whose lease had been released
