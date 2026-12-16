@@ -41,6 +41,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   emulator is shut down, not after. (`768df22`)
 
 ### Fixed
+- ATC: with several roster emulators shut down for going unused, the one
+  woken for whoever comes next was followed by another each sweep until all
+  were running again. One is now woken, and another only if it fails to
+  start. (`2b6d9c8`)
 - ATC: roster emulators shut down for pressure were all started again once
   it had been calm, wanted or not, which brought the pressure back. One shut
   down for pressure now stays down until it is wanted. (`f3af53e`)
