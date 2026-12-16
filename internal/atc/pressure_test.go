@@ -842,3 +842,21 @@ func TestEmulatorThatCouldNotBeShutDownIsNotLoggedAsShed(t *testing.T) {
 		t.Errorf("shut down %q, want %s, and logged:\n%s", shutDown(w), emuA, events(t, e))
 	}
 }
+
+func TestShedOrAnnounceCommandThatExitsNonZeroIsLoggedAsFailed(t *testing.T) {
+	e, w := watched(t)
+	e.Pressure.Shed = []ShedStep{{Name: "first", Command: []string{stopIdle}}}
+	w.plugins[stopIdle], w.plugins[memProbe] = "stopped one\n", "2\n"
+	w.exits = map[string]int{stopIdle: 2, tellAll: 1}
+	out := pressure(t, e)
+	log := events(t, e)
+	if strings.Contains(log, `"event": "pressure-shed",`) || !strings.Contains(log, `"event": "pressure-shed-error", "what": "first"`) {
+		t.Errorf("a shed command that failed counts as having stopped something:\n%s\n%q", log, out)
+	}
+	if e.buildLimit() != 3 {
+		t.Errorf("after a failed shed command the next step is taken: limit %d, want 3", e.buildLimit())
+	}
+	if !strings.Contains(log, `"event": "announce-error"`) {
+		t.Errorf("an announce command that failed is not logged:\n%s", log)
+	}
+}

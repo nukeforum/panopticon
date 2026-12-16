@@ -266,3 +266,16 @@ func TestBuildLimitUnderOneIsRefused(t *testing.T) {
 		t.Errorf("a build limit of 1 is refused: %v, limit %d", err, e.buildLimit())
 	}
 }
+
+func TestEmulatorThatRefusedToShutDownIsNotLoggedAsRetired(t *testing.T) {
+	e, w := stable(t, emuA, emuB, emuC)
+	w.exits = map[string]int{"adb -s " + emuA + " emu kill": 1, "adb -s " + emuB + " emu kill": 1, "adb -s " + emuC + " emu kill": 1}
+	var out strings.Builder
+	err := e.RetireSweep(&out)
+	if err == nil || !strings.Contains(err.Error(), "exited with status 1") {
+		t.Fatalf("a refused shutdown is not reported: %v", err)
+	}
+	if log := events(t, e); strings.Contains(log, `"event": "retired"`) || strings.Contains(out.String(), "shut down") {
+		t.Fatalf("an emulator that refused is logged as retired:\n%s\n%q", log, out.String())
+	}
+}

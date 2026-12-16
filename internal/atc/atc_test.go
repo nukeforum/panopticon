@@ -37,10 +37,13 @@ type machine struct {
 	uptimes  map[string]string // AVD -> how long its process has run, as ps prints it; one minute if absent
 	started  [][]string        // each command Start was given
 	startErr error
-	slow     bool     // the process list does not answer in time
-	deaf     bool     // an emulator told to shut down does not answer in time
-	procs    []string // other command lines running, as `ps -axo command=` lists them
-	onStart  func(argv []string)
+	slow     bool // the process list does not answer in time
+	deaf     bool // an emulator told to shut down does not answer in time
+	// exits: the status a command exits with when it is not 0, by its first word or its
+	// whole text; what it prints is unchanged.
+	exits   map[string]int
+	procs   []string // other command lines running, as `ps -axo command=` lists them
+	onStart func(argv []string)
 }
 
 func (w *machine) DiskSpace(string) (free, total uint64) {
@@ -82,7 +85,17 @@ func (w *machine) Stream(timeout time.Duration, line func(string), argv ...strin
 	return err
 }
 
-func (w *machine) Run(_ time.Duration, argv ...string) (string, error) {
+func (w *machine) Run(timeout time.Duration, argv ...string) (string, error) {
+	out, err := w.run(timeout, argv...)
+	for _, key := range []string{argv[0], strings.Join(argv, " ")} {
+		if status := w.exits[key]; status != 0 && err == nil {
+			return out, exitError{strings.Join(argv, " "), status, ""}
+		}
+	}
+	return out, err
+}
+
+func (w *machine) run(_ time.Duration, argv ...string) (string, error) {
 	switch strings.Join(argv, " ") {
 	case "ps -axo pid=,etime=,command=", "ps -axo command=":
 		if w.slow {
@@ -1059,4 +1072,56 @@ func TestPlaceInLineThatIsDroppedIsLoggedWithWhy(t *testing.T) {
 			t.Errorf("a board that was only read logged a drop:\n%s", events(t, e))
 		}
 	})
+}
+
+func TestSettingsThatCannotBeUsedAreLoggedOnce(t *testing.T) {
+	e, w := fixture(t)
+	count := func() int { return strings.Count(events(t, e), `"event": "settings-error"`) }
+	settings := filepath.Join(e.Dir, "atc.json")
+	load := func() error { _, err := NewEnv(w); return err }
+
+	if err := load(); err != nil || count() != 0 {
+		t.Fatalf("good settings are an error or logged: %v\n%s", err, events(t, e))
+	}
+	write(t, settings, `{"builds": {"limit": 3}, "no_such_key": 1}`)
+	for range 3 {
+		if load() == nil {
+			t.Fatal("settings with an unknown key are accepted")
+		}
+	}
+	if log := events(t, e); count() != 1 || !strings.Contains(log, "no_such_key") {
+		t.Fatalf("the trouble is logged once, naming it:\n%s", log)
+	}
+	// Different trouble is news.
+	write(t, settings, `{"builds": `)
+	load()
+	load()
+	if count() != 2 {
+		t.Fatalf("a different error is logged once more, got %d:\n%s", count(), events(t, e))
+	}
+	// Put right and broken the same way again, it is said again.
+	write(t, settings, `{"builds": {"limit": 3}}`)
+	if err := load(); err != nil || count() != 2 {
+		t.Fatalf("mended settings: %v, %d events", err, count())
+	}
+	write(t, settings, `{"builds": `)
+	load()
+	if count() != 3 {
+		t.Errorf("the same trouble after a mend is not logged again: %d events", count())
+	}
+}
+
+func TestCommandThatExitsNonZeroIsAnErrorOnlyWhereItHasToSucceed(t *testing.T) {
+	e, w := fixture(t)
+	w.exits = map[string]int{"some-tool": 3}
+	if out, err := e.Run(time.Second, "some-tool", "x"); err != nil || out != "" {
+		t.Errorf("Run: a non-zero exit is an error: %q, %v", out, err)
+	}
+	_, err := e.Check(time.Second, "some-tool", "x")
+	if err == nil || !strings.Contains(err.Error(), "some-tool x exited with status 3") {
+		t.Errorf("Check: a non-zero exit is not the error it should be: %v", err)
+	}
+	if _, err := e.Check(time.Second, "another-tool"); err != nil {
+		t.Errorf("Check: a command that exits 0 is an error: %v", err)
+	}
 }

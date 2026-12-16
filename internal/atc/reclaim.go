@@ -531,7 +531,7 @@ func (e *Env) cloneOver(src, dst string) bool {
 	}
 	tmp := dst + ".atc-clone"
 	defer os.Remove(tmp)
-	if _, err := e.Run(time.Minute, "cp", "-c", src, tmp); err != nil {
+	if _, err := e.Check(time.Minute, "cp", "-c", src, tmp); err != nil {
 		return false
 	}
 	if clone, err := os.Stat(tmp); err != nil || clone.Size() != info.Size() {

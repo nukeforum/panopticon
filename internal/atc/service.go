@@ -89,7 +89,7 @@ func (e *Env) Service(out io.Writer, action string) (int, error) {
 		}
 		// Replace a job already loaded from an older plist; it is not an error if none is.
 		_, _ = e.Run(30*time.Second, "launchctl", "bootout", domain+"/"+ServiceLabel)
-		if _, err := e.Run(30*time.Second, "launchctl", "bootstrap", domain, path); err != nil {
+		if _, err := e.Check(30*time.Second, "launchctl", "bootstrap", domain, path); err != nil {
 			return 1, err
 		}
 		fmt.Fprintf(out, "Installed %s\nIt runs `%s atc serve` now and at every login; its output goes to %s\n", path, binary, e.serviceLogPath())

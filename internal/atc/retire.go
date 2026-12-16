@@ -89,7 +89,7 @@ func (e *Env) RetireSweep(out io.Writer) (err error) {
 		return nil
 	}
 	// Logged once the emulator has been told to go: one that could not be reached was not shut down.
-	_, err = e.Run(15*time.Second, "adb", "-s", retire, "emu", "kill")
+	_, err = e.Check(15*time.Second, "adb", "-s", retire, "emu", "kill")
 	must(err)
 	must(e.logEvent("retired", F("worktree", retire), F("avd", procs[retire].avd), F("idle_seconds", int(idle)),
 		F("running", running), F("limit", limit)))

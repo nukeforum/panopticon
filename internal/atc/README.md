@@ -172,7 +172,9 @@ session's leases, or with the holder's agreement.
 
 `~/.claude/atc/atc.json` (or the file `$ATC_CONFIG` names). Everything is
 optional; a missing file means the defaults. A key that is not a setting is an
-error, not ignored.
+error, not ignored. While the settings cannot be used the hook lets every call
+through and the services do not start; the event log says so once
+(`settings-error`).
 
 ```json
 {
@@ -550,8 +552,8 @@ measures again before the next:
    and stops those it lists as idle. It prints one line for each thing it
    stopped, and nothing when there was nothing idle. Each has a `name`, a
    `command`, a `timeout_seconds` (60) and an `again_seconds` (600), the least
-   time between two runs of it. One that prints nothing, fails, or ran too
-   recently gives way to the next step.
+   time between two runs of it. One that prints nothing, fails (it cannot be
+   run, or exits non-zero), or ran too recently gives way to the next step.
 3. **The build limit**, lowered by one. Builds already running carry on; fewer
    start. It goes at most `pressure.limit_drop` under where it was, one step
    every `pressure.limit_seconds`, never under 1, and not at all once you
@@ -578,7 +580,7 @@ The events are `pressure` (a change of level, with the probe and its
 reading), `pressure-shed` (each thing stopped), `limit` (each step down, and
 the putting back), `pressure-nothing-idle`, `pressure-ok` (the recovery),
 `pressure-probe-error` and `pressure-shed-error`, and `announce-error` for an
-`announce` command that could not be run. The service prints `PRESSURE` and
+`announce` command that could not be run or exited non-zero. The service prints `PRESSURE` and
 `LIMIT` lines for the same. `panopticon atc pressure` runs the probes now and
 prints what each reads and where the monitor stands; it stops nothing. What
 the monitor remembers between passes is in `pressure.json`.
@@ -653,6 +655,7 @@ rename, under an exclusive `flock` on `lock`.
 | `tune.log` | the tuner's samples |
 | `dashboard-samples.jsonl` | the web dashboard's own history (free slots, emulator states and memory, one line every 30 s, kept for 24 h); written only while the dashboard runs, read by the ATC tab too |
 | `atc.json` | the settings |
+| `settings-error` | the last trouble with the settings that was logged, so it is logged once |
 
 Which sessions are alive comes from Claude Code's own `~/.claude/sessions/`.
 

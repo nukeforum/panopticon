@@ -353,12 +353,32 @@ type Env struct {
 }
 
 // NewEnv reads the settings for the state directory ($ATC_DIR, or ~/.claude/atc).
+// Settings that cannot be used are an error, and an event (settings-error): the hook
+// lets every call through while they stand, and that should not go unseen.
 func NewEnv(world World) (*Env, error) {
 	home := world.HomeDir()
 	dir := os.Getenv("ATC_DIR")
 	if dir == "" {
 		dir = filepath.Join(home, ".claude", "atc")
 	}
+	// What was last logged is kept, so that the same trouble is logged once and not by
+	// every hook call.
+	said := filepath.Join(dir, "settings-error")
+	e, err := newEnv(world, home, dir)
+	if err == nil {
+		_ = os.Remove(said)
+		return e, nil
+	}
+	if last, _ := os.ReadFile(said); string(last) != err.Error() {
+		teller := &Env{Settings: DefaultSettings(), World: world, Home: home, Dir: dir}
+		if teller.logEvent("settings-error", F("error", err.Error())) == nil {
+			_ = writeFile(said, []byte(err.Error()))
+		}
+	}
+	return nil, err
+}
+
+func newEnv(world World, home, dir string) (*Env, error) {
 	config := os.Getenv("ATC_CONFIG")
 	if config == "" {
 		config = filepath.Join(dir, "atc.json")

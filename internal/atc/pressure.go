@@ -404,7 +404,7 @@ func (e *Env) shedEmulator(out io.Writer) (serial string, err error) {
 		return "", nil
 	}
 	// Logged once the emulator has been told to go, as the limit on emulators does.
-	if _, err = e.Run(15*time.Second, "adb", "-s", serial, "emu", "kill"); err != nil {
+	if _, err = e.Check(15*time.Second, "adb", "-s", serial, "emu", "kill"); err != nil {
 		return "", err
 	}
 	must(e.logEvent("pressure-shed", F("what", "emulator"), F("worktree", serial), F("avd", procs[serial].avd), F("idle_seconds", int(idle))))
@@ -422,7 +422,7 @@ func (e *Env) runShed(step ShedStep) ([]string, error) {
 	if seconds <= 0 {
 		seconds = 60
 	}
-	out, err := e.Run(time.Duration(seconds*float64(time.Second)), argv...)
+	out, err := e.Check(time.Duration(seconds*float64(time.Second)), argv...)
 	if err != nil {
 		return nil, err
 	}
@@ -477,7 +477,7 @@ func (e *Env) restoreLimit(state pressureState, out io.Writer) {
 }
 
 // announce tells the other sessions something, with the settings' command; best effort,
-// but a command that cannot be run is logged.
+// but a command that cannot be run, or that fails, is logged.
 func (e *Env) announce(text string) {
 	if len(e.Announce) == 0 {
 		return
@@ -486,7 +486,7 @@ func (e *Env) announce(text string) {
 	for _, word := range e.Announce {
 		argv = append(argv, e.expandHome(word))
 	}
-	if _, err := e.Run(30*time.Second, append(argv, text)...); err != nil {
+	if _, err := e.Check(30*time.Second, append(argv, text)...); err != nil {
 		_ = e.logEvent("announce-error", F("error", err.Error()))
 	}
 }

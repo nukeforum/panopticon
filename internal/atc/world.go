@@ -23,7 +23,8 @@ type World interface {
 	Now() float64
 	Sleep(seconds float64)
 	// Run returns what a command printed. A command that could not be started, or that
-	// outlived timeout, is an error; one that merely exited non-zero is not.
+	// outlived timeout, is an error; one that exited non-zero is an exitError, with what
+	// it printed. Env.Run drops that one and Env.Check keeps it.
 	Run(timeout time.Duration, argv ...string) (string, error)
 	// Stream runs a command like Run, passing each line it prints (stdout and stderr)
 	// to line as it appears, for a command that runs long enough to want watching.
@@ -86,10 +87,44 @@ func (realWorld) Run(timeout time.Duration, argv ...string) (string, error) {
 		return "", slowError{fmt.Sprintf("%s did not answer within %s", strings.Join(argv, " "), timeout)}
 	}
 	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
+	if errors.As(err, &exit) {
+		return string(out), exitError{strings.Join(argv, " "), exit.ExitCode(), strings.TrimSpace(string(exit.Stderr))}
+	}
+	if err != nil {
 		return "", err
 	}
 	return string(out), nil
+}
+
+// exitError is a command that ran and exited with a status other than 0.
+type exitError struct {
+	command string
+	status  int
+	said    string // what it wrote to stderr
+}
+
+func (x exitError) Error() string {
+	text := fmt.Sprintf("%s exited with status %d", x.command, x.status)
+	if x.said != "" {
+		text += ": " + x.said
+	}
+	return text
+}
+
+// Run returns what a command printed, whatever status it exited with: for a command
+// whose output is the answer (ps, adb devices) or whose failure changes nothing.
+func (e *Env) Run(timeout time.Duration, argv ...string) (string, error) {
+	out, err := e.World.Run(timeout, argv...)
+	if errors.As(err, &exitError{}) {
+		return out, nil
+	}
+	return out, err
+}
+
+// Check runs a command that has to succeed for what follows to be true: one that exits
+// non-zero is an error too.
+func (e *Env) Check(timeout time.Duration, argv ...string) (string, error) {
+	return e.World.Run(timeout, argv...)
 }
 
 func (realWorld) Stream(timeout time.Duration, line func(string), argv ...string) error {
