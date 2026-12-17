@@ -18,6 +18,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   probe's reading against its levels and what was stopped or lowered for
   pressure. (`3b4da57`)
 
+### Changed
+- ATC: an emulator named by its holder's waiting build stays with that
+  session while the build waits or has a slot reserved, instead of being
+  given up after five idle minutes. Other emulators the session holds are
+  still given up, and the build-limit message says which is which.
+  (`760025a`)
+
 ### Fixed
 - ATC: an emulator a build in the build line was for could be shut down for
   memory pressure, the emulator limit or going unused, or restarted, once its
