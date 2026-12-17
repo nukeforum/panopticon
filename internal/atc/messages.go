@@ -110,16 +110,21 @@ func (b *Board) slotDenial(session string, emulators []string) string {
 	}
 	entry["emulators"] = named
 	ticket := str(entry, "ticket")
+	kept := ""
+	if len(emulators) > 0 {
+		kept = " (" + strings.Join(emulators, ", ") + ")"
+	}
 	return fmt.Sprintf("ATC: build limit reached. %s Your build was not started; you now hold ticket %s. To be told when a "+
 		"slot is yours, run `%s wait %s` with run_in_background: true."+waitAlone+" It exits when a slot is reserved for you; then run this "+
-		"same build within %s. Any worktree this command needed is leased to you while you wait. Emulators are different: while "+
-		"you are in this line, an emulator you hold but have not used for %s is open to other sessions, so do not count on "+
-		"keeping one for after the build; check `%s emulators` when the build is done and take a free one. Do other work that "+
+		"same build within %s. Any worktree this command needed is leased to you while you wait, and so is an emulator you hold "+
+		"that this command named%s. Other emulators are different: while you are in this line, one you hold but have not used "+
+		"for %s is open to other sessions, so do not count on keeping it for after the build; check `%s emulators` when the "+
+		"build is done and take a free one. Do other work that "+
 		"needs no build meanwhile. Do not retry in a loop, and do not start the build from a script or background process to get "+
 		"around the limit. The line is not strictly first come, first served: a build whose emulator has sat unused for %s moves "+
 		"ahead of builds that are not waiting on an emulator (each of those is overtaken at most %d times). If you no longer "+
 		"need the build: `%s leave %s`.",
-		b.lineStatus(BuildSlot, session), ticket, e.Command, ticket, minutes(e.Queues.OfferSeconds),
+		b.lineStatus(BuildSlot, session), ticket, e.Command, ticket, minutes(e.Queues.OfferSeconds), kept,
 		minutes(e.Devices.ParkedLeaseSeconds), e.Command, minutes(e.Devices.IdleBoostSeconds), e.Devices.BoostMaxOvertakes,
 		e.Command, ticket)
 }

@@ -239,12 +239,8 @@ func (b *Board) emulatorIdle(serial string) float64 {
 	return b.now - num(lease, "last_seen")
 }
 
-// buildEmulators is the emulators a queued build is for: named by its command, or queued
-// for by its session.
-//
-// Merely holding an emulator does not count: a session with several cannot be assumed to
-// want this build for the one that happens to be idle (tried; four boosts in five did nothing).
-func (b *Board) buildEmulators(entry Dict) map[string]bool {
+// namedEmulators is the emulators a queued build's command named.
+func namedEmulators(entry Dict) map[string]bool {
 	found := map[string]bool{}
 	if named, ok := entry["emulators"].([]any); ok {
 		for _, serial := range named {
@@ -253,6 +249,16 @@ func (b *Board) buildEmulators(entry Dict) map[string]bool {
 			}
 		}
 	}
+	return found
+}
+
+// buildEmulators is the emulators a queued build is for: named by its command, or queued
+// for by its session.
+//
+// Merely holding an emulator does not count: a session with several cannot be assumed to
+// want this build for the one that happens to be idle (tried; four boosts in five did nothing).
+func (b *Board) buildEmulators(entry Dict) map[string]bool {
+	found := namedEmulators(entry)
 	for key, line := range b.queues.lines {
 		if !isSerial(key) {
 			continue
@@ -351,6 +357,9 @@ func (b *Board) held(key string) Dict {
 	if !b.alive(str(lease, "session")) {
 		return nil
 	}
+	if b.keptForBuild(key, lease) {
+		return lease
+	}
 	ttl := b.e.Workspaces.LeaseSeconds
 	if b.parked(key, lease) {
 		ttl = b.e.Devices.ParkedLeaseSeconds
@@ -376,7 +385,26 @@ func (b *Board) waitingForBuild(session string) bool {
 	return false
 }
 
+// keptForBuild reports whether key is an emulator its holder has a build in a line for:
+// one the build's command named. The holder left it set up for that build, so it stays
+// theirs for as long as the build waits or has a slot reserved, however long that is (#69).
+func (b *Board) keptForBuild(key string, lease Dict) bool {
+	if !isSerial(key) {
+		return false
+	}
+	for _, line := range BuildQueues {
+		for _, entry := range b.queues.get(line) {
+			if str(entry, "session") == str(lease, "session") && b.now-num(entry, "seen") < b.e.Queues.TTLSeconds &&
+				namedEmulators(entry)[key] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // parked reports whether key is an emulator whose holder is waiting, unreserved, in a build line.
+// held looks at keptForBuild first, so an emulator kept for the waiting build is never parked.
 func (b *Board) parked(key string, lease Dict) bool {
 	return isSerial(key) && b.waitingForBuild(str(lease, "session"))
 }

@@ -80,7 +80,8 @@ type Settings struct {
 		RosterGraceSeconds float64 `json:"roster_grace_seconds"`
 		// ParkedLeaseSeconds: a session waiting in line for a build slot cannot be about
 		// to use its emulator. While it waits, an emulator it holds lapses after this long
-		// idle, so it does not sit unused while other sessions need one.
+		// idle, so it does not sit unused while other sessions need one. An emulator the
+		// waiting build's command named is the exception: it is kept for that build.
 		ParkedLeaseSeconds float64 `json:"parked_lease_seconds"`
 		// ClaimSeconds: a turn at an emulator is taken when it comes up, not held in
 		// reserve. The session at the head of the line has this long to start using it;

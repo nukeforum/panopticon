@@ -29,7 +29,7 @@ the worktree and build-limit rules apply to any repository.
 | Resource | Rule |
 |---|---|
 | Worktree | One session at a time. The first session to write in a worktree (an edit, a git state change, a build) holds it; the lease lapses 30 minutes after that session's last tool call there, or at once when the session exits. A running build keeps the lease alive. Reads are never restricted. |
-| Emulator | One session at a time may drive it (install, input, `am start`, UI automation). Reading from it (`logcat`, `dumpsys`) is not restricted. An emulator held by a session that is itself waiting for a build slot is given up after 5 minutes. |
+| Emulator | One session at a time may drive it (install, input, `am start`, UI automation). Reading from it (`logcat`, `dumpsys`) is not restricted. An emulator held by a session that is itself waiting for a build slot is given up after 5 minutes, unless the waiting build's command names that emulator: then it stays with the session until the build has run or left the line. |
 | Build slots | At most `builds.limit` Gradle builds run at once (default 4). One more slot is kept for builds that only name tasks in light modules (`:module:task`), so a quick module test does not wait behind full builds. |
 | Disk | Under `disk.critical_gb` free, no new build starts until a clean-up has run. The worktree of a merged pull request is removed once nothing uses it. See [Disk space](#disk-space). |
 | Pressure | Off unless `pressure.probes` is set. While a probe reads over its level (memory, swap), the service stops what is idle, one thing at a time, and never anything in use. See [Pressure](#pressure). |
@@ -208,7 +208,7 @@ through and the services do not start; the event log says so once
 | `builds.heavy_modules` | `[]` | Modules whose tasks do not qualify for the module-build slot. |
 | `devices.run_directory` | — | A folder under a root holding one sub-folder per emulator serial; working in `…/<run_directory>/emulator-5554` counts as using that emulator. |
 | `devices.tool_patterns` | `[]` | Regular expressions for commands, other than `adb`, that drive the emulator they name. |
-| `devices.parked_lease_seconds` | 300 | Lease length for an emulator whose holder is waiting for a build slot. |
+| `devices.parked_lease_seconds` | 300 | Lease length for an emulator whose holder is waiting for a build slot with a build that does not name it. |
 | `devices.claim_seconds`, `bump_places`, `max_misses` | 120, 2, 3 | The emulator line: time to take a turn, places lost for missing it, misses allowed. |
 | `devices.idle_boost_seconds`, `boost_max_overtakes` | 600, 2 | When a build waiting with an idle emulator moves up the build line, and how often any one build can be overtaken. |
 | `devices.roster` | `[]` | The emulators the machine is meant to have running: `{"serial": "emulator-5556", "command": ["~/…/emulator", "-avd", "<name>", "-port", "5556"]}` each. The service starts one that is gone with its command, which must bring it up on that serial's port. See [The roster](#the-roster). |

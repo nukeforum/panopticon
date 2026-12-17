@@ -455,3 +455,84 @@ func TestEmulatorAQueuedBuildIsForIsNotSpare(t *testing.T) {
 		})
 	}
 }
+
+// TestEmulatorAWaitingBuildNamesStaysWithItsSession: a session that set an emulator up and
+// then waits in the build line for a build naming it keeps it, through the wait and the
+// reservation, however long those are. Any other emulator it holds is still given up (#69).
+func TestEmulatorAWaitingBuildNamesStaysWithItsSession(t *testing.T) {
+	const onA, onB, plain = "ANDROID_SERIAL=" + emuA + " ./gradlew installDebug", "ANDROID_SERIAL=" + emuB + " ./gradlew installDebug", "./gradlew assembleDebug"
+	for name, c := range map[string]struct {
+		build          string
+		reserve, leave bool
+		kept           bool
+	}{
+		"named by the waiting build":            {build: onA, kept: true},
+		"named by a build with a slot reserved": {build: onA, reserve: true, kept: true},
+		"the waiting build names no emulator":   {build: plain},
+		"the waiting build names another":       {build: onB},
+		"the build that named it left the line": {build: onA, leave: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, w := stable(t, emuA, emuB)
+			if err := e.setBuildLimit(1); err != nil {
+				t.Fatal(err)
+			}
+			alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+			use(t, e, "sess-1", emuA)
+			if reason := bash(t, e, "sess-3", plain, alpha); reason != "" {
+				t.Fatal(reason)
+			}
+			w.builds[alpha] = 5001
+			w.now += e.Builds.GrantPendingSeconds
+			reason := bash(t, e, "sess-1", c.build, beta)
+			if !strings.Contains(reason, "build limit reached") {
+				t.Fatalf("the build is over the limit: %q", reason)
+			}
+			if told := strings.Contains(reason, "this command named ("+emuA+")"); told != (c.build == onA) {
+				t.Errorf("told it keeps %s = %v: %q", emuA, told, reason)
+			}
+			// sess-1 waits past a full lease, its `wait` keeping its place in the line.
+			for waited := 0.0; waited <= e.Workspaces.LeaseSeconds; waited += e.Queues.TTLSeconds / 2 {
+				w.now += e.Queues.TTLSeconds / 2
+				if err := e.locked(func() error {
+					b := e.newBoard()
+					for _, entry := range b.queues.get(BuildSlot) {
+						entry["seen"] = w.now
+					}
+					b.save()
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.reserve {
+				delete(w.builds, alpha)
+				w.now += e.Builds.GrantGapSeconds
+				reserved := false
+				if err := e.locked(func() error {
+					b := e.newBoard()
+					for _, entry := range b.queue(BuildSlot) {
+						reserved = reserved || has(entry, "offered")
+					}
+					b.save()
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if !reserved {
+					t.Fatal("the freed slot is not reserved for the waiting build")
+				}
+			}
+			if c.leave {
+				if err := e.locked(func() error { b := e.newBoard(); b.dequeue(BuildSlot, "sess-1"); b.save(); return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.now += e.Devices.ParkedLeaseSeconds + 1
+			reason = bash(t, e, "sess-2", "adb -s "+emuA+" shell input tap 1 2", e.Home)
+			if kept := strings.Contains(reason, "held by 's1'"); kept != c.kept {
+				t.Errorf("kept for its session = %v, want %v: %q", kept, c.kept, reason)
+			}
+		})
+	}
+}
