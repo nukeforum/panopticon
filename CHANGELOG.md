@@ -8,6 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 2026-12-17
 
+### Added
+- ATC: `panopticon watch` starts the web dashboard when it starts, unless one
+  is already running, and `o` on the ATC tab opens it in the browser. A
+  running dashboard records its process and port in `dashboard.json`.
+  (`3b4da57`)
+- ATC: the web dashboard shows machine pressure: a tile with the level, a
+  notice above the board while under pressure, and a section with each
+  probe's reading against its levels and what was stopped or lowered for
+  pressure. (`3b4da57`)
+
 ### Fixed
 - ATC: an emulator a build in the build line was for could be shut down for
   memory pressure, the emulator limit or going unused, or restarted, once its
