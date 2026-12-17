@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   memory pressure, the emulator limit or going unused, or restarted, once its
   holder's lease had lapsed for waiting, sometimes seconds after the line
   moved that build up for it. It now counts as waited for. (`af23077`)
+- ATC: a roster emulator shut down for going unused was started again a few
+  minutes later when the roster looked at the devices just before the
+  shutdown, so every two hours all of them went down and came back. It now
+  stays down until it is wanted. (`d6fbbb4`)
 
 ## 2026-12-16
 
