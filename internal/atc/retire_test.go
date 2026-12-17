@@ -360,6 +360,37 @@ func TestEmulatorShutDownForIdlenessStaysDownUntilItIsWanted(t *testing.T) {
 	}
 }
 
+// TestEmulatorShutDownAsTheRosterLooksStaysDown: the roster and the idle sweep run side
+// by side. One shut down after the roster listed it as up, but before the roster went on,
+// was taken for one started again by hand: the roster forgot why it was down and started
+// it after its grace, every two hours, for every roster emulator.
+func TestEmulatorShutDownAsTheRosterLooksStaysDown(t *testing.T) {
+	e, w := idling(t)
+	w.now += e.Devices.IdleSeconds
+	use(t, e, "sess-2", rosterB)
+	release(t, e, rosterB) // B is up and free
+	w.onList = func() {
+		w.onList = nil
+		if killed := retire(t, e, w); killed != rosterA {
+			t.Fatalf("shut down %q, want %s", killed, rosterA)
+		}
+	}
+	rosterSweep(t, e)
+	if w.onList != nil {
+		t.Fatal("the roster sweep did not list the devices")
+	}
+	sweeps(t, e, w, e.Devices.RosterGraceSeconds+300)
+	if len(w.started) != 0 {
+		t.Fatalf("the roster started %q again though nobody wants it and %s is free", startedSerials(w), rosterB)
+	}
+	// Seen up in a listing made after it was shut down, it was started again by hand.
+	attach(w, rosterA, "00:10")
+	sweeps(t, e, w, rosterSweepSeconds)
+	if idled := num(e.loadHealth()[rosterA], "idled"); idled != 0 {
+		t.Errorf("up again, it is still marked as shut down for going unused (%v)", idled)
+	}
+}
+
 func TestEmulatorShutDownForIdlenessComesBackWhenNoneIsFree(t *testing.T) {
 	e, w := idling(t)
 	w.now += e.Devices.IdleSeconds

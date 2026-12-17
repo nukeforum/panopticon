@@ -105,6 +105,7 @@ func (e *Env) RosterSweep(out io.Writer) (err error) {
 	if len(e.Devices.Roster) == 0 {
 		return nil
 	}
+	listedAt := e.Now()
 	listed, err := e.listedDevices()
 	must(err)
 	now, health, before := e.Now(), e.loadHealth(), e.loadRoster()
@@ -148,7 +149,7 @@ func (e *Env) RosterSweep(out io.Writer) (err error) {
 	var procs map[string]emulator
 	present := len(e.emulatorsPresent(listed, health, after, now))
 	pressed := e.pressureHold() != ""
-	health = e.wakeIdled(out, listed, after, health)
+	health = e.wakeIdled(out, listed, listedAt, after, health)
 	for _, entry := range e.Devices.Roster {
 		serial, is := entry.Serial, after[entry.Serial]
 		if state := str(is, "state"); state != rosterDown && state != rosterFailed && state != rosterElsewhere {
@@ -214,7 +215,10 @@ func (e *Env) RosterSweep(out io.Writer) (err error) {
 // such roster emulator, which the sweep then starts: a session that wants an emulator
 // should find one. A command that names one wakes it too (the hook). It returns the
 // emulator health as it now stands.
-func (e *Env) wakeIdled(out io.Writer, listed map[string]string, roster, health map[string]Dict) map[string]Dict {
+//
+// Up again means up in a listing made after it was shut down (listedAt): the idle sweep
+// runs beside the roster's, and one it shut down after the roster listed it is not back.
+func (e *Env) wakeIdled(out io.Writer, listed map[string]string, listedAt float64, roster, health map[string]Dict) map[string]Dict {
 	idled := false
 	for _, state := range health {
 		idled = idled || num(state, "idled") > 0
@@ -233,6 +237,9 @@ func (e *Env) wakeIdled(out io.Writer, listed map[string]string, roster, health 
 			if state != "device" {
 				coming = true
 				continue
+			}
+			if num(health[serial], "idled") >= listedAt {
+				continue // shut down since it was listed
 			}
 			delete(health[serial], "idled")
 			free = free || (b.held(serial) == nil && len(b.current(serial)) == 0)

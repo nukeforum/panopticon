@@ -45,6 +45,7 @@ type machine struct {
 	procs   []string // other command lines running, as `ps -axo command=` lists them
 	onStart func(argv []string)
 	onSleep func() // called after each Sleep
+	onList  func() // called once `adb devices` has its answer, before it is returned
 }
 
 func (w *machine) DiskSpace(string) (free, total uint64) {
@@ -142,6 +143,9 @@ func (w *machine) run(_ time.Duration, argv ...string) (string, error) {
 		}
 		for _, serial := range w.offline {
 			out += serial + "\toffline\n"
+		}
+		if w.onList != nil {
+			w.onList()
 		}
 		return out, nil
 	}
