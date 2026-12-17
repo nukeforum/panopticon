@@ -117,6 +117,8 @@ func (m Model) handleATCKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.atcFilter = ""
 	case "l":
 		m.atcLapsed = !m.atcLapsed
+	case "o":
+		return (&m).openDashboard()
 	case "up", "k":
 		m.atcScroll--
 	case "down", "j":
@@ -139,6 +141,23 @@ func (m Model) handleATCKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.atcScroll = 0
 	}
 	return m, nil
+}
+
+// openDashboard opens the web dashboard in the browser. When none is running it starts
+// one and says so: it takes a moment to listen, so the page is opened by the next press.
+func (m *Model) openDashboard() (tea.Model, tea.Cmd) {
+	if m.atc == nil {
+		return *m, nil
+	}
+	if url := m.atc.DashboardURL(); url != "" {
+		return *m, openURLCmd(url)
+	}
+	if _, err := m.atc.StartDashboard(); err != nil {
+		m.setTransient("ATC dashboard: " + err.Error())
+	} else {
+		m.setTransient("starting the ATC dashboard — press o again to open it")
+	}
+	return *m, nil
 }
 
 // atcBody is the tab's content: the pinned header, the scrolled body (the board, then
@@ -176,9 +195,12 @@ func (m Model) atcView(budget, vpad int) []string {
 	start := min(m.atcScroll, max(len(body)-room, 0))
 	end := min(start+room, len(body))
 	lines = append(lines, body[start:end]...)
-	hint := " r refresh · ↑/↓ scroll · / filter events · l lapsed leases · 1 Tracker · s settings · h help · q quit"
+	hint := " r refresh · ↑/↓ scroll · / filter events · l lapsed leases · o dashboard · 1 Tracker · s settings · h help · q quit"
 	if m.atcFiltering {
 		hint = " filter: " + m.atcFilter + "▏ · enter keeps it · esc clears it"
+	}
+	if m.transientMsg != "" && !m.atcFiltering { // what a key just did (o starting the dashboard)
+		hint = " " + m.transientMsg + " ·" + hint
 	}
 	if end < len(body) || start > 0 {
 		hint = fmt.Sprintf(" rows %d–%d of %d ·", start+1, end, len(body)) + hint

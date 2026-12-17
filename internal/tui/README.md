@@ -303,7 +303,9 @@ Any other value is an error.
 ## ATC tab
 
 What [ATC](../atc/README.md) knows about the Claude Code sessions on this
-machine, read-only. First the board:
+machine, read-only. `o` opens ATC's web dashboard in the browser: `watch`
+starts one when it starts unless one is already running, and `o` starts one
+if it has gone since (press `o` again once it is up). First the board:
 
 - a pinned summary: builds running against the limit, the module-build slot,
   free disk space with how fast it is falling, and when the board was read. When low disk space is holding
@@ -390,5 +392,5 @@ frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and tickets
 mux.go        the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
 host.go       jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
 rexjobs.go    rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling
-atctab.go     the ATC tab: board read (atcCmd/atcSnapshotMsg) and history read (refreshATCHistory/atcHistoryMsg), keys (scrolling, events filter, lapsed-lease toggle), atcLines (snapshot -> lines) and atcHistoryLines (history -> lines); reporting merged PRs' worktrees to ATC
+atctab.go     the ATC tab: board read (atcCmd/atcSnapshotMsg) and history read (refreshATCHistory/atcHistoryMsg), keys (scrolling, events filter, lapsed-lease toggle, o for the web dashboard), atcLines (snapshot -> lines) and atcHistoryLines (history -> lines); reporting merged PRs' worktrees to ATC
 ```

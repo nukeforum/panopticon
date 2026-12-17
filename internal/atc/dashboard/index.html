@@ -41,6 +41,11 @@ h3 { font-size: 12px; margin: 0 0 4px; color: var(--text2); font-weight: 600; te
   background: var(--error-bg); border: 1px solid var(--critical); }
 #hold.on { display: block; }
 #hold b { display: block; }
+#pressure { display: none; margin: 0 0 10px; padding: 8px 12px; border-radius: 6px;
+  background: var(--deny-bg); border: 1px solid var(--warning); }
+#pressure.on { display: block; }
+#pressure.critical { background: var(--error-bg); border-color: var(--critical); }
+#pressure b { display: block; }
 #notices { margin: 0 0 10px; padding: 6px 12px; border-radius: 6px; background: var(--deny-bg);
   border: 1px solid var(--warning); display: none; }
 #notices.on { display: block; }
@@ -155,6 +160,7 @@ summary { cursor: pointer; color: var(--text2); }
 </div>
 <div id="stale" role="alert"></div>
 <div id="hold" role="alert"></div>
+<div id="pressure" role="alert"></div>
 <div id="notices"></div>
 
 <main id="main">
@@ -207,6 +213,19 @@ summary { cursor: pointer; color: var(--text2); }
   <div class="body" id="body-space">
     <div class="scroll" id="space"></div>
     <p class="def" id="space-def"></p>
+  </div>
+</section>
+
+<section id="sec-pressure">
+  <div class="head">
+    <h2><button type="button" class="toggle" id="tog-pressure" aria-expanded="true" aria-controls="body-pressure"><span class="chev" id="chev-pressure" aria-hidden="true">▾</span>Machine pressure</button></h2>
+    <div class="summary" id="sum-pressure" hidden></div>
+  </div>
+  <div class="body" id="body-pressure">
+    <div class="scroll" id="pressure-probes"></div>
+    <h3 id="pressure-recent-title">Stopped or lowered for pressure</h3>
+    <div class="scroll" id="pressure-recent"></div>
+    <p class="def" id="pressure-def"></p>
   </div>
 </section>
 
@@ -350,6 +369,7 @@ function renderTiles(d) {
     tile("Tuner", [h("span", {style: x.tuner_running === false ? "color:var(--critical)" : null}, tuner)],
       x.tuner_pids.length ? "pid " + x.tuner_pids.join(", ") : x.tuner_running === false ? "no tune.py process" : ""),
     memoryTile(d),
+    pressureTile(d),
     diskTile(d),
     tile("Live sessions", String(x.sessions_live), ""));
 }
@@ -375,6 +395,71 @@ function renderHold(d) {
   $("hold").classList.toggle("on", !!k.hold);
   fill("hold", k.hold ? [h("b", null, "BUILDS HELD: " + k.hold),
     k.cleaning ? "Clean-up " + k.progress : "`panopticon atc cleanup` shows what the clean-up would remove; `panopticon atc cleanup --apply` removes it."] : []);
+}
+
+// ---- machine pressure ----
+// Where the pressure stands, in a few words: for the tile's note and the collapsed section.
+function pressureStanding(d) {
+  const p = d.pressure, now = d.generated_at;
+  if (!p.configured) return "no probes are configured, so pressure is not watched";
+  if (!p.watched) return "the ATC service is not watching (is `panopticon atc serve` running?)";
+  if (p.level !== "normal") return p.why + " · for " + dur(now - p.since) + " · " + count(p.actions, "thing", "things") + " stopped or lowered";
+  if (p.calm_since) return "calm for " + dur(now - p.calm_since) + "; what was held back returns after " + dur(p.calm_s);
+  return "every probe is normal";
+}
+const pressureColor = level => level === "critical" ? "color:var(--critical)" : level === "warning" ? "color:var(--warning)" : null;
+function pressureTile(d) {
+  const p = d.pressure, known = p.configured && p.watched;
+  return tile("Machine pressure", [h("span", {style: known ? pressureColor(p.level) : null}, known ? p.level : "?")], pressureStanding(d));
+}
+const limitLowered = p => p.lowered_from ? "The build limit is lowered from " + p.lowered_from + " to " + p.lowered_to + "." : "";
+// Pressure stops idle things and lowers the build limit, so it is said above the board too.
+function renderPressureAlert(d) {
+  const p = d.pressure, on = p.configured && p.watched && p.level !== "normal";
+  $("pressure").classList.toggle("on", on);
+  $("pressure").classList.toggle("critical", on && p.level === "critical");
+  fill("pressure", on ? [h("b", null, "UNDER PRESSURE (" + p.level + ") for " + dur(d.generated_at - p.since) + ": " + p.why),
+    (p.exhausted ? "Nothing idle is left to stop. " : "ATC is stopping what is idle, one thing at a time, and touches nothing in use. ") +
+      count(p.actions, "thing", "things") + " stopped or lowered so far. " + limitLowered(p)] : []);
+}
+// What one pressure event did, in words.
+function pressureEventText(e) {
+  switch (e.event) {
+    case "pressure": return "Pressure " + e.level + ": " + e.why;
+    case "pressure-ok": return "All clear after " + dur(e.after_seconds) + "; " + count(e.actions, "thing", "things") + " stopped or lowered";
+    case "pressure-shed": return e.what === "emulator"
+      ? "Stopped idle emulator " + e.worktree + (e.avd ? " (" + e.avd + ")" : "") + ", idle " + dur(e.idle_seconds)
+      : "Ran “" + e.what + "”: " + (e.stopped != null ? e.stopped + " stopped" : "done") + (e.first ? " (" + e.first + ")" : "");
+    case "pressure-nothing-idle": return "Nothing idle is left to stop";
+    case "pressure-probe-error": return "Probe “" + e.probe + "” gave no reading: " + e.error;
+    case "limit": return "Build limit set to " + e.value + (e.why ? ": " + e.why : "");
+    default: return e.event + (e.error ? ": " + e.error : "");
+  }
+}
+function renderPressure(d) {
+  const p = d.pressure, at = v => v == null ? h("span", {class: "muted"}, "–") : String(v);
+  fill("pressure-probes", p.probes.length ? table(["Probe", {t: "Reading", c: "num"}, {t: "Warning at", c: "num"}, {t: "Critical at", c: "num"}, "Level"],
+    p.probes.map(r => h("tr", null,
+      h("td", null, r.name),
+      h("td", {class: "num"}, r.value == null ? h("span", {class: "muted"}, "–") : String(r.value)),
+      h("td", {class: "num"}, at(r.warning)),
+      h("td", {class: "num"}, at(r.critical)),
+      h("td", null, r.error ? h("span", {style: "color:var(--critical)"}, "no reading: " + r.error)
+        : r.level ? h("span", {style: pressureColor(r.level)}, r.level) : h("span", {class: "muted"}, "not read yet")))))
+    : empty("No probes are configured (pressure.probes in the settings), so pressure is not watched."));
+  fill("pressure-recent", p.recent.length ? table(["When", "What"],
+    p.recent.map(e => h("tr", null, h("td", {class: "mono"}, eventTime(e.t)), h("td", null, pressureEventText(e)))))
+    : empty("Nothing has been stopped or lowered for pressure in the recent event log."));
+  $("pressure-def").textContent = pressureStanding(d) + ". " + limitLowered(p) +
+    (p.at ? " Probes last read " + ago(d.generated_at - p.at) + " by the ATC service." : "") +
+    " Under pressure ATC stops idle daemons, then idle emulators, then lowers the build limit; it touches nothing in use.";
+}
+function sumPressure(d) {
+  const p = d.pressure, bad = !p.configured || !p.watched || p.level !== "normal";
+  const out = [bad ? alertPart(pressureStanding(d)) : part(pressureStanding(d))];
+  for (const r of p.probes) if (r.value != null) out.push(part(r.name + " " + r.value));
+  if (p.lowered_from) out.push(part(limitLowered(p)));
+  return out;
 }
 
 function queueText(queue) {
@@ -1198,6 +1283,7 @@ const SECTIONS = [
   {id: "emulators", render: renderEmulators, summary: sumEmulators, reset: () => { emulatorDetails = {}; }},
   {id: "worktrees", render: renderWorktrees, summary: sumWorktrees},
   {id: "space", render: renderSpace, summary: sumSpace},
+  {id: "pressure", render: renderPressure, summary: sumPressure},
   {id: "events", render: renderEvents, summary: sumEvents},
   {id: "idle", render: renderIdle, summary: sumIdle, reset: () => { delete chartKeys["idle-svg"]; }},
   {id: "waits", render: renderWaits, summary: sumWaits, reset: () => { delete chartKeys["wait-svg"]; }},
@@ -1252,6 +1338,7 @@ function renderAll() {
   const problems = [];
   renderTiles(d);
   renderHold(d);
+  renderPressureAlert(d);
   for (const sec of SECTIONS) renderSection(sec, d, problems);
   const notes = problems.concat(d.warnings || []);
   if (d.error) notes.unshift("Server could not rebuild the snapshot: " + d.error);

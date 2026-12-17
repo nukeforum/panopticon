@@ -900,6 +900,11 @@ func RunWatch(a *core.App, args []string) int {
 	m := newModelWithHost(a, ticks, interval, host)
 	if env, err := atc.Open(); err == nil {
 		m.atc = env
+		// The web dashboard runs beside watch (o on the ATC tab opens it) and outlives it:
+		// it is the only thing that records emulator memory over time.
+		if _, err := env.StartDashboard(); err != nil {
+			note = strings.TrimPrefix(note+" · ATC dashboard: "+err.Error(), " · ")
+		}
 	} else {
 		note = strings.TrimPrefix(note+" · ATC: "+err.Error(), " · ")
 	}

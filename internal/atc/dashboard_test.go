@@ -1351,3 +1351,141 @@ func TestPySum(t *testing.T) {
 	want(t, "small terms lost to a large one are kept", pySum([]float64{1e16, 1, 1, -1e16}), 2.0)
 	want(t, "tenths", pySum([]float64{0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1}), 1.0)
 }
+
+// pressureDash is a dashboard over a machine whose memory probe the service sweeps.
+func pressureDash(t *testing.T) (*Env, *dashboard, *machine, func() map[string]any) {
+	t.Helper()
+	e, m := watched(t)
+	t.Setenv("ATC_DASHBOARD_SAMPLES", "")
+	e.World = &dashWorld{machine: m, avds: map[string]string{}, failing: map[string]bool{}}
+	d := e.newDashboard(func(string) {})
+	return e, d, m, func() map[string]any { // past the cache
+		m.Sleep(dashCacheSeconds)
+		return state(t, d)
+	}
+}
+
+// TestDashboardTellsThePressure: the page is told the level and why, what each probe read
+// at the service's last sweep against its thresholds, what was stopped or lowered, and
+// when nobody is watching. The dashboard runs no probe itself.
+func TestDashboardTellsThePressure(t *testing.T) {
+	e, d, m, next := pressureDash(t)
+	got := next()
+	want(t, "before any sweep nobody is watching", []any{at(t, got, "pressure", "configured"), at(t, got, "pressure", "watched"), at(t, got, "pressure", "level")},
+		[]any{true, false, "normal"})
+	want(t, "a probe not read yet", at(t, got, "pressure", "probes"), []any{
+		map[string]any{"name": "memory", "value": nil, "level": nil, "error": nil, "warning": 2.0, "critical": 4.0}})
+	want(t, "nothing stopped yet is a list", at(t, got, "pressure", "recent"), []any{})
+	if n := runs(m, memProbe); n != 0 {
+		t.Errorf("the dashboard ran the probe %d time(s) itself", n)
+	}
+
+	pressure(t, e)
+	got = next()
+	want(t, "calm, and watched", []any{at(t, got, "pressure", "watched"), at(t, got, "pressure", "level"), at(t, got, "pressure", "why"),
+		at(t, got, "pressure", "probes", 0, "value"), at(t, got, "pressure", "probes", 0, "level")}, []any{true, "normal", "", 1.0, "normal"})
+
+	m.plugins[memProbe] = "3\n"
+	began := m.now
+	pressure(t, e)
+	swept := runs(m, memProbe)
+	got = next()
+	want(t, "under pressure", []any{at(t, got, "pressure", "level"), at(t, got, "pressure", "why"), at(t, got, "pressure", "since"),
+		at(t, got, "pressure", "probes", 0, "value"), at(t, got, "pressure", "probes", 0, "level")},
+		[]any{"warning", "memory is 3 (warning at 2)", began, 3.0, "warning"})
+	want(t, "what was done for it, the latest first (nothing was idle, so the limit went down)",
+		[]any{at(t, got, "pressure", "recent", 0, "event"), at(t, got, "pressure", "recent", 1, "event"), at(t, got, "pressure", "actions"),
+			at(t, got, "pressure", "lowered_from"), at(t, got, "pressure", "lowered_to")}, []any{"limit", "pressure", 1.0, 4.0, 3.0})
+	if n := runs(m, memProbe); n != swept {
+		t.Errorf("reading the board ran the probe again (%d, was %d)", n, swept)
+	}
+
+	m.plugins[memProbe] = "not a number\n"
+	pressure(t, e)
+	got = next()
+	want(t, "a probe that gave no reading", []any{at(t, got, "pressure", "probes", 0, "value"), at(t, got, "pressure", "probes", 0, "level")}, []any{nil, nil})
+	if text, _ := at(t, got, "pressure", "probes", 0, "error").(string); !strings.Contains(text, "not a number") {
+		t.Errorf("why there is no reading: %q", text)
+	}
+
+	m.Sleep(10*e.Pressure.Seconds + 1)
+	want(t, "sweeps that stopped coming", at(t, next(), "pressure", "watched"), false)
+
+	d.e.Pressure.Probes = nil
+	want(t, "no probes configured", []any{at(t, next(), "pressure", "configured"), at(t, next(), "pressure", "probes")}, []any{false, []any{}})
+}
+
+// TestPageShowsThePressure: the page has the tile, the alert above the board and the
+// section, and reads the keys the state carries. (The page's script is not run here.)
+func TestPageShowsThePressure(t *testing.T) {
+	page := string(dashboardPage)
+	for _, piece := range []string{`id="pressure" role="alert"`, "pressureTile(d),", "renderPressureAlert(d);",
+		`{id: "pressure", render: renderPressure, summary: sumPressure}`,
+		`id="sec-pressure"`, `id="tog-pressure"`, `id="chev-pressure"`, `id="body-pressure"`, `id="sum-pressure"`,
+		`id="pressure-probes"`, `id="pressure-recent"`, `id="pressure-def"`,
+		"p.configured", "p.watched", "p.level", "p.why", "p.since", "p.calm_since", "p.calm_s", "p.lowered_from", "p.lowered_to",
+		"p.actions", "p.exhausted", "p.at", "p.probes", "p.recent", "r.warning", "r.critical", "r.error", "r.value",
+		`case "pressure-shed"`, `case "pressure-ok"`, `case "limit"`, "e.idle_seconds", "e.after_seconds"} {
+		if !strings.Contains(page, piece) {
+			t.Errorf("the page lacks %q", piece)
+		}
+	}
+}
+
+// TestDashboardIsStartedOnlyWhenNoneRuns: the dashboard on record counts as running while
+// its process is alive and its port has a listener; otherwise one is started, detached.
+func TestDashboardIsStartedOnlyWhenNoneRuns(t *testing.T) {
+	e, m := fixture(t)
+	start := func() bool {
+		t.Helper()
+		started, err := e.StartDashboard()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return started
+	}
+	if url := e.DashboardURL(); url != "" {
+		t.Errorf("nothing on record, yet a dashboard at %q", url)
+	}
+	if !start() || len(m.started) != 1 {
+		t.Fatalf("no dashboard on record: one is started, once: %q", m.started)
+	}
+	if argv := m.started[0]; len(argv) != 3 || argv[1] != "atc" || argv[2] != "dashboard" {
+		t.Errorf("what was started: %q", argv)
+	}
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	write(t, e.dashboardPath(), fmt.Sprintf(`{"pid": 4242, "port": %d}`, port))
+	if url := e.DashboardURL(); url != fmt.Sprintf("http://127.0.0.1:%d/", port) {
+		t.Errorf("the dashboard on record is at %q", url)
+	}
+	if start() || len(m.started) != 1 {
+		t.Errorf("one is running, yet another was started: %q", m.started)
+	}
+
+	m.dead[4242] = true
+	if url := e.DashboardURL(); url != "" {
+		t.Errorf("its process is gone, yet a dashboard at %q", url)
+	}
+	if !start() || len(m.started) != 2 {
+		t.Errorf("its process is gone: another is started: %q", m.started)
+	}
+	delete(m.dead, 4242)
+	listener.Close()
+	if url := e.DashboardURL(); url != "" {
+		t.Errorf("nothing listens on its port (the pid is another process's now), yet a dashboard at %q", url)
+	}
+
+	write(t, e.dashboardPath(), `{"pid": 0, "port": 0}`)
+	if url := e.DashboardURL(); url != "" {
+		t.Errorf("an empty record names no dashboard: %q", url)
+	}
+	m.startErr = errors.New("no such file")
+	if _, err := e.StartDashboard(); err == nil {
+		t.Error("a dashboard that cannot be started is an error")
+	}
+}

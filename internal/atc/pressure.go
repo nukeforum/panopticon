@@ -113,6 +113,9 @@ func checkPressure(s *Settings) error {
 func (e *Env) pressurePath() string { return e.path("pressure.json") }
 
 // pressureState is what the sweep remembers between passes (pressure.json).
+// pressureEventCount is how many of the latest pressure events the dashboard lists.
+const pressureEventCount = 40
+
 type pressureState struct {
 	Level string  `json:"level"`
 	Why   string  `json:"why,omitempty"`   // the reading that set the level
@@ -134,7 +137,17 @@ type pressureState struct {
 	Samples map[string][][2]float64 `json:"samples,omitempty"`
 	// Failing: the probes that did not answer at the last sweep, with why.
 	Failing map[string]string `json:"failing,omitempty"`
-	At      float64           `json:"at"`
+	// Readings: what each probe said at the last sweep, for the views.
+	Readings []pressureReading `json:"readings,omitempty"`
+	At       float64           `json:"at"`
+}
+
+// pressureReading is what one probe said at a sweep. Level is "" when it did not answer.
+type pressureReading struct {
+	Probe string  `json:"probe"`
+	Value float64 `json:"value"`
+	Level string  `json:"level,omitempty"`
+	Error string  `json:"error,omitempty"`
 }
 
 func (e *Env) loadPressure() pressureState {
@@ -275,8 +288,10 @@ func (e *Env) PressureSweep(out io.Writer) (err error) {
 	now, state := e.Now(), e.loadPressure()
 	worst, silent := probeReading{}, 0
 	failing := map[string]string{}
+	state.Readings = nil
 	for _, r := range e.readProbes(&state, now) {
 		if r.err != nil {
+			state.Readings = append(state.Readings, pressureReading{Probe: r.probe, Error: r.err.Error()})
 			silent++
 			if failing[r.probe] = r.err.Error(); state.Failing[r.probe] != r.err.Error() {
 				must(e.logEvent("pressure-probe-error", F("probe", r.probe), F("error", r.err.Error())))
@@ -284,6 +299,7 @@ func (e *Env) PressureSweep(out io.Writer) (err error) {
 			}
 			continue
 		}
+		state.Readings = append(state.Readings, pressureReading{Probe: r.probe, Value: r.value, Level: levelNames[r.level]})
 		if r.level > worst.level {
 			worst = r
 		}
@@ -318,7 +334,7 @@ func (e *Env) PressureSweep(out io.Writer) (err error) {
 	}
 	if state.CalmSince > 0 && silent == 0 && now-state.CalmSince >= e.Pressure.CalmSeconds {
 		e.restoreLimit(state, out)
-		state = pressureState{Level: levelNames[levelNormal], Samples: state.Samples}
+		state = pressureState{Level: levelNames[levelNormal], Samples: state.Samples, Readings: state.Readings}
 	}
 	state.At = now
 	must(writeFile(e.pressurePath(), encode(state, true)))
@@ -495,6 +511,57 @@ func (e *Env) announce(text string) {
 	}
 }
 
+// pressureWatched reports whether the service has swept the probes lately.
+func (e *Env) pressureWatched(state pressureState, now float64) bool {
+	return state.At > 0 && now-state.At <= 10*e.Pressure.Seconds
+}
+
+// threshold is a probe's threshold for a view: null when it has none.
+func threshold(at *float64) any {
+	if at == nil {
+		return nil
+	}
+	return *at
+}
+
+// pressureBoard is the pressure as the dashboard shows it: the level and why, what each
+// probe said at the service's last sweep against its thresholds, and what was stopped or
+// lowered for it lately (newest first). It measures nothing itself.
+func (e *Env) pressureBoard(events []record, now float64) Dict {
+	state := e.loadPressure()
+	said := map[string]pressureReading{}
+	for _, r := range state.Readings {
+		said[r.Probe] = r
+	}
+	probes := []Dict{}
+	for _, probe := range e.Pressure.Probes {
+		view := Dict{"name": probe.Name, "value": nil, "level": nil, "error": nil,
+			"warning": threshold(probe.Warning), "critical": threshold(probe.Critical)}
+		if r, read := said[probe.Name]; read && r.Error != "" {
+			view["error"] = r.Error
+		} else if read {
+			view["value"], view["level"] = r.Value, r.Level
+		}
+		probes = append(probes, view)
+	}
+	recent := []any{}
+	for i := len(events) - 1; i >= 0 && len(recent) < pressureEventCount; i-- {
+		name, _ := events[i].d["event"].(string)
+		if name == "limit" || strings.HasPrefix(name, "pressure") {
+			recent = append(recent, events[i].raw)
+		}
+	}
+	return Dict{
+		"configured": len(e.Pressure.Probes) > 0,
+		"watched":    e.pressureWatched(state, now),
+		"level":      state.Level, "why": state.Why,
+		"since": state.Since, "calm_since": state.CalmSince, "calm_s": e.Pressure.CalmSeconds,
+		"lowered_from": state.LoweredFrom, "lowered_to": state.LoweredTo,
+		"actions": state.Actions, "exhausted": state.Exhausted,
+		"at": state.At, "probes": probes, "recent": recent,
+	}
+}
+
 // PressureReport measures the probes now and prints what each says and where the
 // monitor stands. It stops nothing and records nothing.
 func (e *Env) PressureReport(out io.Writer) error {
@@ -511,7 +578,7 @@ func (e *Env) PressureReport(out io.Writer) error {
 		fmt.Fprintf(out, "%-9s %s\n", levelNames[r.level], r.why)
 	}
 	switch {
-	case state.At == 0 || now-state.At > 10*e.Pressure.Seconds:
+	case !e.pressureWatched(state, now):
 		fmt.Fprintf(out, "The ATC service is not watching (is `%s serve` running?).\n", e.Command)
 	case levelOf(state.Level) > levelNormal:
 		fmt.Fprintf(out, "Under pressure (%s) for %s: %d thing(s) stopped or lowered so far.\n", state.Level, minutes(now-state.Since), state.Actions)

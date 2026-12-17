@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -689,7 +690,7 @@ func TestATCViewWithHistory(t *testing.T) {
 		t.Error("no escape codes when color is off")
 	}
 	m.width = 400
-	if hint := m.atcView(390, 0); !strings.Contains(hint[len(hint)-1], "r refresh · ↑/↓ scroll · / filter events · l lapsed leases · 1 Tracker") {
+	if hint := m.atcView(390, 0); !strings.Contains(hint[len(hint)-1], "r refresh · ↑/↓ scroll · / filter events · l lapsed leases · o dashboard · 1 Tracker") {
 		t.Errorf("the footer names the keys: %q", hint[len(hint)-1])
 	}
 	for _, line := range strings.Split(m.render(), "\n") {
@@ -806,5 +807,80 @@ func TestATCLinesDiskTrendAndLedger(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in:\n%s", want, text)
 		}
+	}
+}
+
+// startsNothing is the machine, except that what would be started is only noted.
+type startsNothing struct {
+	atc.World
+	started [][]string
+}
+
+func (w *startsNothing) Start(argv []string, _ string) error {
+	w.started = append(w.started, argv)
+	return nil
+}
+
+// TestATCDashboardKey: o on the ATC tab opens the running dashboard in the browser; when
+// none runs it starts one and says so, and opens nothing until it is there.
+func TestATCDashboardKey(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ATC_DIR", dir)
+	t.Setenv("ATC_CONFIG", "")
+	marker, opener := filepath.Join(dir, "url.txt"), filepath.Join(dir, "opener.sh")
+	if err := os.WriteFile(opener, []byte("#!/bin/bash\nprintf '%s' \"$1\" > "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PANOPTICON_OPEN_CMD", opener)
+	env, err := atc.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	world := &startsNothing{World: env.World}
+	env.World = world
+	m := NewModel(styleApp(t, false), 0, 600)
+	m.width, m.height, m.activeTab = 200, 14, tabATC
+	m.atc, m.atcRead, m.atcSnap = env, true, atcFixture()
+	o := tea.KeyPressMsg{Code: 'o', Text: "o"}
+	press := func() tea.Cmd {
+		next, cmd := m.Update(o)
+		m = next.(Model)
+		return cmd
+	}
+
+	if cmd := press(); cmd != nil {
+		t.Error("no dashboard runs yet: nothing to open")
+	}
+	if len(world.started) != 1 || strings.Join(world.started[0][1:], " ") != "atc dashboard" {
+		t.Fatalf("no dashboard runs: one is started: %q", world.started)
+	}
+	if view := m.atcView(190, 0); !strings.Contains(view[len(view)-1], "starting the ATC dashboard") {
+		t.Errorf("the footer says it is being started: %q", view[len(view)-1])
+	}
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := os.WriteFile(filepath.Join(dir, "dashboard.json"), []byte(fmt.Sprintf(`{"pid": %d, "port": %d}`, os.Getpid(), port)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := press()
+	if cmd == nil {
+		t.Fatal("a dashboard runs: o opens it")
+	}
+	cmd()
+	if got, _ := os.ReadFile(marker); string(got) != fmt.Sprintf("http://127.0.0.1:%d/", port) {
+		t.Errorf("opened %q", got)
+	}
+	if len(world.started) != 1 {
+		t.Errorf("a dashboard runs, yet another was started: %q", world.started)
+	}
+
+	m.atc = nil
+	if cmd := press(); cmd != nil {
+		t.Error("without ATC the key does nothing")
 	}
 }

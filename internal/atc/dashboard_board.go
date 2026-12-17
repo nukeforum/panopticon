@@ -553,8 +553,9 @@ func (d *dashboard) compute() Dict {
 		"disk": Dict{"free_bytes": disk.FreeBytes, "total_bytes": disk.TotalBytes, "critical_bytes": disk.CriticalBytes,
 			"critical": disk.Critical, "cleaning": disk.Cleaning, "progress": disk.Progress, "hold": disk.Hold,
 			"trend": disk.Trend, "ledger": ledgerRows(disk.Ledger), "ledger_at": disk.LedgerAt},
-		"merged": merged,
-		"probes": Dict{"builds": d.fresh[psProbe], "adb": d.fresh[adbProbe]},
+		"merged":   merged,
+		"pressure": e.pressureBoard(allEvents, generated),
+		"probes":   Dict{"builds": d.fresh[psProbe], "adb": d.fresh[adbProbe]},
 	}
 }
 

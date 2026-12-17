@@ -440,5 +440,46 @@ func (e *Env) ServeDashboard(out io.Writer, port int) error {
 	}
 	d := e.newDashboard(say)
 	say(fmt.Sprintf("listening on http://%s:%d/ pid %d", dashHost, port, os.Getpid()))
+	if err := writeFile(e.dashboardPath(), encode(dashboardRecord{PID: os.Getpid(), Port: port}, true)); err != nil {
+		say("cannot record where the dashboard is: " + err.Error()) // it still serves; only StartDashboard cannot find it
+	}
 	return d.serve(listener, nil)
+}
+
+// dashboardRecord is where the running dashboard is, for whoever wants to open it.
+type dashboardRecord struct {
+	PID  int `json:"pid"`
+	Port int `json:"port"`
+}
+
+func (e *Env) dashboardPath() string { return e.path("dashboard.json") }
+
+// DashboardURL is the running dashboard's address, or "" when none is running: the one
+// on record must still be alive and still be listening.
+func (e *Env) DashboardURL() string {
+	var record dashboardRecord
+	if !readJSON(e.dashboardPath(), &record) || record.PID <= 0 || record.Port <= 0 {
+		return ""
+	}
+	if !e.Alive(record.PID) || !portInUse(record.Port) {
+		return ""
+	}
+	return fmt.Sprintf("http://%s:%d/", dashHost, record.Port)
+}
+
+// StartDashboard makes sure a dashboard is running: it starts one, detached from this
+// process and logging to dashboard.out, unless one already is. started says which. The
+// new one takes a moment to listen; DashboardURL answers once it does.
+func (e *Env) StartDashboard() (started bool, err error) {
+	if e.DashboardURL() != "" {
+		return false, nil
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	if err := os.MkdirAll(e.Dir, 0o755); err != nil {
+		return false, err
+	}
+	return true, e.Start([]string{binary, "atc", "dashboard"}, e.path("dashboard.out"))
 }

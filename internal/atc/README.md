@@ -660,13 +660,25 @@ the putting back), `pressure-nothing-idle`, `pressure-ok` (the recovery),
 prints what each reads and where the monitor stands; it stops nothing. What
 the monitor remembers between passes is in `pressure.json`.
 
+The web dashboard shows the same: a **Machine pressure** tile with the level,
+a notice above the board while the machine is under pressure, and a section
+with each probe's reading at the service's last pass against its warning and
+critical levels, and what was stopped or lowered for pressure lately. The
+dashboard runs no probe itself; when the service has not run them for ten
+passes it says nobody is watching.
+
 ## Seeing the board
 
 - `panopticon atc status`, in a terminal.
 - The **ATC tab** in `panopticon watch` (`3` or `a`): see
   [the TUI README](../tui/README.md#atc-tab).
 - `panopticon atc dashboard`: a web page on `http://127.0.0.1:8765/`.
-  Optional; nothing else depends on it.
+  Nothing else depends on it. `panopticon watch` starts one when it starts,
+  unless one is already running, and `o` on the ATC tab opens it in the
+  browser. It is started detached, so it outlives `watch`, and logs to
+  `dashboard.out`. A running dashboard records its process and port in
+  `dashboard.json`; that is how `watch` finds it, also when the configured
+  port was taken and it moved to the next.
 
 The tab and the page show the same things: the board (builds and their lines,
 worktrees, emulators, free disk and the `BUILDS HELD` notice with the
@@ -722,7 +734,9 @@ rename, under an exclusive `flock` on `lock`.
 | `emulator-health.json` | each emulator's last measured memory and uptime, its restart state, when its lease was last released, and whether it was shut down for going unused |
 | `roster.json` | where each roster emulator stood at the last sweep; `roster-<serial>.log` is the output of its start command |
 | `disk.json`, `cleanup.json` | the disk monitor's last state, and which warnings it has given; the running clean-up's PID and progress |
-| `pressure.json` | the pressure monitor's level and since when, what it has stopped and lowered, when each shed command last ran, a rising probe's recent readings |
+| `pressure.json` | the pressure monitor's level and since when, what it has stopped and lowered, when each shed command last ran, each probe's reading at the last pass, a rising probe's recent readings |
+| `dashboard.json` | the running web dashboard's process and port |
+| `dashboard.out` | the output of a dashboard that `panopticon watch` started |
 | `merged.json` | merged pull requests' worktrees waiting to be removed, each with why it is still waiting |
 | `reclaim.json` | what the continuous clean-up has already gone through: checkouts trimmed, subagent worktrees kept, run files hashed, the last cache check |
 | `disk-samples.jsonl` | free space and running builds, one line every five minutes |
