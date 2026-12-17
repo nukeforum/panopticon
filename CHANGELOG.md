@@ -6,6 +6,14 @@ entry names its commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-12-17
+
+### Fixed
+- ATC: an emulator a build in the build line was for could be shut down for
+  memory pressure, the emulator limit or going unused, or restarted, once its
+  holder's lease had lapsed for waiting, sometimes seconds after the line
+  moved that build up for it. It now counts as waited for. (`af23077`)
+
 ## 2026-12-16
 
 ### Added
