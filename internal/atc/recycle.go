@@ -156,11 +156,11 @@ func relaunchCommand(serial string, argv []string) []string {
 	return append(command, "-port", strings.SplitN(serial, "-", 3)[1])
 }
 
-// emulatorIsQuiet reports that nobody holds, is queued for, or recently used serial, and
-// it is not already restarting.
+// emulatorIsQuiet reports that nobody holds, is queued for, has a build waiting for, or
+// recently used serial, and it is not already restarting.
 func (b *Board) emulatorIsQuiet(health map[string]Dict, serial string) bool {
 	lease := b.leases[serial]
-	return b.held(serial) == nil && len(b.queue(serial)) == 0 &&
+	return b.held(serial) == nil && len(b.queue(serial)) == 0 && !b.awaitedByBuild(serial) &&
 		(len(lease) == 0 || b.now-num(lease, "last_seen") >= b.e.Recycle.QuietSeconds) &&
 		b.now-num(health[serial], "last_used") >= b.e.Recycle.QuietSeconds &&
 		num(health[serial], "restarting_until") < b.now

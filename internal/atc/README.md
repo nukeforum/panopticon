@@ -511,6 +511,10 @@ emulator adb lists, on the roster or not, and any being restarted or booted.
   line for, and nobody has used for the longest. An emulator never leased has
   been unused since it came up, and one whose holder released it since the
   release. The event is `retired`.
+- An emulator a build in the build line is for (named by its command, or
+  queued for by its session) counts as one someone is in line for. Its
+  holder's lease lapses while the session waits, so other sessions may take
+  it, but no sweep shuts it down or restarts it.
 - An emulator in use is never shut down, and nor is one that has been up or
   untouched for less than `recycle.quiet_seconds`, so one just started has
   time to be taken. With none to spare the machine stays over the limit until

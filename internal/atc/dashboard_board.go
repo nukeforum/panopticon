@@ -208,7 +208,7 @@ func (b *Board) memoryView(serial string, view Dict, health map[string]any, own 
 	}
 	// emulatorIsQuiet, without its Board.queue() call (which stores what it works out)
 	idle, leased := number(view["idle_s"])
-	quiet := view["state"] != "held" && len(view["queue"].([]Dict)) == 0 && restartingUntil < b.now &&
+	quiet := view["state"] != "held" && len(view["queue"].([]Dict)) == 0 && !b.awaitedByBuild(serial) && restartingUntil < b.now &&
 		(!leased || idle >= b.e.Recycle.QuietSeconds)
 	lastFailed := false
 	if last != nil && last["outcome"] == "failed" {

@@ -266,6 +266,17 @@ func (b *Board) buildEmulators(entry Dict) map[string]bool {
 	return found
 }
 
+// awaitedByBuild reports that a build waiting in the line is for serial (buildEmulators),
+// so the emulator is not spare however long its holder's lease has lapsed for waiting.
+func (b *Board) awaitedByBuild(serial string) bool {
+	for _, entry := range b.current(BuildSlot) {
+		if b.buildEmulators(entry)[serial] {
+			return true
+		}
+	}
+	return false
+}
+
 // balance moves builds waiting on an excessively idle emulator ahead of the unreserved
 // builds that are not.
 func (b *Board) balance(queue []Dict) []Dict {

@@ -380,3 +380,47 @@ func TestEmulatorShutDownForIdlenessComesBackWhenNoneIsFree(t *testing.T) {
 		t.Errorf("the waking is not logged:\n%s", log)
 	}
 }
+
+// TestEmulatorAQueuedBuildIsForIsNotSpare: an emulator a build in the line names is
+// waited for, even once its holder's lease has lapsed for waiting. The sweeps that shut
+// down or restart an emulator once took it as spare while the line moved that very build
+// up for it (#70).
+func TestEmulatorAQueuedBuildIsForIsNotSpare(t *testing.T) {
+	for name, c := range map[string]struct {
+		session, names string
+		released       bool
+		want           string
+	}{
+		"named by a queued build":         {session: "sess-1", names: emuC, want: ""},
+		"queued build names no emulator":  {session: "sess-1", want: emuC},
+		"queued build names another":      {session: "sess-1", names: emuA, want: emuC},
+		"named by a session that is gone": {session: "sess-9", names: emuC, released: true, want: emuC},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, w := stable(t, emuA, emuB, emuC)
+			use(t, e, "sess-1", emuC)
+			if c.released {
+				release(t, e, emuC)
+			}
+			w.now += e.Recycle.QuietSeconds + 60 // past the quiet and parked spells, inside the line's
+			use(t, e, "sess-2", emuA)
+			use(t, e, "sess-2", emuB)
+			names := "[]"
+			if c.names != "" {
+				names = `["` + c.names + `"]`
+			}
+			write(t, e.queuesPath(), fmt.Sprintf(`{"build-slot": [{"session": %q, "name": "s", "ticket": "t-1", "since": %[2]f, "seen": %[2]f, "emulators": %[3]s}]}`,
+				c.session, w.now, names))
+			quiet := false
+			if err := e.locked(func() error { quiet = e.newBoard().emulatorIsQuiet(e.loadHealth(), emuC); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if quiet != (c.want == emuC) {
+				t.Errorf("quiet = %v, want %v", quiet, c.want == emuC)
+			}
+			if killed := retire(t, e, w); killed != c.want {
+				t.Errorf("shut down %q, want %q", killed, c.want)
+			}
+		})
+	}
+}

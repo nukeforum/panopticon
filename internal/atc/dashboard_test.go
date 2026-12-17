@@ -482,6 +482,8 @@ func TestMemoryView(t *testing.T) {
 	queued := free()
 	queued["queue"] = []Dict{{"name": "s1"}}
 	want(t, "someone is in line for it", b.memoryView("emulator-5554", queued, health, nil, nil, since)["waiting"], "wanted")
+	write(t, e.queuesPath(), fmt.Sprintf(`{"build-slot": [{"session": "sess-1", "name": "s1", "ticket": "t-1", "since": %[1]f, "seen": %[1]f, "emulators": ["emulator-5554"]}]}`, now))
+	want(t, "a build in line is for it", e.newBoard().memoryView("emulator-5554", recent, health, nil, nil, since)["waiting"], "wanted")
 
 	got = b.memoryView("emulator-5556", free(), health, nil, nil, since)
 	want(t, "up a day by now, though not when measured", got["reasons"], []string{"uptime"})
