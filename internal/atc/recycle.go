@@ -305,8 +305,15 @@ func (e *Env) RecycleSweep(out io.Writer, report bool) (err error) {
 				fmt.Fprintf(out, "%s  %-20s %7.1f GB  up %6.1f h  %s\n", serial, proc.avd, sizes[serial]/1024, proc.uptime/3600, verdict)
 			}
 		}
+		// What was measured of an emulator that is gone is dropped. Why it is gone is kept:
+		// the roster leaves one shut down for going unused down until it is wanted (roster.go).
 		for serial := range health {
-			if _, running := procs[serial]; !running {
+			if _, running := procs[serial]; running {
+				continue
+			}
+			if idled := num(health[serial], "idled"); idled > 0 {
+				health[serial] = Dict{"idled": idled}
+			} else {
 				delete(health, serial)
 			}
 		}

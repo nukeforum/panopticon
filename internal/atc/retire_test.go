@@ -391,6 +391,48 @@ func TestEmulatorShutDownAsTheRosterLooksStaysDown(t *testing.T) {
 	}
 }
 
+// TestEmulatorShutDownForIdlenessStaysDownThroughTheRecycler: the recycler measures the
+// running emulators beside the other sweeps and forgets the ones that are gone. It forgot
+// why this one was gone too, so the roster started every idle emulator again after its grace.
+func TestEmulatorShutDownForIdlenessStaysDownThroughTheRecycler(t *testing.T) {
+	e, w := idling(t)
+	w.now += e.Devices.IdleSeconds
+	use(t, e, "sess-2", rosterB)
+	release(t, e, rosterB) // B is up and free
+	recycle := func() {
+		t.Helper()
+		var out strings.Builder
+		if err := e.RecycleSweep(&out, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.Recycle.UptimeSeconds = 30 * 24 * 3600 // neither is due a restart
+	recycle()                                // both are measured while they run
+	if _, measured := e.loadHealth()[rosterA]["footprint_mb"]; !measured {
+		t.Fatalf("%s was not measured while it ran: %v", rosterA, e.loadHealth())
+	}
+	if killed := retire(t, e, w); killed != rosterA {
+		t.Fatalf("shut down %q, want %s", killed, rosterA)
+	}
+	for end := w.now + e.Devices.RosterGraceSeconds + 300; w.now < end; w.now += rosterSweepSeconds {
+		recycle()
+		rosterSweep(t, e)
+	}
+	if len(w.started) != 0 {
+		t.Fatalf("the roster started %q again though nobody wants it and %s is free", startedSerials(w), rosterB)
+	}
+	health := e.loadHealth()
+	if num(health[rosterA], "idled") == 0 {
+		t.Errorf("the recycler forgot why %s is down: %v", rosterA, health[rosterA])
+	}
+	if _, measured := health[rosterA]["footprint_mb"]; measured {
+		t.Errorf("measurements of an emulator that is gone are kept: %v", health[rosterA])
+	}
+	if health[rosterB] == nil {
+		t.Errorf("the running emulator was not measured: %v", health)
+	}
+}
+
 func TestEmulatorShutDownForIdlenessComesBackWhenNoneIsFree(t *testing.T) {
 	e, w := idling(t)
 	w.now += e.Devices.IdleSeconds
