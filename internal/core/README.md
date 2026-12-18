@@ -385,9 +385,9 @@ The settings-screen preferences this applies to are `PANOPTICON_AUTOFIX`,
 If a required `gh` call fails (not installed / not authenticated /
 rate-limited / bad repo — or a transient error that outlasted its retries),
 the gather fails gracefully: `poll` prints the
-reason and exits non-zero; `watch` shows `collector: ERROR: <reason>` in the
-status bar and keeps the last good frame (press `e` for the full
-diagnostics) — **state is left untouched**. Every failure stashes the
+reason and exits non-zero; `watch` shows `collector: ERROR` in the
+status bar and keeps the last good frame (press `e`, which the tip line then
+offers, for the reason and the full diagnostics) — **state is left untouched**. Every failure stashes the
 failing command + stderr to `panopticon-last-error.txt` (even with debug
 off). `--debug` / `PANOPTICON_DEBUG=1` additionally logs each `gh` command
 run, raw JSON, and the computed fact count to `panopticon-debug.log`. That is

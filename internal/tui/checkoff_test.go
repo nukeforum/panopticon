@@ -133,8 +133,8 @@ func TestMergedClosedPinnedUntilC(t *testing.T) {
 	if len(m.cached.MergedClosed) != 1 || m.cached.MergedClosed[0].Number != 5 {
 		t.Fatalf("#5 should stay pinned across ticks, got %+v", m.cached.MergedClosed)
 	}
-	if !containsStripped(m.render(), "c to clear") {
-		t.Errorf("pinned rows should show the clear hint")
+	if !containsStripped(m.render(), "(pinned until cleared)") || !containsStripped(m.render(), "c clear merged") {
+		t.Errorf("pinned rows should be marked, and the tip line should offer c")
 	}
 	if r := NewModel(a, 0, 600); len(r.cached.MergedClosed) != 1 {
 		t.Errorf("pinned rows should survive a restart, got %+v", r.cached.MergedClosed)

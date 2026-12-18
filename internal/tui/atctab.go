@@ -174,38 +174,41 @@ func (m Model) atcBody() (header, body []string, eventsAt int) {
 }
 
 // atcView is the ATC tab's lines: the tab bar and a summary pinned on top, then as much
-// of the board and the history as fits, scrolled by atcScroll.
+// of the board and the history as fits, scrolled by atcScroll, then the tip line. Its
+// status is the filter being typed, else what a key just did (o starting the dashboard),
+// after the visible row span when the content scrolls.
 func (m Model) atcView(budget, vpad int) []string {
 	color := m.app.Color
 	lines := []string{tabBar(color, m.activeTab, m.attentionCount(), budget, m.host.hasJobsTab())}
 	switch {
 	case m.atc == nil:
-		return append(lines, "", " ATC is not available in this run.")
+		return append(lines, "", " ATC is not available in this run.", m.tipLine(budget, m.transientStatus()))
 	case m.atcErr != "":
 		lines = append(lines, sgr(color, "1;31", " ATC: could not read the board — "+m.atcErr))
 	case !m.atcRead:
-		return append(lines, "", " Reading the board…")
+		return append(lines, "", " Reading the board…", m.tipLine(budget, m.transientStatus()))
 	}
 	header, body, _ := m.atcBody()
 	lines = append(lines, header...)
 	room := len(body)
 	if m.height > 0 {
-		room = max(m.height-len(lines)-2*vpad-1, 1)
+		// The window less the tip line and the spare row every screen keeps (pinFooter).
+		room = max(m.height-len(lines)-2*vpad-2, 1)
 	}
 	start := min(m.atcScroll, max(len(body)-room, 0))
 	end := min(start+room, len(body))
 	lines = append(lines, body[start:end]...)
-	hint := " r refresh · ↑/↓ scroll · / filter events · l lapsed leases · o dashboard · 1 Tracker · s settings · h help · q quit"
+	status := m.transientStatus()
 	if m.atcFiltering {
-		hint = " filter: " + m.atcFilter + "▏ · enter keeps it · esc clears it"
-	}
-	if m.transientMsg != "" && !m.atcFiltering { // what a key just did (o starting the dashboard)
-		hint = " " + m.transientMsg + " ·" + hint
+		status = " filter: " + m.atcFilter + "▏"
 	}
 	if end < len(body) || start > 0 {
-		hint = fmt.Sprintf(" rows %d–%d of %d ·", start+1, end, len(body)) + hint
+		if status != "" {
+			status = " ·" + status
+		}
+		status = fmt.Sprintf(" rows %d–%d of %d", start+1, end, len(body)) + status
 	}
-	return append(lines, sgr(color, "2", hint))
+	return append(lines, m.tipLine(budget, status))
 }
 
 // span is a duration in the short form the board uses: 45s, 6m, 2h05m, 3d04h.

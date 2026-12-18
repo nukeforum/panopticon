@@ -185,7 +185,6 @@ func (m Model) begReviewPanel(budget int) []string {
 	}
 	var inner []string
 	inner = append(inner, sgr(color, "1", fmt.Sprintf("Beg drafts — %d pending review", len(m.begDrafts))))
-	inner = append(inner, sgr(color, "2", "↑/↓ select · a/enter post · x discard · PgUp/PgDn scroll · d/esc/q close"))
 	inner = append(inner, "")
 	for i, d := range m.begDrafts {
 		cursor := "  "
@@ -312,12 +311,12 @@ func (m Model) begFlagsByNum() map[int]core.BegFlag {
 }
 
 // begPromptPanel is the channel-prompt overlay shown on toggle-on: a textinput
-// pre-filled with the last target, Enter to confirm, Esc to cancel (unflagged).
+// pre-filled with the last target. Its keys (enter flags, esc cancels and leaves the PR
+// unflagged) are on the tip line.
 func (m Model) begPromptPanel() []string {
 	var f []string
 	f = append(f, "")
 	f = append(f, fmt.Sprintf("── beg #%d — which channel? ──", m.begPromptFor))
 	f = append(f, m.begInput.View())
-	f = append(f, "  (Enter = flag for review-beg · Esc = cancel, leaves it unflagged)")
 	return f
 }

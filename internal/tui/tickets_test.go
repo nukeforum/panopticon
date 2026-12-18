@@ -288,7 +288,7 @@ func TestTicketsMergeWorkAct(t *testing.T) {
 	if it := m.tickets.items[0]; it.State != "ready — a to apply" || !it.Attention {
 		t.Fatalf("work should leave #7 ready: %+v", it)
 	}
-	if !containsStripped(m.render(), "board: 1 waiting on you (J)") {
+	if !containsStripped(m.render(), "board: 1 waiting on you") {
 		t.Errorf("header should count the item waiting on the user:\n%s", m.render())
 	}
 
@@ -311,8 +311,10 @@ func TestTicketsMergeWorkAct(t *testing.T) {
 	if it := m.tickets.items[0]; it.State != "done" || it.Attention {
 		t.Errorf("the apply's work should finish #7: %+v", it)
 	}
-	if containsStripped(m.render(), "waiting on you (J)") {
-		t.Errorf("nothing waits on the user any more")
+	tracker := m
+	tracker.ticketsOpen = false // the header is the Tracker's, under the panel
+	if out := tracker.render(); containsStripped(out, "waiting on you") || containsStripped(out, "tickets waiting") {
+		t.Errorf("nothing waits on the user any more:\n%s", out)
 	}
 }
 
@@ -558,7 +560,8 @@ func TestTicketsPanelSanitizesProviderText(t *testing.T) {
 	m.tickets.items = []ticketing.Item{{ID: "1", PR: 1, Label: "L" + evil, Title: "T" + evil, State: "S" + evil,
 		Summary: "U" + evil, Note: "N" + evil, Details: []string{"D" + evil}, Actions: []ticketing.Action{{Key: "a", Label: "A" + evil}}}}
 	m.ticketsOpen = true
-	out := strings.Join(m.ticketsPanel(120), "\n")
+	// The item's keys are on the tip line, which must be as clean as the panel.
+	out := strings.Join(m.ticketsPanel(120), "\n") + "\n" + m.tipLine(120, "")
 	if strings.Contains(out, "\x1b]52") || strings.Contains(out, "\x1b[2J") || strings.Contains(out, "\x07") {
 		t.Errorf("provider control sequences reached the frame: %q", out)
 	}
@@ -607,7 +610,7 @@ func TestTicketsOpenKey(t *testing.T) {
 	if len(m.tickets.items[0].Actions) != 0 {
 		t.Fatalf("the item should have no actions yet: %+v", m.tickets.items[0])
 	}
-	if !containsStripped(m.render(), "o open in browser") {
+	if !containsStripped(m.render(), "o open page") {
 		t.Errorf("an item with a link should offer o:\n%s", m.render())
 	}
 	m, cmd := pressT(t, m, key('o'))
@@ -657,7 +660,7 @@ func TestTicketsOpenKeyRefusesMissingOrUnsafeLinks(t *testing.T) {
 	}
 	for sel, label := range map[int]string{0: "B-8, file link", 1: "B-7, unlinked"} {
 		m.ticketsSel = sel
-		if containsStripped(m.render(), "o open in browser") {
+		if containsStripped(m.render(), "o open page") {
 			t.Errorf("%s: an item without an http(s) link must not offer o:\n%s", label, m.render())
 		}
 	}

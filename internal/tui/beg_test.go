@@ -214,8 +214,8 @@ func TestBegManualComposeReviewAccept(t *testing.T) {
 	}
 
 	// Indicator visible in the pinned header.
-	if !containsStripped(m.render(), "beg drafts: 1 ready (d)") {
-		t.Errorf("header should show the beg-drafts indicator when a draft pends")
+	if !containsStripped(m.render(), "beg drafts: 1 ready") || !containsStripped(m.render(), "d beg drafts") {
+		t.Errorf("header should show the beg-drafts indicator, and the tip line d, when a draft pends")
 	}
 
 	// d opens the review panel and lists the draft (channel + message).
@@ -405,7 +405,7 @@ func TestBegDraftsIndicator(t *testing.T) {
 
 	m.begDrafts = []core.BegDraft{{Channel: "#code-review", Message: "m", PRs: []int{5}}}
 	out := m.render()
-	if !containsStripped(out, "beg drafts: 1 ready (d)") {
+	if !containsStripped(out, "beg drafts: 1 ready") {
 		t.Errorf("indicator should appear when a draft pends:\n%s", strippedOut(out))
 	}
 	// Width-safe: no rendered line exceeds the terminal width.
