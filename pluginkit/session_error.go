@@ -30,8 +30,9 @@ func RunSession(cmd *exec.Cmd) SessionOutput {
 	return SessionOutput{Stdout: out.String(), Stderr: errOut.String(), Err: err}
 }
 
-// ClaudeStartWait is how long a headless claude session waits for claude to come back
-// when it cannot start (see RunSessionRetry). A reinstall has been seen to take it away
+// ClaudeStartWait is how long a claude session waits for claude to come back when it
+// cannot start: a headless one (see RunSessionRetry), or a watch job session, which is
+// launched again (internal/tui relaunch.go). A reinstall has been seen to take it away
 // for up to 12 seconds.
 const ClaudeStartWait = time.Minute
 

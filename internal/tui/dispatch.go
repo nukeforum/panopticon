@@ -100,7 +100,7 @@ func (m *Model) createJobSession(intent core.JobIntent) []tea.Cmd {
 	// is not instantly folded to that session's final state.
 	m.app.RemoveStatusFile(j.Number)
 	seed := m.app.SeedFor(j)
-	j, cmds, err := m.host.start(m, j, seed)
+	j, cmds, err := m.launchJob(j, launchSpec{seed: seed})
 	if err != nil {
 		j.State = core.JobFailed
 		j.Error = "could not start session: " + core.Asciiize(err.Error())
@@ -145,7 +145,7 @@ func (m Model) manualStartJob(prNum int, force bool) (tea.Model, tea.Cmd) {
 	if j, ok := m.jobs.Get(prNum); ok && j.IsActive() {
 		if !m.host.hasJobsTab() {
 			// rex: bring up the job's tab, resuming its session if it ended.
-			return m.host.reattach(m, j)
+			return m.reattachJob(j)
 		}
 		(&m).setTransient(fmt.Sprintf("#%d already has an active job — see the Jobs tab", prNum))
 		return m, nil

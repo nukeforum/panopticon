@@ -199,6 +199,14 @@ Jobs tab — see [Hosting job sessions in Rex](#hosting-job-sessions-in-rex).)
   <id>` under a fresh PTY — a detached job with no session id is a no-op,
   clear it with `x`). `x` **removes** a detached job from the store
   regardless of state; `X` sweeps the **terminal** detached ones too.
+- **Claude away at launch.** A job session that ends with exit code 127 or
+  126 within 10 s of its launch, without writing a status, never started
+  claude (an npm autoupdate was reinstalling it). It is launched again with
+  the same command (same session id and seed, or the same resume) about every
+  second, for up to `pluginkit.ClaudeStartWait` (1 minute) from the first
+  launch, then ends as usual. Meanwhile the job stays running, shows as
+  detached, and `enter` on it only says it is waiting. The same rule holds
+  for Rex-hosted sessions (`relaunch.go`).
 - **Status artifact sweep.** A watched session writes a JSON status to
   `PANOPTICON_STATUS_FILE`; a per-tick sweep folds `{glyph, summary, state}`
   onto the job. This is the sole status home — the side-list and the
@@ -273,8 +281,11 @@ Any other value is an error.
   `panopticon cancel` and checked-off auto-clear also close the tab. With no
   Jobs tab, a `needs_input` question shows only in the job's own tab; the
   SELF row's glyph shows the state.
-- **Exits.** panopticon follows `rex events` for its own hosting session. When a block's
-  program exits, the status artifact is folded first. A job still
+- **Exits.** panopticon follows `rex events` for its own hosting session. A
+  block whose program exited 127 or 126 at once, before claude could start, is
+  launched again in a new tab while claude is away (see *Claude away at
+  launch* above); `g` meanwhile only says it is waiting. Otherwise, when a
+  block's program exits, the status artifact is folded first. A job still
   queued/running/pushing after that is failed ("session exited (code N)
   without reporting a status"). If the event stream drops, it is restarted
   after 5s, and every hosted block is re-checked for exits missed in the gap.
@@ -392,5 +403,6 @@ frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and tickets
 mux.go        the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
 host.go       jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
 rexjobs.go    rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling
+relaunch.go   both hosts: launching a job session again when it ended before claude could start (claude away during an npm reinstall)
 atctab.go     the ATC tab: board read (atcCmd/atcSnapshotMsg) and history read (refreshATCHistory/atcHistoryMsg), keys (scrolling, events filter, lapsed-lease toggle, o for the web dashboard), atcLines (snapshot -> lines) and atcHistoryLines (history -> lines); reporting merged PRs' worktrees to ATC
 ```

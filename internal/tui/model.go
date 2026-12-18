@@ -263,6 +263,9 @@ type Model struct {
 	// host is where job sessions run: the in-process PTY mux above (ptyHost, default) or
 	// Rex blocks (rexHost). See host.go.
 	host jobHost
+	// launches records each job session's launch, by PR number, so a session that ends
+	// before claude could start is launched again (see relaunch.go).
+	launches map[int]launchRecord
 
 	// help overlay — a full-screen modal listing every key binding + the glyph
 	// legend. When open the dashboard is not drawn (the timer keeps ticking
@@ -353,6 +356,7 @@ func newModelWithHost(a *core.App, ticksLimit, interval int, host jobHost) Model
 		cloneInput:   ci,
 		muxFocused:   -1, // no primary session until one is added
 		host:         host,
+		launches:     map[int]launchRecord{},
 		transientMsg: startupMsg,
 		transientTTL: startupTTL,
 	}
@@ -625,16 +629,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case muxExitedMsg:
 		// A child exited on its own → drop it from the registry (its waiter fired once).
 		// Fires after an explicit teardown too, but the session is already gone from the
-		// registry then, so it is ignored.
+		// registry then, so it is ignored. A job session that ended before claude could
+		// start is launched again (relaunchAfterExit).
 		for i, s := range m.muxSessions {
 			if s.id == msg.id {
-				num := s.num
+				num, code := s.num, s.exitCode()
 				(&m).dropSession(i)
+				if num != 0 {
+					if relaunch := (&m).relaunchAfterExit(num, code); relaunch != nil {
+						(&m).setTransient(notStartedNote(num, code))
+						return m, relaunch
+					}
+				}
 				(&m).setTransient(fmt.Sprintf("mux #%d — session ended", num))
 				break
 			}
 		}
 		return m, nil
+	case relaunchMsg:
+		return m.handleRelaunch(msg)
 	case rexExitMsg, rexWatchEndedMsg, rexWatchRestartMsg:
 		if h, ok := m.host.(*rexHost); ok {
 			return m.handleRexMsg(h, msg)

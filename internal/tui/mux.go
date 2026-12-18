@@ -235,6 +235,13 @@ func newMuxSession(cmd *exec.Cmd, id, num int, kind string, cols, rows int) (*mu
 	return s, nil
 }
 
+// exitCode is the child's exit status, or -1 when a signal ended it. It waits for the
+// child to be reaped (waited), so call it once the session has exited.
+func (s *muxSession) exitCode() int {
+	<-s.waited
+	return s.cmd.ProcessState.ExitCode()
+}
+
 // startMuxSessionNew launches a NEW interactive seeded session for job j (claude
 // --session-id <uuid> "<seed>", or the PANOPTICON_MUX_CMD stub) as a registry entry with
 // the given unique id. Used by auto-create / manual-start; j.SessionID must already be a
@@ -591,18 +598,15 @@ func (m Model) reattachDetached(j core.Job) (tea.Model, tea.Cmd) {
 		(&m).setTransient(fmt.Sprintf("#%d: no session id to resume; x to clear", j.Number))
 		return m, nil
 	}
-	cols, rows := m.muxPrimaryInterior()
-	s, err := startMuxSessionResume(m.app, j, m.muxNextID, cols, rows)
+	_, cmds, err := (&m).launchJob(j, launchSpec{resume: true})
 	if err != nil {
 		(&m).setTransient("mux: could not resume — " + core.Asciiize(err.Error()))
 		return m, nil
 	}
-	m.muxNextID++
-	m.muxSessions = append(m.muxSessions, s)
 	(&m).setPrimary(len(m.muxSessions) - 1)
 	m.muxTermFocus = true
 	(&m).setTransient(fmt.Sprintf("re-attached #%d — resuming session", j.Number))
-	return m, tea.Batch(waitMux(s), waitMuxExit(s))
+	return m, tea.Batch(cmds...)
 }
 
 // clearDetached removes a detached job from the store (regardless of state — terminal OR
@@ -891,7 +895,7 @@ func (m Model) handleMuxListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if r := rows[m.muxSel]; r.detached() {
-			return m.host.reattach(m, r.job)
+			return m.reattachJob(r.job)
 		}
 		(&m).setPrimary(m.muxSel) // a live row's merged index == its registry index
 		m.muxTermFocus = true

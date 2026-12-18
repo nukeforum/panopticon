@@ -34,9 +34,11 @@ type jobHost interface {
 	adopt(store *core.JobStore) (bool, error)
 	// hosts reports whether j's session is live in this host right now, without I/O.
 	hosts(j core.Job) bool
-	// start starts a NEW session for j with the seed prompt. It returns the job as it
-	// should be stored and the commands that keep the session's stream alive.
-	start(m *Model, j core.Job, seed string) (core.Job, []tea.Cmd, error)
+	// launch starts j's session from spec: a NEW one with its seed prompt, or a resume. It
+	// returns the job as it should be stored and the commands that keep the session's
+	// stream alive. It neither focuses the session nor records the launch (see
+	// Model.launchJob).
+	launch(m *Model, j core.Job, spec launchSpec) (core.Job, []tea.Cmd, error)
 	// reattach opens a DETACHED job's session (enter on a detached Jobs row).
 	reattach(m Model, j core.Job) (tea.Model, tea.Cmd)
 	// push types instr into the session of the selected Jobs row.
@@ -194,9 +196,16 @@ func (ptyHost) reattach(m Model, j core.Job) (tea.Model, tea.Cmd) {
 	return m.reattachDetached(j)
 }
 
-func (ptyHost) start(m *Model, j core.Job, seed string) (core.Job, []tea.Cmd, error) {
+// launch adds j's session to the registry as a background session.
+func (ptyHost) launch(m *Model, j core.Job, spec launchSpec) (core.Job, []tea.Cmd, error) {
 	cols, rows := m.muxPrimaryInterior()
-	s, err := startMuxSessionNew(m.app, j, seed, m.muxNextID, cols, rows)
+	var s *muxSession
+	var err error
+	if spec.resume {
+		s, err = startMuxSessionResume(m.app, j, m.muxNextID, cols, rows)
+	} else {
+		s, err = startMuxSessionNew(m.app, j, spec.seed, m.muxNextID, cols, rows)
+	}
 	if err != nil {
 		return j, nil, err
 	}

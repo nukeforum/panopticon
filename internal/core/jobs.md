@@ -167,6 +167,15 @@ inherit the previous session's report.
 kills it on a clock: it runs until its process exits or you clear it with `x`
 (or `panopticon cancel`).
 
+**Claude away at launch.** Claude Code's npm autoupdate reinstalls `claude`
+every few minutes, and for several seconds there is none to start. A job
+session that ends with exit code 127 or 126 within 10 s of its launch,
+without writing a status, is launched again about every second, for up to a
+minute from the first launch (`pluginkit.ClaudeStartWait`, the wait headless
+sessions use too). The job stays running meanwhile, so it gets no second
+session. After the minute it ends as any session does (see [the TUI
+README](../tui/README.md#jobs-tab-terminal-multiplexer)).
+
 **Reliable status channel.** Each muxed session is given a
 `PANOPTICON_STATUS_FILE` path and instructed to write ONLY its final JSON
 status object there (it still narrates in its normal reply, which you read

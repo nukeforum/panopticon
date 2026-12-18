@@ -153,8 +153,13 @@ func (h *rexHost) hosts(j core.Job) bool { return j.RexBlockID != "" }
 
 func rexLabel(j core.Job) string { return fmt.Sprintf("#%d %s", j.Number, j.Kind) }
 
-func (h *rexHost) start(m *Model, j core.Job, seed string) (core.Job, []tea.Cmd, error) {
-	id, err := h.rx.Launch(rexLabel(j), m.app.MuxCommandNew(j, seed))
+// launch starts j's session in a new block, without focus.
+func (h *rexHost) launch(m *Model, j core.Job, spec launchSpec) (core.Job, []tea.Cmd, error) {
+	c := m.app.MuxCommandNew(j, spec.seed)
+	if spec.resume {
+		c = m.app.MuxCommandResume(j)
+	}
+	id, err := h.rx.Launch(rexLabel(j), c)
 	if err != nil {
 		return j, nil, err
 	}
@@ -181,12 +186,11 @@ func (h *rexHost) reattach(m Model, j core.Job) (tea.Model, tea.Cmd) {
 		(&m).setTransient(fmt.Sprintf("#%d: no session id to resume; x to clear", j.Number))
 		return m, nil
 	}
-	id, err := h.rx.Launch(rexLabel(j), m.app.MuxCommandResume(j))
+	j, _, err := (&m).launchJob(j, launchSpec{resume: true})
 	if err != nil {
 		(&m).setTransient("rex: could not resume — " + core.Asciiize(err.Error()))
 		return m, nil
 	}
-	j.RexBlockID, j.RexSession = id, h.rx.Session
 	m.jobs.Put(j)
 	_ = m.app.SaveJobs(m.jobs)
 	(&m).setTransient(fmt.Sprintf("re-attached #%d — resuming in Rex", j.Number))
@@ -250,6 +254,13 @@ func (m Model) handleRexMsg(h *rexHost, msg tea.Msg) (tea.Model, tea.Cmd) {
 	case rexExitMsg:
 		for _, j := range m.jobs.List() {
 			if j.RexBlockID == msg.exit.BlockID {
+				if relaunch := (&m).relaunchAfterExit(j.Number, msg.exit.ExitCode); relaunch != nil {
+					// The block closed with its program; the job keeps running meanwhile.
+					m.jobs.Put(withoutRexBlock(j))
+					_ = m.app.SaveJobs(m.jobs)
+					(&m).setTransient(notStartedNote(j.Number, msg.exit.ExitCode))
+					return m, tea.Batch(h.waitEvent(), relaunch)
+				}
 				(&m).sessionEnded(j, fmt.Sprintf("session exited (code %d) without reporting a status", msg.exit.ExitCode))
 				break
 			}
