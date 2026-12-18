@@ -8,7 +8,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 2026-12-18
 
+### Added
+- Stalled PRs: panopticon judges each open SELF PR for a stall, with the
+  criteria agentbus's prstall used (green CI, a standing approval, BLOCKED or
+  BEHIND, quiet for 1h; conflicts, red CI and the merge queue never count). A
+  stalled row shows `⌛ stalled <idle>` and a line with its reasons, and
+  `panopticon stalled [--json]` lists them. The `stall tickets` setting
+  (`stallTickets`, `PANOPTICON_STALL_TICKETS`; off by default) keeps one
+  agentbus ticket per stalled PR in prstall's format, through agentbus's
+  service commands, so prstall can be retired. (`91efd98`, `8e703b3`)
+- TUI: one key table drives the help overlay, `--help`'s key list and a single
+  tip line at the foot of every screen, which shows only the keys that work in
+  the current tab, focus, panel and row. The help overlay now covers each tab,
+  what jobs do, every setting, ATC, the tickets panel and Rex vs built-in
+  hosting. (`c8322a1`)
+
 ### Changed
+- TUI: PR rows show what panopticon will do, given the settings: `🚂` for a PR
+  in the merge queue or one auto-queue is sending (not `✅ 🟢`), `⏳ <job>
+  pending` for a job that will start once a slot or worktree is free, and
+  `👉 …` for a step that is yours. Job tags that wait on you all start with
+  `📄`; retried is `🔄`. The help legend lists them. (`6627a03`)
 - Jobs: a CI job retries an infra or flaky failure on its own. It reruns the
   failed job when one of its tools can, and otherwise pushes an empty commit
   to start a new build, even when `AUTOFIX` would not let it push. If the base
@@ -18,6 +38,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that nothing needs doing. (`4f3543c`)
 
 ### Fixed
+- Tests: the relaunch give-up tests could fail on a loaded machine, because
+  dispatching the job used up their 1 s wait. (`0eb3861`)
+- `--help` still said CI jobs retry "via the buildkite MCP". (`c912a4e`)
 - Jobs: a job session launched while Claude Code's autoupdate was
   reinstalling claude ended at once with exit 127, and the job was failed.
   Such a session (exit 127 or 126 within 10 s, no status reported) is now
