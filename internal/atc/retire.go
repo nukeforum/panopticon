@@ -61,6 +61,21 @@ func (b *Board) spareEmulator(listed map[string]string, health map[string]Dict, 
 	return spare, idle
 }
 
+// lastFree reports whether serial is the only running emulator a session could take, on
+// a machine with a roster. The roster keeps one free (wakeIdled): shut down for going
+// unused, the last one would only be replaced by another, booted in its place.
+func (b *Board) lastFree(listed map[string]string, serial string) bool {
+	if len(b.e.Devices.Roster) == 0 {
+		return false
+	}
+	for other, state := range listed {
+		if other != serial && isSerial(other) && state == "device" && b.held(other) == nil && len(b.current(other)) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // RetireSweep shuts down one emulator when more are running than the limit allows: the
 // one nobody holds, waits for or has used for the longest. One that is in use, or that
 // came up too recently for anyone to have taken it, is never shut down, so with none to
@@ -68,7 +83,8 @@ func (b *Board) spareEmulator(listed map[string]string, health map[string]Dict, 
 //
 // With devices.idle_seconds set it also shuts down one that has gone unused for that
 // long, limit or no limit: an emulator nobody uses holds memory that builds could have.
-// The roster leaves such an emulator down until it is wanted (roster.go).
+// The roster leaves such an emulator down until it is wanted (roster.go). With a roster,
+// the last free one is left up (lastFree).
 func (e *Env) RetireSweep(out io.Writer) (err error) {
 	defer catch(&err)
 	limit, idleFor := e.Devices.MaxEmulators, e.Devices.IdleSeconds
@@ -87,7 +103,7 @@ func (e *Env) RetireSweep(out io.Writer) (err error) {
 		running = len(e.emulatorsPresent(listed, health, e.loadRoster(), b.now))
 		over = limit > 0 && running > limit
 		spare, unused := b.spareEmulator(listed, health, procs)
-		if over || (idleFor > 0 && unused >= idleFor) {
+		if over || (idleFor > 0 && unused >= idleFor && !b.lastFree(listed, spare)) {
 			retire, idle = spare, unused
 		}
 		b.save()

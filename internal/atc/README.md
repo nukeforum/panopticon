@@ -533,7 +533,9 @@ An emulator that nobody uses still holds its memory. With `devices.idle_seconds`
 set, the service shuts down one a sweep that nobody holds, nobody is in line
 for and nobody has used for that long, whether or not a limit is set and
 whether or not it is on the roster. It is chosen by the rule the limit uses,
-so one in use is never shut down. The event is `retired-idle`.
+so one in use is never shut down. The event is `retired-idle`. With a roster,
+the last running emulator that is free is left up however long it goes unused:
+the roster would only start another in its place.
 
 A roster emulator shut down this way is not started again after the grace. It
 is listed as down for that reason, and comes back when it is wanted:

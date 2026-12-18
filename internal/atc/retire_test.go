@@ -303,8 +303,9 @@ func TestEmulatorUnusedForTheIdleTimeIsShutDownAndNoneInUse(t *testing.T) {
 	}
 	w.now += 1
 	use(t, e, "sess-2", rosterB)
+	release(t, e, rosterB) // B is free, and only just used
 	if killed := retire(t, e, w); killed != rosterA {
-		t.Fatalf("shut down %q, want %s: unused for the idle time, and %s is in use", killed, rosterA, rosterB)
+		t.Fatalf("shut down %q, want %s: unused for the idle time, and %s was only just used", killed, rosterA, rosterB)
 	}
 	want := fmt.Sprintf(`"event": "retired-idle", "worktree": "%s", "avd": "avd-5556", "idle_seconds": %d`, rosterA, int(e.Devices.IdleSeconds))
 	if log := events(t, e); !strings.Contains(log, want) {
@@ -433,13 +434,66 @@ func TestEmulatorShutDownForIdlenessStaysDownThroughTheRecycler(t *testing.T) {
 	}
 }
 
+// TestLastFreeEmulatorIsNotShutDownForIdleness: the roster keeps one emulator free. The
+// idle sweep shut the last free one down all the same, and the roster booted another in
+// its place seconds later, every idle time.
+func TestLastFreeEmulatorIsNotShutDownForIdleness(t *testing.T) {
+	for name, c := range map[string]struct {
+		other  string // what the other emulator is doing: held, queued, gone, free
+		roster bool
+		want   string
+	}{
+		"the other is held":                   {other: "held", roster: true, want: ""},
+		"the other has a line":                {other: "queued", roster: true, want: ""},
+		"the other is gone":                   {other: "gone", roster: true, want: ""},
+		"the other is free":                   {other: "free", roster: true, want: rosterA},
+		"no roster to start one in its place": {other: "held", roster: false, want: rosterA},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, w := idling(t)
+			if !c.roster {
+				e.Devices.Roster = nil
+			}
+			w.now += e.Devices.IdleSeconds
+			switch c.other {
+			case "held":
+				use(t, e, "sess-2", rosterB)
+			case "queued":
+				use(t, e, "sess-2", rosterB)
+				release(t, e, rosterB)
+				must(e.locked(func() error {
+					b := e.newBoard()
+					b.queues.set(rosterB, []Dict{{"session": "sess-3", "seen": b.now, "ticket": "t-1"}})
+					b.save()
+					return nil
+				}))
+			case "gone":
+				w.devices = []string{rosterA}
+			case "free":
+				use(t, e, "sess-2", rosterB)
+				release(t, e, rosterB)
+			}
+			if killed := retire(t, e, w); killed != c.want {
+				t.Fatalf("shut down %q, want %q", killed, c.want)
+			}
+			if c.want == "" {
+				if started := rosterSweep(t, e); len(w.started) != 0 {
+					t.Errorf("the roster started %q: %s", startedSerials(w), started)
+				}
+			}
+		})
+	}
+}
+
 func TestEmulatorShutDownForIdlenessComesBackWhenNoneIsFree(t *testing.T) {
 	e, w := idling(t)
 	w.now += e.Devices.IdleSeconds
 	use(t, e, "sess-2", rosterB)
+	release(t, e, rosterB) // B is free while A is shut down
 	if killed := retire(t, e, w); killed != rosterA {
 		t.Fatalf("shut down %q, want %s", killed, rosterA)
 	}
+	use(t, e, "sess-2", rosterB)
 	// B is held, so a session that wants an emulator would find none.
 	if out := rosterSweep(t, e); !strings.Contains(out, "no running emulator is free") {
 		t.Fatalf("not woken with no emulator free: %q", out)
