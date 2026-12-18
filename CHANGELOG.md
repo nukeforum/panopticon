@@ -26,6 +26,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`760025a`)
 
 ### Fixed
+- ATC: an emulator shut down for going unused (`devices.idle_seconds`) was
+  started again by the roster about two minutes later, every time: the
+  recycler forgot why it was down along with its measurements. It now stays
+  down until it is wanted. (`9bb908f`)
 - ATC: an emulator a build in the build line was for could be shut down for
   memory pressure, the emulator limit or going unused, or restarted, once its
   holder's lease had lapsed for waiting, sometimes seconds after the line
