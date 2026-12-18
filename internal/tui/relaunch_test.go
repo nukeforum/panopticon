@@ -23,6 +23,19 @@ func fastRelaunch(t *testing.T, every, wait time.Duration) {
 	t.Cleanup(func() { relaunchEvery, relaunchWait = oldEvery, oldWait })
 }
 
+// startWaitNow restarts job num's relaunch wait from now. The give-up tests use a short
+// wait, and on a loaded machine dispatching the job (before the first exit) can take
+// much of it, which left no time for a relaunch and made the tests flaky.
+func startWaitNow(t *testing.T, m *Model, num int) {
+	t.Helper()
+	l, ok := m.launches[num]
+	if !ok {
+		t.Fatalf("job #%d has no launch record", num)
+	}
+	l.first, l.last = time.Now(), time.Now()
+	m.launches[num] = l
+}
+
 // relaunchFrom runs cmd (a relaunch tick, or a batch holding one) and returns the
 // relaunchMsg it yields. Other commands in a batch (an event reader) are left running;
 // they end when the test's host or session is torn down.
@@ -166,6 +179,7 @@ func TestPTYRelaunchGivesUpAfterWait(t *testing.T) {
 	m, _ := ptyModel(t, stub)
 	t.Cleanup(func() { m.host.shutdown(&m) })
 	dispatchOne(t, &m, 37)
+	startWaitNow(t, &m, 37)
 
 	tries := 0
 	for {
@@ -297,6 +311,7 @@ func TestRexRelaunchGivesUpAfterWait(t *testing.T) {
 	a, _ := seedMuxApp(t, "sleep 30")
 	m, f, h := rexModel(t, a)
 	dispatchOne(t, &m, 37)
+	startWaitNow(t, &m, 37)
 
 	for tries := 1; ; tries++ {
 		j, _ := m.jobs.Get(37)
