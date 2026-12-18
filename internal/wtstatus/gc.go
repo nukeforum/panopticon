@@ -124,43 +124,95 @@ func (s *Scanner) LiveRecheck(th Thresholds, refresh time.Duration, now func() t
 // FinishedNote marks, in Apply's log, a removal that git abandoned and Apply finished.
 const FinishedNote = "finished after git stopped partway"
 
-// WrittenNote and NothingWrittenNote open what Apply's log says of a removal git
-// abandoned: the files something else wrote into the folder while git was deleting it.
-// Git gives up at the first directory it has emptied and still cannot remove. A file
-// written meanwhile is one way that happens, and its name points at who wrote it.
+// WrittenNote, NothingWrittenNote and StoppedNote open what Apply's log says of a removal
+// git abandoned. Git gives up at the first directory it has emptied and still cannot
+// remove. A file something else wrote meanwhile is one way that happens, and its name
+// points at who wrote it; the directory git stopped at, and what it still holds, shows
+// the others.
 const (
 	WrittenNote        = "written during the removal: "
 	NothingWrittenNote = "nothing was written during the removal"
+	StoppedNote        = "git stopped at "
 )
 
-// writtenSince says which files under root were written at or after began, naming the
-// first few. Directories are not counted: deleting their entries is a write too.
-func writtenSince(root string, began time.Time) string {
+// abandoned describes the folder a removal that began at began left behind: the files
+// written since, the first few by name, and the directory git stopped at with what is
+// still in it.
+//
+// The directory is found by its modification time. Deleting an entry is a write to its
+// directory, so the ones git was working in are newer than began: the one it stopped at
+// and that one's parents, every finished one being gone. The deepest is where it stopped.
+func abandoned(root string, began time.Time) string {
 	const shown = 5
-	var names []string
-	more := 0
+	var names, unreadable []string
+	more, stopped, depth := 0, "", -1
 	filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil // gone meanwhile, or unreadable: nothing to say of it
-		}
-		if fi, err := d.Info(); err != nil || fi.ModTime().Before(began) {
-			return nil
-		}
-		if len(names) == shown {
-			more++
-			return nil
-		}
 		rel, _ := filepath.Rel(root, p)
-		names = append(names, rel)
+		if err != nil {
+			if d != nil && d.IsDir() {
+				unreadable = append(unreadable, rel)
+			}
+			return nil // gone meanwhile otherwise: nothing to say of it
+		}
+		fi, err := d.Info()
+		if err != nil || fi.ModTime().Before(began) {
+			return nil
+		}
+		switch at := strings.Count(rel, string(filepath.Separator)); {
+		case d.IsDir():
+			if at > depth && rel != "." {
+				stopped, depth = rel, at
+			}
+		case len(names) == shown:
+			more++
+		default:
+			names = append(names, rel)
+		}
 		return nil
 	})
+	said := NothingWrittenNote
 	switch {
-	case len(names) == 0:
-		return NothingWrittenNote
 	case more > 0:
-		return fmt.Sprintf("%s%s and %d more", WrittenNote, strings.Join(names, ", "), more)
+		said = fmt.Sprintf("%s%s and %d more", WrittenNote, strings.Join(names, ", "), more)
+	case len(names) > 0:
+		said = WrittenNote + strings.Join(names, ", ")
 	}
-	return WrittenNote + strings.Join(names, ", ")
+	if stopped != "" {
+		said += "; " + StoppedNote + stopped + ", " + holding(filepath.Join(root, stopped), began)
+	}
+	if len(unreadable) > 0 {
+		said += "; unreadable: " + strings.Join(unreadable[:min(shown, len(unreadable))], ", ")
+	}
+	return said
+}
+
+// holding lists what a directory holds, the first few entries with their type and
+// permissions and whether each is newer than began.
+func holding(dir string, began time.Time) string {
+	const shown = 5
+	entries, err := os.ReadDir(dir)
+	switch {
+	case err != nil:
+		return "which cannot be read: " + err.Error()
+	case len(entries) == 0:
+		return "which is empty now"
+	}
+	var held []string
+	for _, e := range entries[:min(shown, len(entries))] {
+		what := e.Name()
+		if fi, err := e.Info(); err == nil {
+			what += " (" + fi.Mode().String()
+			if !fi.ModTime().Before(began) {
+				what += ", new"
+			}
+			what += ")"
+		}
+		held = append(held, what)
+	}
+	if extra := len(entries) - len(held); extra > 0 {
+		return fmt.Sprintf("which holds %s and %d more", strings.Join(held, ", "), extra)
+	}
+	return "which holds " + strings.Join(held, ", ")
 }
 
 // ErrCheckout is RemoveLeftover's refusal: the folder is, or is again, a checkout.
@@ -235,7 +287,7 @@ func (a Applier) Apply(steps []Step, recheck Recheck, log io.Writer) (skipped, f
 			if n == 0 && checkout {
 				if _, err := os.Lstat(filepath.Join(st.Path, ".git")); err != nil {
 					// Git got as far as deleting: say what got in its way before it goes.
-					said += "; " + writtenSince(st.Path, began)
+					said += "; " + abandoned(st.Path, began)
 				}
 				switch left := RemoveLeftover(st.Repo, st.Path); {
 				case left == nil:

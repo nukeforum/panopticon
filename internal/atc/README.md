@@ -385,7 +385,8 @@ this off). It is the one thing ATC deletes on its own.
   git still has, or for a folder that has become a checkout again. Before
   deleting, it looks for files written since git started, and the `CLEANUP
   removed` line in the service log names them (`written during the removal:
-  …`) or says there were none: a file that something else
+  …`) or says there were none, and then names the directory git stopped at
+  and what it still holds: a file that something else
   wrote while git was deleting is one way a directory is left not empty. If the
   folder cannot be deleted either, it stays in line marked `partial`
   (`cleanup-merged-partial`) and is tried again at the next sweep.

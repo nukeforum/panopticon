@@ -67,7 +67,10 @@ branch. Before deleting, it names the files written since git started
 (`written during the removal: …`, the first five and a count of the rest), or
 says `nothing was written during the removal`: a file something else wrote
 meanwhile is one way a directory is left not empty, and its name points at
-the writer. It does this only for a folder that was a checkout when the removal
+the writer. It then names the directory git stopped at and what that still
+holds (`git stopped at build/x, which holds …`, each entry with its
+permissions and `new` if written since git started), found as the deepest
+directory changed since git started, and any directory it could not read. It does this only for a folder that was a checkout when the removal
 began, has lost its `.git`, and is no longer in `git worktree list`; a
 removal git refused is never finished behind its back. If the rest cannot be
 deleted, the step counts as failed and the branch stays.

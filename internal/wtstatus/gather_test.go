@@ -465,7 +465,7 @@ func TestApplySaysWhatWasWrittenWhileGitWasDeleting(t *testing.T) {
 	if _, failed := writing.Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log); failed != 0 {
 		t.Fatalf("failed=%d, want a finished removal\n%s", failed, log.String())
 	}
-	want := "Directory not empty; " + WrittenNote + "build/late-0.lock, build/late-1.lock, build/late-2.lock, build/late-3.lock, build/late-4.lock and 2 more)"
+	want := "Directory not empty; " + WrittenNote + "build/late-0.lock, build/late-1.lock, build/late-2.lock, build/late-3.lock, build/late-4.lock and 2 more; " + StoppedNote + "build, which holds late-0.lock (-rw-r--r--, new), "
 	if !strings.Contains(log.String(), want) || strings.Contains(log.String(), "out.bin") || strings.Contains(log.String(), "tracked.txt") {
 		t.Errorf("want only the late files named:\n%s", log.String())
 	}
@@ -481,6 +481,42 @@ func TestApplySaysWhenNothingWasWrittenWhileGitWasDeleting(t *testing.T) {
 	fx.abandoning().Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
 	if !strings.Contains(log.String(), "Directory not empty; "+NothingWrittenNote+")") {
 		t.Errorf("want the log to say nothing was written:\n%s", log.String())
+	}
+}
+
+func TestApplySaysWhereGitStoppedAndWhatWasStillThere(t *testing.T) {
+	fx := newFixture(t)
+	left := fx.add("left", "left")
+	deep := filepath.Join(left, "build", "deep")
+	for _, name := range []string{"gone.bin", "kept.bin"} {
+		fx.write(filepath.Join(deep, name), "x")
+		aged(t, filepath.Join(deep, name))
+	}
+	fx.write(filepath.Join(left, "build", "first.bin"), "x")
+	fx.write(filepath.Join(left, "other", "untouched.bin"), "x")
+	for _, dir := range []string{deep, filepath.Join(left, "build"), filepath.Join(left, "other")} {
+		aged(t, dir)
+	}
+	aged(t, filepath.Join(left, "other", "untouched.bin"))
+	aged(t, filepath.Join(left, "tracked.txt"))
+	abandoning := fx.abandoning()
+	// Git deleted a file in build, then one of the two in build/deep, which it could
+	// not remove: both directories are changed, and the deeper is where it stopped.
+	stopping := Applier{Run: func(c []string) ([]byte, error) {
+		if c[len(c)-2] == "remove" {
+			for _, gone := range []string{filepath.Join(left, "build", "first.bin"), filepath.Join(deep, "gone.bin")} {
+				if err := os.Remove(gone); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return abandoning.Run(c)
+	}}
+	var log bytes.Buffer
+	stopping.Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
+	want := NothingWrittenNote + "; " + StoppedNote + "build/deep, which holds kept.bin (-rw-r--r--))"
+	if !strings.Contains(log.String(), want) {
+		t.Errorf("want %q in:\n%s", want, log.String())
 	}
 }
 
