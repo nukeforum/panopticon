@@ -88,7 +88,9 @@ off the UI thread and in `poll`:
 - a newly stalled PR gets a ticket: `Stalled PR <repo-name>#N: <title>`, kind
   `review`, component `pr-stalled`, labelled with its reason codes, with
   prstall's body (URL, CI-green and quiet-since times, the triage directive
-  first, then the reasons); and a one-line post to `#pr-stalled`. PRs held only
+  first, then the reasons), which now names panopticon as the one that keeps
+  and closes the ticket ("Filed by panopticon, …"); and a one-line post to
+  `#pr-stalled`. PRs held only
   by scripts and review bots are filed first, then the most recently active;
 - while it stays stalled, only its labels change, silently, as its reasons do;
 - as soon as it is no longer stalled (activity, red CI, a conflict, the merge

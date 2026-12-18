@@ -360,17 +360,17 @@ func stallTicketTitle(repo string, pr StallPR) string {
 
 // StallTriageDirective is the first step for whoever triages a stall ticket, the same on
 // every one (the user's directive; pipeline issues left out, the user's rule). It comes
-// before the reasons so clipping a long body never cuts it. Its wording is prstall's,
-// unchanged, so the agents working these tickets see no difference.
+// before the reasons so clipping a long body never cuts it. It is prstall's, naming
+// panopticon as the one that keeps the ticket (nothing parses that wording).
 const StallTriageDirective = "Triage first: identify every thing that has held this PR up " +
 	"(unanswered reviews or comments, missing approvals, blocking bot reviews such as Danger, unanswered pings, " +
 	"design or product decisions, stacked or blocked-by PRs) and itemize them in a comment " +
 	"on this ticket, each with who or what it waits on and since when. " +
 	"CI failures are never a stall cause, and neither are other pipeline issues such as merge conflicts or the merge queue: " +
-	"panopticon handles and surfaces those, so don't list them. prstall closes this ticket as soon as the PR no longer meets " +
+	"panopticon handles and surfaces those, so don't list them. Panopticon closes this ticket as soon as the PR no longer meets " +
 	"the stalled criteria (red CI, a conflict, new activity, mergeable) or merges or closes, and files a new one if it stalls again."
 
-// StallTicketBody is a stall ticket's body: prstall's format.
+// StallTicketBody is a stall ticket's body: prstall's format, naming panopticon.
 func StallTicketBody(repo string, stall time.Duration, e StallEntry) string {
 	var s strings.Builder
 	v := e.Verdict
@@ -382,12 +382,12 @@ func StallTicketBody(repo string, stall time.Duration, e StallEntry) string {
 		fmt.Fprintln(&s, "Held only by scripts and review bots: nothing here waits on a person.")
 	}
 	fmt.Fprintln(&s, StallTriageDirective)
-	fmt.Fprintln(&s, "Why it may be held (prstall's read, a starting point for triage):")
+	fmt.Fprintln(&s, "Why it may be held (panopticon's read, a starting point for triage):")
 	for _, r := range v.Reasons {
 		fmt.Fprintf(&s, "- %s\n", r.Text)
 	}
 	fmt.Fprintln(&s, "To help it move: handle the points above (reply, fix, re-trigger a review bot). Don't approve, merge or dismiss reviews without the user's OK.")
-	fmt.Fprint(&s, "Filed by agentbus prstall, which closes this ticket as soon as the PR is no longer stalled, or merges or closes.")
+	fmt.Fprint(&s, "Filed by panopticon, which closes this ticket as soon as the PR is no longer stalled, or merges or closes.")
 	return stallClip(s.String()) // the title line and URL come first, so they survive
 }
 

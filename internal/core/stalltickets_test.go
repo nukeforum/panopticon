@@ -217,7 +217,10 @@ func TestStallFilesOneTicketPerStalledPRAndPostsOnce(t *testing.T) {
 	if tk.Title != "Stalled PR android#7: title" || tk.kind != "review" || tk.component != StallComponent ||
 		!strings.Contains(tk.body, "https://example/pull/1") ||
 		!strings.Contains(tk.body, "green, approved and quiet, but GitHub won't merge it (BLOCKED)") || !strings.Contains(tk.body, "threshold 1h)") ||
-		!strings.Contains(tk.body, "Don't approve, merge or dismiss") || !strings.Contains(tk.body, StallTriageDirective) {
+		!strings.Contains(tk.body, "Don't approve, merge or dismiss") || !strings.Contains(tk.body, StallTriageDirective) ||
+		!strings.Contains(tk.body, "(panopticon's read, a starting point for triage)") ||
+		!strings.HasSuffix(tk.body, "Filed by panopticon, which closes this ticket as soon as the PR is no longer stalled, or merges or closes.") ||
+		strings.Contains(tk.body, "prstall") {
 		t.Fatalf("ticket %+v", tk)
 	}
 	if p := w.store.drainPosts(); len(p) != 1 || !strings.Contains(p[0], "android#7 (ticket #1)") || !strings.Contains(p[0], "[quiet]: title") {
@@ -551,7 +554,8 @@ func TestStallTriageDirectiveSurvivesALongBody(t *testing.T) {
 	}
 	if !strings.Contains(StallTriageDirective, "CI failures are never a stall cause") || !strings.Contains(StallTriageDirective, "itemize") ||
 		!strings.Contains(StallTriageDirective, "closes this ticket as soon as the PR no longer meets the stalled criteria") ||
-		!strings.Contains(StallTriageDirective, "neither are other pipeline issues such as merge conflicts") {
+		!strings.Contains(StallTriageDirective, "neither are other pipeline issues such as merge conflicts") ||
+		!strings.Contains(StallTriageDirective, "Panopticon closes this ticket") || strings.Contains(StallTriageDirective, "prstall") {
 		t.Fatalf("directive lost the user's terms: %q", StallTriageDirective)
 	}
 }
