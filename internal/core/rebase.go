@@ -132,7 +132,8 @@ func (a *App) SeedFor(j Job) string {
 		return "review " + a.PRURL(j.Number)
 	case "ci":
 		return fmt.Sprintf("CI is failing on PR #%d (failing builds: %s). Work out whether this branch caused it. "+
-			"If it did, fix it. If it's infra or flaky, retry it with the Buildkite MCP tools.",
+			"If it did, fix it. If it's infra or flaky, retry the failed job if one of your tools can; "+
+			"if none can, ask me to retry it, naming the build and the job.",
 			j.Number, joinOr(j.BuildURLs, "none recorded"))
 	default: // rebase
 		return fmt.Sprintf("Rebase PR #%d (%q) onto %q and resolve the conflicts, keeping the PR's intent.",

@@ -182,6 +182,11 @@ func TestSystemPromptStatusContract(t *testing.T) {
 	if s := a.SeedFor(Job{Number: 9, Kind: "ci"}); !strings.Contains(s, "none recorded") {
 		t.Errorf("a CI seed with no build URLs says so: %q", s)
 	}
+	// The session may have no tool that can retry a build (#99): the seed must not promise
+	// one, and with none it asks the user to retry, naming what to retry.
+	if s := a.SeedFor(Job{Number: 9, Kind: "ci"}); strings.Contains(s, "retry it with the") || !strings.Contains(s, "if none can, ask me to retry it") {
+		t.Errorf("the CI seed promises a retry tool, or has no way out without one: %q", s)
+	}
 }
 
 // TestNewSessionIDShape: NewSessionID returns a v4-shaped UUID string (8-4-4-4-12).

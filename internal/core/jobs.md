@@ -15,7 +15,7 @@ has had its turn:
 | Kind | Trigger | What the session does |
 |---|---|---|
 | `rebase` | effective (known, non-UNKNOWN) merge state is `DIRTY` | rebases the head branch onto base, resolves conflicts |
-| `ci` | a failing check (see [the gather](README.md#native-gather-the-only-collector)) | triages via the Buildkite MCP — fixes if related to this branch, retries the pipeline if infra/flaky |
+| `ci` | a failing check (see [the gather](README.md#native-gather-the-only-collector)) | triages the failing builds — fixes if related to this branch; if infra/flaky, retries the failed job when one of its tools can, else asks you to retry it (`needs_input`) |
 | `feedback` | review decision `CHANGES_REQUESTED`, or `waitingFeedback` | runs the `/address-pr-feedback <PR#>` skill, as it is designed to run |
 | `review` | an OTHERS PR (not a draft) got a commit after your last review/comment — the 🔁 list | starts with `review <PR URL>`; never commits or pushes, and posts its review per `AUTOFIX` |
 
