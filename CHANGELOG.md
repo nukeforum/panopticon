@@ -26,6 +26,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`760025a`)
 
 ### Fixed
+- ATC: with a roster, the last running emulator that was free was shut down
+  for going unused and another was booted in its place seconds later, every
+  idle time. The last free one is now left up. (`42c600c`)
 - ATC: an emulator shut down for going unused (`devices.idle_seconds`) was
   started again by the roster about two minutes later, every time: the
   recycler forgot why it was down along with its measurements. It now stays
