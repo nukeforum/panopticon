@@ -542,9 +542,10 @@ func TestMuxReattachDetached(t *testing.T) {
 	_ = cmd
 
 	// Prove the RESUME command (not the seeded NEW command) launched the child.
+	// The stub's redirection creates the file before printf writes to it: wait for content.
 	waitUntil(t, "the resume stub to record its seed env", func() bool {
-		_, err := os.Stat(seedFile)
-		return err == nil
+		b, err := os.ReadFile(seedFile)
+		return err == nil && len(b) > 0
 	})
 	b, _ := os.ReadFile(seedFile)
 	if strings.TrimSpace(string(b)) != "UNSET" {
