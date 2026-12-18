@@ -6,6 +6,16 @@ entry names its commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-12-18
+
+### Fixed
+- Jobs: a CI job's opening message told the session to retry a flaky build
+  "with the Buildkite MCP tools", which sessions here do not have. It now
+  says to retry when one of the session's tools can and, when none can, to
+  ask the user to retry, naming the build and the job. (`b258589`, #99)
+- Tests: `TestMuxReattachDetached` could read its stub's file between its
+  creation and its write, and fail under load. (`e79d4b3`)
+
 ## 2026-12-17
 
 ### Added
