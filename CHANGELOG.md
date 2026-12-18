@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 2026-12-18
 
+### Changed
+- Jobs: a CI job retries an infra or flaky failure on its own. It reruns the
+  failed job when one of its tools can, and otherwise pushes an empty commit
+  to start a new build, even when `AUTOFIX` would not let it push. If the base
+  branch already fixes the failure, it brings the base in instead. (`4f3543c`)
+- Jobs: every job is told to report `needs_input` only when you have to decide
+  or do something, not while it waits for a build slot or CI, and not to say
+  that nothing needs doing. (`4f3543c`)
+
 ### Fixed
 - Jobs: a job session launched while Claude Code's autoupdate was
   reinstalling claude ended at once with exit 127, and the job was failed.
