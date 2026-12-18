@@ -262,15 +262,24 @@ tab) `p` and `x` work on a focused 🔁 row as they do on a SELF row.
 
 ## Inline job status glyphs
 
-Table 1 (and, for a review job, the 🔁 list) shows an inline job tag for a PR with a job:
+Table 1 (and, for a review job, the 🔁 list) shows an inline job tag for a PR with a job.
+The glyph before the words says whose move it is: a kind's own glyph while the
+session works, `📄` once the work waits for you to review it (or post it):
 
 | Kind | queued/running | ready_review | other terminal |
 |---|---|---|---|
 | rebase | 🔧 rebasing | 📄 ready to review | |
-| ci | 🔬 triaging | 🔧 fix ready to review | 🔁 retried (unrelated) |
-| feedback | 💬 addressing feedback | 💬 feedback addressed — ready to review | |
-| review | 🔎 re-reviewing | 🔎 review ready to post | ✅ review posted |
+| ci | 🔬 triaging | 📄 fix ready to review | 🔄 retried (unrelated) |
+| feedback | 💬 addressing feedback | 📄 feedback addressed — ready to review | |
+| review | 🔎 re-reviewing | 📄 review ready to post | ✅ review posted |
 | (shared) | | | ⏸ needs input · ⬆ pushing · ✅ pushed · ✅ nothing to do · ⚠ failed · ✖ cancelled |
+
+A PR with no job shows a next-step tag in the same place instead: `⏳ rebase
+pending` (and the other kinds) when `EligibleJobs` would start one but for a
+free `MaxJobs` slot or a leased worktree, or `👉 rebase` / `👉 fix CI` /
+`👉 address feedback` when panopticon will not start one (autofix off, held,
+or a cleared job's memo holds it off). See
+[Row status](README.md#row-status-what-happens-next).
 
 *(Beg no longer appears in the Jobs panel — its drafts live in the `d`
 beg-review panel; the legacy beg-job glyphs `✍ composing` / `✉️ composed —

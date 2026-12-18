@@ -112,23 +112,18 @@ func (m *Model) createJobSession(intent core.JobIntent) []tea.Cmd {
 }
 
 // manualIntentFor derives a manual-start intent for a PR from the current render model,
-// using the same priority as EligibleJobs (rebase DIRTY > ci failing > feedback), else a
-// plain rebase (the operator explicitly asked to start it).
+// using the same priority as EligibleJobs (core.RenderModel.SignalKind: rebase DIRTY > ci
+// failing > feedback), else a plain rebase (the operator explicitly asked to start it).
 func (m Model) manualIntentFor(prNum int) core.JobIntent {
-	for _, n := range m.cached.DirtySelf {
-		if n == prNum {
-			return core.JobIntent{Number: prNum, Kind: "rebase"}
+	switch m.cached.SignalKind(prNum) {
+	case "ci":
+		for _, cf := range m.cached.CIFailures {
+			if cf.Number == prNum {
+				return core.JobIntent{Number: prNum, Kind: "ci", FailSig: core.SignatureOf(cf.Checks), BuildURLs: cf.URLs}
+			}
 		}
-	}
-	for _, cf := range m.cached.CIFailures {
-		if cf.Number == prNum {
-			return core.JobIntent{Number: prNum, Kind: "ci", FailSig: core.SignatureOf(cf.Checks), BuildURLs: cf.URLs}
-		}
-	}
-	for _, n := range m.cached.FeedbackSelf {
-		if n == prNum {
-			return core.JobIntent{Number: prNum, Kind: "feedback"}
-		}
+	case "feedback":
+		return core.JobIntent{Number: prNum, Kind: "feedback"}
 	}
 	return core.JobIntent{Number: prNum, Kind: "rebase"}
 }

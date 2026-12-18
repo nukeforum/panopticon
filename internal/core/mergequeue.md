@@ -33,6 +33,13 @@ settings-screen `auto-queue` row (`config.json` `autoQueue`,
   (🚂 added / ⚠️ not added, with the title) and a status-line note carrying
   gh's error on failure. An enqueue still in flight is not started again by a
   later tick.
+- **On the row.** A PR in the queue, or one auto-queue is sending, shows
+  `🚂` in its merge slot instead of `🟢`. An approved, clean PR auto-queue
+  will not send shows `👉 queue it` (auto-queue off, or held), `👉 merge it`
+  (not on the base branch), `👉 dropped from queue` (this commit was added
+  before the last gather, which saw it outside the queue) or `👉 enqueue
+  failed` (within the 30-minute retry backoff). See
+  [Row status](README.md#row-status-what-happens-next).
 - **Persistence.** `$PANOPTICON_DIR/queue.json`
   (`{"attempts":{"<pr>":{"headOid","at","error"}}}`, atomic, refused if
   corrupt). PRs no longer open are pruned from it each tick.

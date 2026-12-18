@@ -224,7 +224,7 @@ func TestJobGlyphReview(t *testing.T) {
 	for st, want := range map[JobState]string{
 		JobRunning:     "🔎 re-reviewing",
 		JobQueued:      "🔎 re-reviewing",
-		JobReadyReview: "🔎 review ready to post",
+		JobReadyReview: "📄 review ready to post",
 		JobNoop:        "✅ nothing to do",
 		JobFailed:      "⚠ failed",
 	} {

@@ -5,14 +5,32 @@ import (
 	"strings"
 )
 
+// The legend's lines, shared by the poll key block and the watch help overlay.
+const (
+	keyReview = "review  ✅ approved · 🔴 changes requested · ✉️ waiting feedback · 👀 awaiting review"
+	keyFlags  = "flags   🕒 stale (≥18h) · ❌ failing CI · 📝 draft · ✋ held (no auto-remediation; drafts auto-held)"
+	keyMarks  = "marks   bright green = changed this cycle · 🔀 merged (dropped) · 🚪 closed/unmerged (dropped)"
+)
+
 // KeyBlock is the canonical five-line key block. The poll stdout render emits it
-// verbatim (cron logs rely on it); the TUI no longer prints it on every frame —
-// its content is shown in the `h` help overlay (see tui.helpPanel) instead.
-const KeyBlock = `Key:
-review  ✅ approved · 🔴 changes requested · ✉️ waiting feedback · 👀 awaiting review
-merge   🟢 clean · ⛔ blocked · 💥 conflict · 🟡 unstable · ❔ unknown
-flags   🕒 stale (≥18h) · ❌ failing CI · 📝 draft · ✋ held (no auto-remediation; drafts auto-held)
-marks   bright green = changed this cycle · 🔀 merged (dropped) · 🚪 closed/unmerged (dropped)`
+// verbatim (cron logs rely on it). poll shows GitHub's state only (it neither queues
+// nor starts jobs), so it has no settings-aware glyphs; watch's legend is WatchKeyBlock.
+const KeyBlock = "Key:\n" + keyReview + "\n" +
+	"merge   🟢 clean · ⛔ blocked · 💥 conflict · 🟡 unstable · ❔ unknown\n" +
+	keyFlags + "\n" + keyMarks
+
+// WatchKeyBlock is the glyph legend of the `watch` help overlay (see tui.helpPanel):
+// KeyBlock's lines, with the settings-aware merge slot and next-step tags of
+// RowStatuses and the inline job tags of JobGlyph.
+const WatchKeyBlock = "Key:\n" + keyReview + "\n" +
+	"merge   🚂 in the merge queue, or auto-queue is adding it · 🟢 clean · ⛔ blocked · 💥 conflict · 🟡 unstable · ❔ unknown\n" +
+	keyFlags + "\n" +
+	"next    (a PR with no job) ⏳ … pending = panopticon starts it once a job slot or the worktree frees · " +
+	"👉 … = yours, panopticon won't: queue it · merge it (not on the base branch) · dropped from queue · enqueue failed · " +
+	"rebase · fix CI · address feedback\n" +
+	"job     🔧 rebasing · 🔬 triaging · 💬 addressing feedback · 🔎 re-reviewing · 📄 ready for you to review (or post) · " +
+	"⏸ needs input · ⬆ pushing · ✅ pushed / posted / nothing to do · 🔄 retried (unrelated) · ⚠ failed · ✖ cancelled\n" +
+	keyMarks
 
 // Link wraps visible text in an OSC 8 hyperlink to url when hyperlinks are on.
 // The escapes are zero-width so callers size the visible text first.

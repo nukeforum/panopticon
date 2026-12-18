@@ -45,20 +45,20 @@ func JobGlyph(j Job) string {
 		return "⏸ needs input"
 	case JobReadyReview:
 		if rv {
-			return "🔎 review ready to post"
+			return "📄 review ready to post"
 		}
 		if beg {
 			return "✉️ composed — approve to send"
 		}
 		if ci {
-			return "🔧 fix ready to review"
+			return "📄 fix ready to review"
 		}
 		if fb {
-			return "💬 feedback addressed — ready to review"
+			return "📄 feedback addressed — ready to review"
 		}
 		return "📄 ready to review"
 	case JobRetried:
-		return "🔁 retried (unrelated)"
+		return "🔄 retried (unrelated)"
 	case JobPushing:
 		if beg {
 			return "📤 sending"

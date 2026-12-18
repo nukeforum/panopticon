@@ -197,6 +197,7 @@ func (m Model) buildFrame() (header, body []string, cursorRows []int) {
 		noJobsTab:      !m.host.hasJobsTab(),
 		attention:      m.attentionCount(),
 		held:           m.holds.HeldSet(),
+		statuses:       m.rowStatuses(),
 		status:         m.status,
 		countdown:      m.countdown,
 		interval:       m.interval,
@@ -423,7 +424,7 @@ func (m Model) paintLines(lines []string, left, vpad, budget int) string {
 
 // helpPanel builds the full-screen help overlay: every key binding and what it
 // does, the mouse action, the context-specific overlay keys, and the glyph legend
-// (reused verbatim from core.KeyBlock). It is boxed in the SELF panel's colored
+// (core.WatchKeyBlock). It is boxed in the SELF panel's colored
 // style (color honored via a.Color). Long rows are word-wrapped at the panel's
 // inner width via core.WrapWidth so nothing is clipped; short rows keep their
 // aligned key column verbatim. Bound to `h`/`?`; dismissed by `h`/`?`/`esc`/`q`.
@@ -496,7 +497,7 @@ func (m Model) helpPanel(budget int) []string {
 	inner = append(inner, helpPara("beg review (d) — ↑/↓ select draft · a/enter post to channel · x discard · PgUp/PgDn scroll · Esc close", innerW)...)
 	inner = append(inner, "")
 	inner = append(inner, sgr(color, "1", "Glyph legend"))
-	for _, ln := range strings.Split(core.KeyBlock, "\n") {
+	for _, ln := range strings.Split(core.WatchKeyBlock, "\n") {
 		inner = append(inner, core.WrapWidth(ln, innerW)...)
 	}
 	return renderPanel(color, "Key Bindings & Legend", selfTitleStyle, selfBorderStyle, inner, innerW)

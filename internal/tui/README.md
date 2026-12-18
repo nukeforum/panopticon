@@ -48,7 +48,9 @@ disclosure + an unseen `(N new)` badge), and at most **one** of them is
 show together.
 
 Each **SELF PR row is two lines**: the checkbox + title + status cluster on
-the first, and a **dimmed second line showing the local worktree directory**
+the first (the cluster's merge slot and its next-step tag depend on the
+settings — `🚂` for a PR auto-queue sends, `⏳` / `👉` for a job panopticon will
+or will not start; see [Row status](../core/README.md#row-status-what-happens-next)), and a **dimmed second line showing the local worktree directory**
 for the PR's branch — resolved each tick from `git worktree list` in the
 configured clone (`PANOPTICON_CLONE` / `--clone` / the settings-screen
 `clone` field), matched by `headRefName`, with `$HOME` abbreviated to `~`. A
@@ -399,7 +401,7 @@ queueflow.go  per-tick auto-enqueue (in-flight dedupe, attempt log prune/record,
 settings.go   settings overlay (keys, apply, persist, panel) + clone prompt
 view.go       View/render/frame assembly, padding, scrolling, help + error panels
 wtstatus.go   SELF-row worktree states: worktreeStatusCmd/Msg, classifySelfWorktrees, line suffix
-frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and tickets header indicators, inline job glyph on SELF rows, ✋ held marker, shared prStatusLine)
+frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and tickets header indicators, inline job glyph or next-step tag on SELF / 🔁 rows, ✋ held marker, shared prStatusLine)
 mux.go        the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
 host.go       jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
 rexjobs.go    rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling

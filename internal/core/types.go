@@ -134,6 +134,14 @@ type Row struct {
 	Review  string
 	Merge   string
 	Flags   string
+	// The facts RowStatuses reads to decide what the row shows given the settings:
+	// the review decision, the effective merge state (Merge's source), whether a check
+	// is failing, whether the PR is in the merge queue, and its head commit.
+	RD           string
+	MS           string
+	Failing      bool
+	InMergeQueue bool
+	HeadOid      string
 }
 
 // ListRow is a 💬 / 🔁 render row (# + title only, no timestamp column).

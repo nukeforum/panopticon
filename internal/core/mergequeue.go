@@ -114,6 +114,35 @@ func (s *QueueStore) blocks(c QueueCandidate, now time.Time) bool {
 	return err != nil || now.Sub(t) < enqueueRetryBackoff
 }
 
+// queueOutlook is what the attempt log means for a ready PR whose head is head, as of
+// a gather that started at gatheredAt (RFC3339) and saw the PR outside the queue.
+type queueOutlook int
+
+const (
+	queueDue     queueOutlook = iota // no attempt rules out sending it: auto-queue sends it
+	queueAdded                       // added after that gather started: in the queue, not yet seen there
+	queueDropped                     // added before that gather, which saw it outside: GitHub took it out
+	queueFailed                      // the last attempt at this head failed within enqueueRetryBackoff
+)
+
+// outlook reads the attempt log for PR n at head (see blocks). An unparsable gatheredAt
+// (no gather yet) counts as before the attempt: the PR is taken to be in the queue.
+func (s *QueueStore) outlook(n int, head, gatheredAt string, now time.Time) queueOutlook {
+	if !s.blocks(QueueCandidate{Number: n, HeadOid: head}, now) {
+		return queueDue
+	}
+	at := s.Attempts[itoa(n)]
+	if at.Error != "" {
+		return queueFailed
+	}
+	g, gerr := time.Parse(time.RFC3339, gatheredAt)
+	t, terr := time.Parse(time.RFC3339, at.At)
+	if gerr != nil || terr != nil || !t.Before(g) {
+		return queueAdded
+	}
+	return queueDropped
+}
+
 // EligibleEnqueue returns the QueueReady PRs to send to the merge queue now: none
 // when auto-queue is off; otherwise those that target BaseBranch, are not explicitly
 // held (a hold means hands off) and are not blocked by the attempt log.

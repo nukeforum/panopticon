@@ -264,12 +264,13 @@ list); `rd`/`ms`/CI/`stale` stay bot-agnostic.
   these, and it is what dispatches a [re-review](jobs.md#re-review-of-others-prs-kindreview).
 - **Table 1 / 💬 Responses / 🔁 Commits.** Table 1 is the SELF panel — every
   row shows `#`, title, and a `[📝 ]<review> <merge> <flags>` status
-  cluster. 💬 Responses lists SELF PRs where someone else has acted since
+  cluster; in `watch` it is followed by `✋` when held and by the PR's job
+  tag or [next-step tag](#row-status-what-happens-next). 💬 Responses lists SELF PRs where someone else has acted since
   your last comment/review (feedback sitting in your court). 🔁 Commits
   lists OTHERS PRs where a new commit landed since your last review activity
   (your review may now be addressed).
-- **Glyphs.** The canonical legend, printed verbatim by `poll` and shown in
-  the `watch` help overlay (`core.KeyBlock`):
+- **Glyphs.** The canonical legend, printed verbatim by `poll`
+  (`core.KeyBlock`):
   ```
   Key:
   review  ✅ approved · 🔴 changes requested · ✉️ waiting feedback · 👀 awaiting review
@@ -277,10 +278,51 @@ list); `rd`/`ms`/CI/`stale` stay bot-agnostic.
   flags   🕒 stale (≥18h) · ❌ failing CI · 📝 draft · ✋ held (no auto-remediation; drafts auto-held)
   marks   bright green = changed this cycle · 🔀 merged (dropped) · 🚪 closed/unmerged (dropped)
   ```
-  A PR with a job also shows the job's status as an inline glyph on its row;
-  those glyphs are listed in [jobs.md](jobs.md#inline-job-status-glyphs).
+  `poll` shows GitHub's state only: it neither queues PRs nor starts jobs.
+  The `watch` help overlay shows `core.WatchKeyBlock`, the same lines plus
+  what `watch` will do about each PR given the settings (see
+  [Row status](#row-status-what-happens-next)) and the inline job tags (listed
+  in [jobs.md](jobs.md#inline-job-status-glyphs)).
 - **Merge/review state is bot-agnostic**; only the "is someone waiting on
   you" signals filter out automation (CodeRabbit, Danger, Buildkite bots).
+
+### Row status: what happens next
+
+`RowStatuses` (`status.go`) decides the settings-aware part of each `watch`
+row, so a row says what will happen rather than only GitHub's raw state. The
+TUI renders it and decides nothing. It reads `autofix`, `auto-queue` and the
+base branch, and asks the same eligibility code that starts jobs and enqueues
+PRs (`EligibleJobs` with the `MaxJobs` cap and worktree leases lifted, and the
+merge-queue attempt log), so it cannot disagree with what panopticon does.
+
+- **Merge slot.** `🚂` replaces the merge glyph when the PR is in the merge
+  queue (`isInMergeQueue`, whatever the settings), or when it is approved,
+  `CLEAN`, not a draft, with no failing check, targets the base branch,
+  auto-queue is on, it is not held, and the attempt log does not rule it out
+  (an attempt made after the last gather started counts as queued: GitHub has
+  not been asked since). The row's merge state is the last known one, so a PR
+  GitHub briefly reports `UNKNOWN` keeps its `🚂`; auto-queue sends it once the
+  live state is `CLEAN` again.
+- **Next-step tag**, shown where the job tag goes when the PR has no job:
+
+  | PR state | Settings | Row shows |
+  |---|---|---|
+  | approved, clean, on the base branch | auto-queue on, not held | `✅ 🚂` |
+  | approved, clean, on the base branch | auto-queue off, or held | `✅ 🟢  👉 queue it` |
+  | approved, clean, on another base | any | `✅ 🟢  👉 merge it` |
+  | approved, clean; auto-queue added this commit before the last gather, which saw it outside the queue | auto-queue on | `✅ 🟢  👉 dropped from queue` |
+  | approved, clean; the last enqueue of this commit failed < 30 min ago | auto-queue on | `✅ 🟢  👉 enqueue failed` |
+  | in the merge queue | any | `🚂` in the merge slot |
+  | `DIRTY` / failing check / changes requested or waiting feedback, no job | autofix on, not held, a job would start but for a free slot or worktree | `⏳ rebase pending` / `⏳ CI triage pending` / `⏳ feedback job pending` |
+  | the same, no job | autofix off, held, or a cleared job holds it off | `👉 rebase` / `👉 fix CI` / `👉 address feedback` |
+  | any of those, with a job | any | the job's tag, no next-step tag |
+  | a draft | any | no next-step tag (a draft is yours in progress) |
+  | anything else (awaiting review, or `BLOCKED` / `UNSTABLE` / `UNKNOWN` with nothing for a job to do) | any | no next-step tag (it waits on reviewers or GitHub) |
+  | a 🔁 row, no job | auto-review on, autofix on, a re-review would start but for a free slot | `⏳ re-review pending` |
+
+  The tags follow `EligibleJobs`' priority: rebase > ci > feedback. The queue
+  tag is decided first, so an approved, clean PR waiting on feedback shows
+  `👉 queue it` while auto-queue is off.
 
 ## Configuration
 

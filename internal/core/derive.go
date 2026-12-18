@@ -354,6 +354,7 @@ func Derive(facts Facts, stored PriorState, mc []DispRec) RenderModel {
 			Number: a.p.Number, Changed: a.changed, Draft: a.p.IsDraft,
 			Title: a.p.Title, URL: a.p.URL, Branch: a.p.Branch, Base: a.p.Base,
 			Review: reviewGlyph(a.p.RD, a.p.WaitingFeedback), Merge: mrgEmoji(a.effMs), Flags: flags,
+			RD: a.p.RD, MS: a.effMs, Failing: len(a.p.Fails) > 0, InMergeQueue: a.p.InMergeQueue, HeadOid: a.p.HeadOid,
 		})
 	}
 

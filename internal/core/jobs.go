@@ -385,6 +385,12 @@ func ciEligible(j Job, exists bool, sig string) bool {
 // for every kind too, but only for this cycle: nothing is recorded, so it is considered
 // again on the next tick and starts once the worktree is free. It takes no MaxJobs slot.
 func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]bool, now time.Time) []JobIntent {
+	return a.eligibleJobs(rm, s, held, leased, now, a.MaxJobs)
+}
+
+// eligibleJobs is EligibleJobs with the concurrent-job cap as a parameter, so
+// RowStatuses can ask which jobs panopticon would start were a slot free.
+func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]bool, now time.Time, maxJobs int) []JobIntent {
 	if a.AutoFix == "off" {
 		return nil
 	}
@@ -407,7 +413,7 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 	var out []JobIntent
 
 	for _, n := range rm.DirtySelf {
-		if active >= a.MaxJobs {
+		if active >= maxJobs {
 			return out
 		}
 		if emitted[n] || skip(n) {
@@ -426,7 +432,7 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 	}
 
 	for _, cf := range rm.CIFailures {
-		if active >= a.MaxJobs {
+		if active >= maxJobs {
 			return out
 		}
 		n := cf.Number
@@ -447,7 +453,7 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 	}
 
 	for _, n := range rm.FeedbackSelf {
-		if active >= a.MaxJobs {
+		if active >= maxJobs {
 			return out
 		}
 		if emitted[n] || skip(n) {
@@ -470,7 +476,7 @@ func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 		return out
 	}
 	for _, rc := range rm.ReviewOthers {
-		if active >= a.MaxJobs {
+		if active >= maxJobs {
 			return out
 		}
 		n := rc.Number

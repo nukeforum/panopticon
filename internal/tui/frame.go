@@ -273,18 +273,26 @@ var glyphReplacer = strings.NewReplacer(
 	"❔", "\x1b[2m❔\x1b[0m", // unknown — dim
 	"📝", "\x1b[2m📝\x1b[0m", // draft — dim
 	"✋", "\x1b[33m✋\x1b[0m", // held (no auto-remediation) — amber
+	"🚂", "\x1b[36m🚂\x1b[0m", // in / headed for the merge queue — cyan
+	"⏳", "\x1b[2m⏳\x1b[0m", // a job panopticon starts once a slot is free — dim
+	"👉", "\x1b[33m👉\x1b[0m", // the next step is yours — amber
 )
 
 // prStatusGlyphs assembles a PR row's right-hand status glyph cluster (plain, untinted):
-// 📝 draft + Review + Merge + optional Flags + a ✋ when the PR is held (or a draft, which
-// is auto-held). Shared by the SELF panel (which measures/tints it itself and appends the
-// inline job glyph) and — via prStatusLine — the mux PR-line above the emulator.
-func prStatusGlyphs(r core.Row, held bool) string {
+// 📝 draft + Review + the settings-aware merge slot (st.Merge, see core.RowStatuses) +
+// optional Flags + a ✋ when the PR is held (or a draft, which is auto-held). Shared by
+// the SELF panel (which measures/tints it itself and appends the inline job glyph or
+// st.Next) and — via prStatusLine — the mux PR-line above the emulator.
+func prStatusGlyphs(r core.Row, st core.RowStatus, held bool) string {
 	rv := ""
 	if r.Draft {
 		rv = "📝 "
 	}
-	rv += r.Review + " " + r.Merge
+	merge := st.Merge
+	if merge == "" {
+		merge = r.Merge // a frameInput built without statuses (buildFrame always sets them)
+	}
+	rv += r.Review + " " + merge
 	if r.Flags != "" {
 		rv += " " + r.Flags
 	}
@@ -297,8 +305,8 @@ func prStatusGlyphs(r core.Row, held bool) string {
 // prStatusLine is prStatusGlyphs tinted for display (colorGlyphs when color is on) — the
 // shared Review+Merge+Flags(+✋) status line prepended above the emulator in the mux
 // primary panel.
-func prStatusLine(color bool, r core.Row, held bool) string {
-	return colorGlyphs(color, prStatusGlyphs(r, held))
+func prStatusLine(color bool, r core.Row, st core.RowStatus, held bool) string {
+	return colorGlyphs(color, prStatusGlyphs(r, st, held))
 }
 
 // jobStateSGR is the SGR code tinting a job's inline glyph by lifecycle state:
@@ -399,6 +407,10 @@ type frameInput struct {
 	// the pinned header shows "<ticketsTitle>: N waiting on you (J)".
 	ticketsWaiting int
 	ticketsTitle   string
+
+	// statuses is the settings-aware status of each SELF and 🔁 row (core.RowStatuses):
+	// the merge slot and the next-step tag a row without a job shows.
+	statuses map[int]core.RowStatus
 
 	// held is the set of EXPLICITLY-held SELF PRs (auto-remediation excluded). A draft
 	// PR is also shown held (Row.Draft), so the SELF row marker is held[n] || r.Draft.
@@ -637,10 +649,13 @@ func selfPanel(a *core.App, in frameInput, innerW int) ([]string, []int) {
 	for i, r := range rm.Table1 {
 		// Right-hand status cluster: the shared PR glyphs (📝 draft + Review + Merge +
 		// Flags + ✋ held), plus this Tracker view's inline job glyph when a job exists for
-		// the PR (the mux PR-line uses prStatusLine, without the job glyph).
-		rv := prStatusGlyphs(r, in.held[r.Number])
+		// the PR, else its next-step tag (the mux PR-line uses prStatusLine, without either).
+		st := in.statuses[r.Number]
+		rv := prStatusGlyphs(r, st, in.held[r.Number])
 		if j, ok := in.jobsByNum[r.Number]; ok {
 			rv += "  " + core.JobGlyph(j)
+		} else if st.Next != "" {
+			rv += "  " + st.Next
 		}
 		rightVis[i] = rv
 		if w := core.DisplayWidth(rv); w > maxRightW {
@@ -751,16 +766,22 @@ func listPanel(a *core.App, in frameInput, s, innerW int) ([]string, []int) {
 	}
 	titleStyle, borderStyle := sectionStyles(s)
 	// A 🔁 row with a review job carries the job's inline glyph after its title (as a
-	// SELF row does); the widest one is reserved out of the title column so rows align.
+	// SELF row does), else its next-step tag (a re-review waiting for a slot); the widest
+	// one is reserved out of the title column so rows align. tinted is the coloured form.
 	glyphs := make([]string, len(rows))
+	tinted := make([]string, len(rows))
 	glyphW := 0
 	if s == secCommits {
 		for i, r := range rows {
 			if j, ok := in.jobsByNum[r.Number]; ok {
 				glyphs[i] = "  " + core.JobGlyph(j)
-				if w := core.DisplayWidth(glyphs[i]); w > glyphW {
-					glyphW = w
-				}
+				tinted[i] = "  " + colorJobGlyph(color, j)
+			} else if next := in.statuses[r.Number].Next; next != "" {
+				glyphs[i] = "  " + next
+				tinted[i] = "  " + colorGlyphs(color, next)
+			}
+			if w := core.DisplayWidth(glyphs[i]); w > glyphW {
+				glyphW = w
 			}
 		}
 	}
@@ -787,7 +808,7 @@ func listPanel(a *core.App, in frameInput, s, innerW int) ([]string, []int) {
 			if r.New {
 				line += glyphs[i] // the whole line goes green below
 			} else {
-				line += "  " + colorJobGlyph(color, in.jobsByNum[r.Number])
+				line += tinted[i]
 			}
 		}
 		if r.New {

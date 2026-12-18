@@ -1091,7 +1091,7 @@ func (m Model) muxPRLine(s *muxSession, innerW int) []string {
 	for _, r := range m.cached.Table1 {
 		if r.Number == s.num {
 			title := core.Trunc(core.Asciiize(r.Title), innerW/2)
-			line := fmt.Sprintf("#%d  %s  %s", r.Number, title, prStatusLine(color, r, m.holds.HeldSet()[r.Number]))
+			line := fmt.Sprintf("#%d  %s  %s", r.Number, title, prStatusLine(color, r, m.rowStatuses()[r.Number], m.holds.HeldSet()[r.Number]))
 			return []string{clampLine(line, innerW), rule}
 		}
 	}

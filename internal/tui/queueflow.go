@@ -54,3 +54,9 @@ func (m *Model) applyEnqueueDone(msg enqueueDoneMsg) {
 	}
 	m.setTransient(fmt.Sprintf("merge queue: added #%d", msg.c.Number))
 }
+
+// rowStatuses is core.RowStatuses for the current model: the settings-aware merge slot
+// and next-step tag of each SELF and 🔁 row, read with the enqueue flow's clock.
+func (m Model) rowStatuses() map[int]core.RowStatus {
+	return m.app.RowStatuses(m.cached, m.jobs, m.queue, m.holds.HeldSet(), queueNow())
+}

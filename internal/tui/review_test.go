@@ -112,7 +112,7 @@ func TestCommitsPanelShowsReviewGlyph(t *testing.T) {
 			t.Errorf("line overflows width %d (%d): %q", m.width, w, plain)
 		}
 	}
-	if !strings.Contains(row88, "🔎 review ready to post") {
+	if !strings.Contains(row88, "📄 review ready to post") {
 		t.Errorf("#88's 🔁 row should show its job glyph, got %q\n%s", row88, out)
 	}
 	if row77 == "" || strings.Contains(row77, "🔎") {
