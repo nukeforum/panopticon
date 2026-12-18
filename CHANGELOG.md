@@ -39,7 +39,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Clean-up: when `git worktree remove` stops partway and the clean-up finishes
   the removal, the log now names the files written into the folder since git
   started (`written during the removal: …`), or says there were none. This is
-  to find what leaves a directory not empty. (`75fe25f`)
+  to find what leaves a directory not empty. It also names the directory git
+  stopped at, what that still holds, and any directory it could not read.
+  (`75fe25f`, `a2865d4`)
 
 ### Fixed
 - Tests: the relaunch give-up tests could fail on a loaded machine, because
