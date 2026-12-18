@@ -15,7 +15,7 @@ has had its turn:
 | Kind | Trigger | What the session does |
 |---|---|---|
 | `rebase` | effective (known, non-UNKNOWN) merge state is `DIRTY` | rebases the head branch onto base, resolves conflicts |
-| `ci` | a failing check (see [the gather](README.md#native-gather-the-only-collector)) | triages the failing builds — fixes if related to this branch; if infra/flaky, retries the failed job when one of its tools can, else asks you to retry it (`needs_input`) |
+| `ci` | a failing check (see [the gather](README.md#native-gather-the-only-collector)) | triages the failing builds — fixes if related to this branch; if infra/flaky, retries it on its own: reruns the failed job when one of its tools can, else pushes an empty commit |
 | `feedback` | review decision `CHANGES_REQUESTED`, or `waitingFeedback` | runs the `/address-pr-feedback <PR#>` skill, as it is designed to run |
 | `review` | an OTHERS PR (not a draft) got a commit after your last review/comment — the 🔁 list | starts with `review <PR URL>`; never commits or pushes, and posts its review per `AUTOFIX` |
 
@@ -132,7 +132,9 @@ per-tick artifact sweep folds onto the job:
 - `nothing_to_do` (no conflict / failure already fixed / feedback already
   addressed — no change made; synonyms `noop`, `no_changes`, …) → job → `noop`
   (terminal, ✅ like `pushed`);
-- `needs_input` → job → `needs_input`, question shown on the Jobs tab;
+- `needs_input` → job → `needs_input`, question shown on the Jobs tab. The contract
+  allows it only when you have to decide or do something, never for waiting on a
+  build slot, CI or a review, or for "nothing to do";
 - `failed` → job → `failed`.
 
 Jobs run **async** (they never block a `watch` tick). States: `queued →
@@ -198,21 +200,23 @@ an explicit `failed` (or empty output) fails.
 When a SELF PR has a failing check, panopticon can dispatch a `kind:"ci"`
 triage job. The SELF gather captures each failing check's Buildkite build
 link (`statusCheckRollup[].detailsUrl` / `targetUrl`) and hands the URL(s) to
-the session, which uses the **buildkite MCP** tools: `mcp__buildkite__get_build`,
-`mcp__buildkite__read_logs`, `mcp__buildkite__get_failed_executions`,
-`mcp__buildkite__list_builds`, `mcp__buildkite__retry_job`,
-`mcp__buildkite__create_build`.
+the session, which reads them with whatever Buildkite tools it has (a
+Buildkite MCP server, for example).
 
 - **related** (branch's fault) → fixes it in its workspace, reports
   `{"status":"prepared","related":true,...}` → job `ready_review`. Code fixes
   obey `AUTOFIX` exactly like rebase.
-- **unrelated** (infra/flaky) → writes a triage summary, **retries the
-  pipeline**, ends `{"status":"retried","related":false,...}` → terminal
-  state `retried` (no push — a retry never needs the push gate).
+- **unrelated** (infra/flaky) → writes a triage summary and **retries on its
+  own**: reruns the failed job when one of its tools can; otherwise it pushes
+  an empty commit (`git commit --allow-empty`, plain push, never forced) to
+  start a new build, which the contract allows whatever `AUTOFIX` says. It
+  ends `{"status":"retried","related":false,...}` → terminal state `retried`.
+  If the base branch already fixes the failure, a retry won't help: the
+  session brings the base in instead, as a change.
 - **needs_input** at any point → parks the question on the Jobs tab.
 
-This requires the buildkite MCP server configured in your Claude setup;
-panopticon never calls Buildkite itself — the session does.
+Reading the builds needs Buildkite tools in your Claude setup; panopticon
+never calls Buildkite itself — the session does.
 
 ## Review-feedback remediation (`kind:"feedback"`)
 

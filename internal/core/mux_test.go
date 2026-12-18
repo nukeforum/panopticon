@@ -184,8 +184,31 @@ func TestSystemPromptStatusContract(t *testing.T) {
 	}
 	// The session may have no tool that can retry a build (#99): the seed must not promise
 	// one, and with none it asks the user to retry, naming what to retry.
-	if s := a.SeedFor(Job{Number: 9, Kind: "ci"}); strings.Contains(s, "retry it with the") || !strings.Contains(s, "if none can, ask me to retry it") {
-		t.Errorf("the CI seed promises a retry tool, or has no way out without one: %q", s)
+	if s := a.SeedFor(Job{Number: 9, Kind: "ci"}); strings.Contains(s, "retry it with the") || !strings.Contains(s, "otherwise push an empty commit") {
+		t.Errorf("the CI seed promises a retry tool, or has the session wait on the user to retry: %q", s)
+	}
+}
+
+// TestSystemPromptRetryAndNeedsInput: a CI job may retry a build on its own with an empty
+// commit even where it may not otherwise push, and no other kind may; every kind is told
+// that needs_input means the user has to act (jobs had reported needs_input while waiting
+// for a build slot, or with nothing to do).
+func TestSystemPromptRetryAndNeedsInput(t *testing.T) {
+	for _, mode := range []string{"", "auto"} {
+		a := &App{Repo: "acme/widgets", AutoFix: mode}
+		for _, kind := range []string{"rebase", "ci", "feedback", "review"} {
+			sys := a.SystemPromptFor(Job{Number: 9, Kind: kind, Branch: "b", Base: "main"})
+			if !strings.Contains(sys, `Report "needs_input" only when the user has to decide or do something`) ||
+				!strings.Contains(sys, "Never use it to wait for something that happens without the user") {
+				t.Errorf("%s/%q: system prompt lacks the needs_input rule:\n%s", kind, mode, sys)
+			}
+			if got := strings.Contains(sys, "git commit --allow-empty"); got != (kind == "ci") {
+				t.Errorf("%s/%q: empty-commit retry allowed = %v, want %v:\n%s", kind, mode, got, kind == "ci", sys)
+			}
+			if kind == "ci" && !strings.Contains(sys, `"retried" once you have retried the failing build`) {
+				t.Errorf("%s/%q: CI prompt does not say when to report retried:\n%s", kind, mode, sys)
+			}
+		}
 	}
 }
 

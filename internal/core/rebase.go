@@ -132,14 +132,27 @@ func (a *App) SeedFor(j Job) string {
 		return "review " + a.PRURL(j.Number)
 	case "ci":
 		return fmt.Sprintf("CI is failing on PR #%d (failing builds: %s). Work out whether this branch caused it. "+
-			"If it did, fix it. If it's infra or flaky, retry the failed job if one of your tools can; "+
-			"if none can, ask me to retry it, naming the build and the job.",
+			"If it did, fix it. If it's infra or flaky, retry it yourself: rerun the failed job if one of your tools can, "+
+			"otherwise push an empty commit to start a new build. If the base branch already fixes it, a retry won't help: "+
+			"bring the base in instead, as a change.",
 			j.Number, joinOr(j.BuildURLs, "none recorded"))
 	default: // rebase
 		return fmt.Sprintf("Rebase PR #%d (%q) onto %q and resolve the conflicts, keeping the PR's intent.",
 			j.Number, j.Branch, j.Base)
 	}
 }
+
+// needsInputRule says when a job session may report "needs_input": panopticon shows that
+// job as waiting on the user, so it must mean the user has to act.
+const needsInputRule = `Report "needs_input" only when the user has to decide or do something before you can go on, ` +
+	`and say what in "question". Never use it to wait for something that happens without the user ` +
+	`(a build slot, CI, a review), or to say that nothing needs doing: keep waiting, or report the status that fits.`
+
+// emptyCommitRetry lets a CI job retry a build on its own when no tool of the session's can
+// rerun the failed job, even where it may not otherwise push.
+const emptyCommitRetry = `To retry an infra or flaky failure when none of your tools can rerun the failed job, ` +
+	`you may push an empty commit to the head branch (git commit --allow-empty, then a plain git push, never forced), ` +
+	`whatever the push rule above says; then report "retried". `
 
 // SystemPromptFor returns the panopticon contract appended to a job session's system
 // prompt (claude --append-system-prompt), for new and resumed sessions alike.
@@ -169,7 +182,8 @@ func (a *App) SystemPromptFor(j Job) string {
 			`"summary": "<one paragraph>", "question": "<only for needs_input>", "workspace": "<directory you worked in>", `+
 			`"pushed": <true once you have posted the review>}. `+
 			`Use "prepared" when your review is ready for the user to read, "posted" once it is on the PR, `+
-			`"nothing_to_do" when the new commits need no review, and "needs_input" when you are waiting on the user.`)
+			`"nothing_to_do" when the new commits need no review, and "needs_input" when you are waiting on the user. `)
+		b.WriteString(needsInputRule)
 		return b.String()
 	}
 	if a.AutoFix == "auto" {
@@ -178,17 +192,20 @@ func (a *App) SystemPromptFor(j Job) string {
 		b.WriteString("Do not push until the user tells you to. ")
 	}
 	statuses := `"prepared" | "pushed" | "nothing_to_do" | "needs_input" | "failed"`
-	related := ""
+	related, retried := "", ""
 	if j.Kind == "ci" {
+		b.WriteString(emptyCommitRetry)
+		retried = `"retried" once you have retried the failing build, `
 		statuses = `"prepared" | "pushed" | "retried" | "nothing_to_do" | "needs_input" | "failed"`
 		related = `, "related": <true if this branch caused the failure>`
 	}
 	fmt.Fprintf(&b, "Keep panopticon informed: whenever your state changes, overwrite the file named by $PANOPTICON_STATUS_FILE "+
 		`with one JSON object: {"status": %s%s, "summary": "<one paragraph>", "question": "<only for needs_input>", `+
 		`"workspace": "<directory you worked in>", "pushed": <true once you have pushed>}. `+
-		`Use "prepared" when the change is ready for the user's review, "nothing_to_do" when no change is needed, `+
-		`and "needs_input" when you are waiting on the user.`,
-		statuses, related)
+		`Use "prepared" when the change is ready for the user's review, %s"nothing_to_do" when no change is needed, `+
+		`and "needs_input" when you are waiting on the user. `,
+		statuses, related, retried)
+	b.WriteString(needsInputRule)
 	return b.String()
 }
 
