@@ -239,17 +239,14 @@ func (m Model) persistSettings() {
 	_ = m.app.WriteFullConfig(c)
 }
 
-// settingsPanel builds the full-screen settings overlay: one editable row per
-// preference (current value shown), the selected row cursored, plus a header hint.
-// Boxed in the SELF panel style; color-gated and width-safe (renderPanel clamps and
-// pads each inner line). Bound to `s`; dismissed by `s`/`esc`/`q`.
-func (m Model) settingsPanel(budget int) []string {
-	color := m.app.Color
-	innerW := budget - 4
-	if innerW < 10 {
-		innerW = 10
-	}
-	rows := []struct{ label, val, desc string }{
+// settingRow is one row of the settings screen: its label, current value, and what it
+// changes (shown under the list for the selected row, and in the help overlay).
+type settingRow struct{ label, val, desc string }
+
+// settingList is the settings screen's rows, in the setXxx order, then the ticketing
+// provider's own.
+func (m Model) settingList() []settingRow {
+	rows := []settingRow{
 		{"interval", fmt.Sprintf("%ds", m.interval),
 			"How often panopticon re-gathers PR state from GitHub. A shorter interval means fresher data but more `gh` calls each cycle."},
 		{"autofix", m.app.AutoFix,
@@ -286,13 +283,26 @@ func (m Model) settingsPanel(budget int) []string {
 		if help == "" {
 			help = st.Label + " (" + m.ticketsTitle() + ")."
 		}
-		rows = append(rows, struct{ label, val, desc string }{
+		rows = append(rows, settingRow{
 			strings.ToLower(m.ticketsTitle()) + " " + st.Label, st.Value, help})
 	}
+	return rows
+}
+
+// settingsPanel builds the full-screen settings overlay: one editable row per
+// preference (current value shown), the selected row cursored, and the selected row's
+// explanation. Boxed in the SELF panel style; color-gated and width-safe (renderPanel
+// clamps and pads each inner line). Bound to `s`; its keys are on the tip line.
+func (m Model) settingsPanel(budget int) []string {
+	color := m.app.Color
+	innerW := budget - 4
+	if innerW < 10 {
+		innerW = 10
+	}
+	rows := m.settingList()
 	const labelW = 14
 	var inner []string
 	inner = append(inner, sgr(color, "1", "Runtime preferences"))
-	inner = append(inner, sgr(color, "2", "↑/↓ move · ←/→ (or enter) change · s/esc close"))
 	inner = append(inner, "")
 	for i, r := range rows {
 		cursor := "  "
@@ -382,13 +392,13 @@ func (m Model) handleClonePromptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // clonePromptPanel is the clone-path editor shown below the settings panel: a
-// textinput pre-filled with the current clone, Enter to save (empty = none), Esc to
-// cancel.
+// textinput pre-filled with the current clone (empty = none). Its keys (enter saves,
+// esc cancels) are on the tip line.
 func (m Model) clonePromptPanel() []string {
 	var f []string
 	f = append(f, "")
 	f = append(f, "── clone path — read by `git worktree list` for SELF worktree dirs ──")
 	f = append(f, m.cloneInput.View())
-	f = append(f, "  (Enter = save · empty = no clone · Esc = cancel)")
+	f = append(f, "  (empty = no clone)")
 	return f
 }

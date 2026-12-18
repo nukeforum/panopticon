@@ -10,6 +10,7 @@ this package; `main.go` calls `tui.RunWatch` for `watch`.
 ## Contents
 
 - [Tabs](#tabs)
+- [Keys: one table, the tip line and help](#keys-one-table-the-tip-line-and-help)
 - [Tracker tab: pinned SELF + accordion + two-level cursor](#tracker-tab-pinned-self--accordion--two-level-cursor)
 - [Help overlay (`h` / `?`)](#help-overlay-h--)
 - [Settings screen (`s`)](#settings-screen-s)
@@ -34,6 +35,42 @@ The global overlays (`h`/`?` help, `s` settings) open from any tab; switching
 tabs never tears mux sessions down. Under [Rex](#hosting-job-sessions-in-rex)
 there is no Jobs tab: the bar shows Tracker and ATC, `2` and `t` do nothing,
 and `tab` goes between the two.
+
+## Keys: one table, the tip line and help
+
+Every key is a row of one table, `bindings` in `bindings.go`: its keys (the
+`msg.String()` values the handlers match), its label, where it works (a
+`keyCtx` bit per place: the Tracker's SECTION focus and each row kind, the Jobs
+tab's LIST and TERMINAL focus, the ATC tab and its filter typing, and each
+panel), the host it needs (the built-in Jobs tab, or Rex), its help text and
+help section, and its tip. Three things are drawn from it:
+
+- **The tip line.** The last row of every screen, at the same place on each
+  (`pinFooter` pads or cuts the screen above it), lists the keys that work
+  where the next key goes (`keyContext`, which follows `Update`'s dispatch
+  order). A binding's tip can depend on the selection: `h hold` / `h unhold`,
+  `x kill` / `x clear` / `x remove` on the Jobs tab, `g` only while it would
+  start (or, under Rex, focus) a job, `d` only while drafts wait, `c` only
+  while merged rows are pinned, `e` only while the gather fails. The tickets
+  panel adds the keys the selected item offers. On the left the line carries
+  the scroll position where the screen scrolls, or, where nothing else shows
+  it, what the last key did. When the line is too narrow, whole entries are
+  dropped, lowest priority (`prio`) first; help, quit and close go last, and
+  the status is cut (at a word) before they are. Order on the line: this
+  place's keys, then the ones that work everywhere (tabs, settings, refresh),
+  then leaving.
+- **The help overlay** (`helpPanel`, `help.go`): each section's short account of
+  a topic, then the bindings of its group this run's host has.
+- **`panopticon --help`**'s key list (`KeyReference`): every binding by section,
+  with the ones a host lacks marked.
+
+To add a key, handle it, then add its row to `bindings`.
+`keytable_test.go` reads the handlers' source (`case "x"`, `key == "x"`,
+`msg.Code == 'x'`, `ctrl+x`) and fails when a handled key has no binding for
+the places that handler serves, or a binding claims a key no handler there
+reads; a new `handle…Key` function must be added to its `handlerCtx`.
+`tips_test.go` checks the tips per place and selection, that each offered key
+does something when pressed there, and the narrow-width rules.
 
 ## Tracker tab: pinned SELF + accordion + two-level cursor
 
@@ -89,16 +126,8 @@ is already shown, so this just adds the row cursor); `←`/`esc` is a no-op
 here (quit is `q`/`ctrl+c`). In **ROW focus** `↑`/`↓` move the row cursor
 (auto-scrolling it into view) and `←`/`esc` exits row focus — collapsing a
 collapsible back to a bar, or (for SELF) just dropping the row cursor while
-its rows stay. Only the row-focused section shows the `> ` row cursor.
-
-**Per-panel bottom-right shortcut row.** The row-focused panel renders its
-context-sensitive row-action keys right-justified at its bottom-right —
-**SELF:** `space beg · h hold · n/enter open`; **💬 / 🔁:** `n/enter open`.
-(`g`/`G` — manually start a remediation job for the focused SELF PR — also
-work whenever the SELF panel is row-focused, but are omitted from this
-compact row for space; they're documented in the full help overlay below.
-`n` is the universal opener on every panel: it opens the focused row's PR URL
-in your browser.)
+its rows stay. Only the row-focused section shows the `> ` row cursor. The
+[tip line](#keys-one-table-the-tip-line-and-help) shows the focused row's keys.
 
 Per-row actions, by row-focused panel:
 
@@ -117,16 +146,17 @@ Opening a URL uses `PANOPTICON_OPEN_CMD` when set (runs `bash -c "<cmd>
 
 **Global keys** work in either focus: `B` beg now (manual override) · `c`
 clear the pinned merged/closed rows · `d` beg-review panel · `J` tickets panel ·
-`r` refresh · `s` settings · `1`/`2`/`tab` switch tabs · `t` Jobs tab · `e`
+`r` refresh · `s` settings · `1`/`2`/`3`/`tab` switch tabs (`t` Jobs, `a` ATC) · `e`
 collector-error · `h`/`?` help · `q` quit. **`h` is context-sensitive:** it
 holds the focused PR only when the SELF panel is row-focused, and opens help
 everywhere else; **`?` always opens help**. (Clearing jobs — `x`/`X` — and
 pushing — `p` — live on the [Jobs tab](#jobs-tab-terminal-multiplexer).)
 
 **Pinned merged/closed.** A SELF/OTHERS PR that merges or closes shows as a dim
-`🔀`/`🚪 #n title (dropped)` row above the sections. These rows stay **pinned**
-across ticks and restarts (`$PANOPTICON_DIR/dropped.json`) until you press
-**`c`**. (The OS notification still fires once, on the tick it drops.)
+`🔀`/`🚪 #n title (dropped)` row above the sections, marked `(pinned until
+cleared)`. These rows stay **pinned** across ticks and restarts
+(`$PANOPTICON_DIR/dropped.json`) until you press **`c`** (on the tip line while
+there are any). (The OS notification still fires once, on the tick it drops.)
 
 **Live-session indicator.** The pinned status line ends with `sessions: N
 live` — the number of remediation sessions currently running (`0` when
@@ -134,11 +164,9 @@ idle). Cancelling or clearing an active job (`x`) kills its underlying
 process.
 
 **Scrolling.** The pinned header (tab bar, title, status) stays fixed; the
-sections below form one scrollable body clipped to the window height. A
-one-line indicator (`▲`/`▼` + the visible row span) always occupies the last
-body row and right-justifies the global key hints (dropping the
-lowest-value pieces first as the terminal narrows, down to `s · h · q`).
-Scroll with the mouse **wheel** (a full page, like `PgUp`/`PgDn`),
+sections below form one scrollable body clipped to the window height, above
+the tip line, which starts with `▲`/`▼` and the visible row span when the body
+is taller than the window. Scroll with the mouse **wheel** (a full page, like `PgUp`/`PgDn`),
 `PgUp`/`PgDn`, or `Home`/`End` — these move only the scroll offset, never a
 cursor; `↑`/`↓` (`k`/`j`) are the sole cursor movers and auto-scroll the
 focused row into view. Clicking a SELF checkbox still works while scrolled
@@ -146,9 +174,15 @@ focused row into view. Clicking a SELF checkbox still works while scrolled
 
 ## Help overlay (`h` / `?`)
 
-A full-screen overlay listing **every** key binding, the mouse actions, the
-context-specific overlay keys (Jobs/mux, channel-prompt, beg-review), and the
-glyph legend. Dismissed with `h`, `?`, `esc`, or `q`; `ctrl+c` still quits.
+A full-screen overlay drawn from the [key table](#keys-one-table-the-tip-line-and-help):
+a section per topic, each a short account and then its keys: the tabs, the
+Tracker, a SELF row, the Jobs tab (built-in hosting only), what jobs do (their
+kinds, `autofix`, the states, `p`, `x`/`X`, `panopticon jobs` / `cancel`), the
+ATC tab, the settings (each one's explanation, from the settings screen), the
+tickets panel, review-beg, built-in versus Rex hosting, and help and the
+panels (with the mouse), then the glyph legend (`core.KeyBlock`, verbatim).
+Keys the run's host lacks are left out. Dismissed with `h`, `?`, `esc`, or
+`q`; `ctrl+c` still quits.
 Height-clipped and independently scrollable (`↑`/`↓`/`k`/`j` ·
 `PgUp`/`PgDn` · `Home`/`End` · wheel) when taller than the window; the
 collect timer keeps ticking underneath while it's open.
@@ -159,8 +193,10 @@ A full-screen overlay of editable runtime preferences. `↑`/`↓` (`k`/`j`) mov
 the selection; `←`/`→` (or `enter`) change the selected value — enums cycle,
 toggles flip, numerics step, and the free-text `clone` row opens a text
 editor (`→`/`enter` to open, type a path, `enter` to save, empty to disable,
-`esc` to cancel). Dismiss with `s`, `esc`, or `q`. A footer shows a
-one-to-two sentence explanation of the currently-selected setting.
+`esc` to cancel). Dismiss with `s`, `esc`, or `q`. Below the list, a
+one-to-two sentence explanation of the currently-selected setting; the
+[tip line](#keys-one-table-the-tip-line-and-help) leaves out `←/→` on a row
+that does not change (`repo`).
 
 | Setting | Type | Behavior |
 | --- | --- | --- |
@@ -234,8 +270,12 @@ Jobs tab — see [Hosting job sessions in Rex](#hosting-job-sessions-in-rex).)
   push** (inject a `--force-with-lease` push instruction into the selected
   session's PTY) · **`x`** clear a terminal job / kill+drop a live one /
   remove a detached job (any state) · **`X`** clear ALL terminal jobs
-  (including detached) · `+` add a scratch `$SHELL` pane · `1`/`2`/`tab`
-  switch tabs · `h`/`s`/`e` open the global overlays. **TERMINAL** — every
+  (including detached) · `+` add a scratch `$SHELL` pane · `1`/`2`/`3`/`tab`
+  switch tabs · `h`/`?`/`s`/`e` open the global overlays (`q` does not quit
+  here: `ctrl+q` first). The primary panel's top border says `LIST` or
+  `TERMINAL`; the tip line names the selected row's keys (`enter` focuses or
+  re-attaches, `x` kills, clears or removes), and shows what the last key did,
+  as this tab has no other place for it. **TERMINAL** — every
   key & mouse event forwards to the session's PTY (**including** `1`/`2`/`tab`
   — return to LIST focus first to switch tabs — `esc`, and bracketed paste);
   the leader **`ctrl+b`** returns to LIST focus (`esc` is *not* a leader —
@@ -409,13 +449,15 @@ itself removes nothing.
 
 ```
 model.go      Model + messages + NewModel/Init/Update (tick + collect dispatch) + tab switching + RunWatch
+bindings.go   the key table (bindings), keyContext, the tip line (tips, fitTips) and pinning it to the window's foot (pinFooter)
+help.go       the help overlay's sections and helpPanel, KeyReference for --help, helpRow/helpPara
 keys.go       key/mouse routing, section/row navigation, hold toggle (context-sensitive h), unseen tracking, help/error overlay keys
 dispatch.go   Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, checked-off clear, dropped sync
 begflow.go    beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
 tickets.go    the ticketing provider: start/switch/stop, merged-PR Record (a failed one waits in core's tickets-pending.json, retried each tick while the provider runs and on its next start), Work off the UI thread (stale-result guard), J panel (items, actions), the provider's settings rows
 queueflow.go  per-tick auto-enqueue (in-flight dedupe, attempt log prune/record, notify)
 settings.go   settings overlay (keys, apply, persist, panel) + clone prompt
-view.go       View/render/frame assembly, padding, scrolling, help + error panels
+view.go       View/render/frame assembly, padding, scrolling, the tip line's scroll position, error panel
 wtstatus.go   SELF-row worktree states: worktreeStatusCmd/Msg, classifySelfWorktrees, line suffix
 stall.go      the stalled indicator on SELF rows (badge suffix, reasons line, help legend line) and the stall work's status-line note
 frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and tickets header indicators, inline job glyph or next-step tag on SELF / 🔁 rows, ✋ held marker, shared prStatusLine)

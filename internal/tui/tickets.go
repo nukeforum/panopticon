@@ -340,7 +340,8 @@ func toneStyle(t ticketing.Tone) string {
 
 // ticketsPanel renders the full-screen tickets panel: every item (the selected one
 // cursored) and, below, the selected item's title, summary and details, with a status
-// line for the last key's outcome. Every word from the provider is Asciiize'd: a
+// line for the last key's outcome. The keys the selected item offers are on the tip
+// line (tips). Every word from the provider is Asciiize'd: a
 // side-loaded one is another program, and its text must not reach the terminal as
 // control sequences.
 func (m Model) ticketsPanel(budget int) []string {
@@ -355,17 +356,14 @@ func (m Model) ticketsPanel(budget int) []string {
 	case m.tickets.p == nil && m.tickets.err != "":
 		inner = append(inner, sgr(color, "1;31", "The ticketing provider is not running"))
 		inner = append(inner, core.WrapWidth(core.Asciiize(m.tickets.err), innerW)...)
-		inner = append(inner, "", sgr(color, "2", "Fix its configuration, or pick another on the settings screen (s). J/esc/q close"))
+		inner = append(inner, "", sgr(color, "2", "Fix its configuration, or pick another on the settings screen (s)."))
 		return renderPanel(color, title, jobsTitleStyle, jobsBorderStyle, inner, innerW)
 	case m.tickets.p == nil:
 		inner = append(inner, sgr(color, "1", "No ticketing provider is active"))
 		inner = append(inner, helpPara("Merged PRs update no tickets. Pick a provider on the settings screen (s), row \"tickets\"; config.json's ticketing object configures it.", innerW)...)
-		inner = append(inner, "", sgr(color, "2", "J/esc/q close"))
 		return renderPanel(color, title, jobsTitleStyle, jobsBorderStyle, inner, innerW)
 	}
-	inner = append(inner,
-		sgr(color, "1", fmt.Sprintf("%s — %d waiting on you", title, m.ticketsAttention())),
-		sgr(color, "2", "↑/↓ select · enter or an item's keys act on it · o opens its page · J/esc/q close"))
+	inner = append(inner, sgr(color, "1", fmt.Sprintf("%s — %d waiting on you", title, m.ticketsAttention())))
 	if m.tickets.err != "" {
 		inner = append(inner, sgr(color, "31", "! "+core.Asciiize(m.tickets.err)))
 	}
@@ -406,16 +404,6 @@ func (m Model) ticketsPanel(budget int) []string {
 					inner = append(inner, prefix+ln)
 				}
 			}
-		}
-		var hints []string
-		for _, a := range it.Actions {
-			hints = append(hints, core.Asciiize(a.Key+" "+a.Label))
-		}
-		if _, err := ticketURL(it.URL); err == nil {
-			hints = append(hints, "o open in browser")
-		}
-		if len(hints) > 0 {
-			inner = append(inner, "", sgr(color, "2", strings.Join(hints, " · ")))
 		}
 	}
 	return renderPanel(color, title, jobsTitleStyle, jobsBorderStyle, inner, innerW)

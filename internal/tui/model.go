@@ -289,7 +289,7 @@ type Model struct {
 	settingsSel  int
 
 	// collector-error panel — a full-screen modal showing the full gather failure
-	// (the persisted last-error file). The header only carries a compact "ERROR (e)"
+	// (the persisted last-error file). The header only carries a compact "ERROR"
 	// token; the detail lives here. Opened by `e`; dismissed by `e`/`esc`/`q`.
 	errOpen    bool
 	collectErr string // reason of the most recent collector failure ("" when healthy)
@@ -713,7 +713,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			// Keep the header compact — just a flag + the affordance; the full reason
 			// (and the persisted diagnostic) is viewable in the `e` error panel.
-			m.status = "ERROR (e)"
+			m.status = "ERROR"
 			m.collectErr = msg.reason
 		} else {
 			m.status = "ok"

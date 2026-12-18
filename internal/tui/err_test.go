@@ -26,7 +26,7 @@ func TestCollectorErrorCompactHeaderAndPanel(t *testing.T) {
 	nm, _ := m.Update(collectDoneMsg{err: errors.New("boom"), reason: longReason})
 	m = nm.(Model)
 
-	if m.status != "ERROR (e)" {
+	if m.status != "ERROR" {
 		t.Errorf("header status should be the compact token, got %q", m.status)
 	}
 	if m.collectErr != longReason {
@@ -36,8 +36,11 @@ func TestCollectorErrorCompactHeaderAndPanel(t *testing.T) {
 	if strings.Contains(out, "HTTP 503") {
 		t.Errorf("the full error must NOT appear in the header/dashboard:\n%s", out)
 	}
-	if !strings.Contains(out, "ERROR (e)") {
-		t.Errorf("header should show the compact ERROR (e) token:\n%s", out)
+	if !strings.Contains(out, "collector: ERROR") {
+		t.Errorf("header should show the compact ERROR token:\n%s", out)
+	}
+	if !strings.Contains(out, "e error") {
+		t.Errorf("the tip line should offer e while the collector is failing:\n%s", out)
 	}
 
 	// A persisted diagnostic; `e` opens the panel and shows it.

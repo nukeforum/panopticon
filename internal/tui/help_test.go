@@ -18,7 +18,7 @@ func TestHelpOverlayToggleAndContent(t *testing.T) {
 
 	// Dashboard first: no overlay title, and the always-on glyph legend is gone.
 	base := m.render()
-	if strings.Contains(base, "Key Bindings & Legend") {
+	if strings.Contains(base, helpTitle) {
 		t.Fatalf("help overlay title leaked onto the dashboard")
 	}
 
@@ -29,7 +29,7 @@ func TestHelpOverlayToggleAndContent(t *testing.T) {
 		t.Fatalf("'h' did not open the help overlay")
 	}
 	out := m.render()
-	if !strings.Contains(out, "Key Bindings & Legend") {
+	if !strings.Contains(out, helpTitle) {
 		t.Errorf("overlay title missing: %q", out)
 	}
 	// The dashboard must NOT be painted underneath the modal (header status line +
@@ -40,7 +40,7 @@ func TestHelpOverlayToggleAndContent(t *testing.T) {
 	// Representative bindings + glyph legend content (lowercase 'changes requested'
 	// only appears in the legend, not the sample PR title).
 	for _, want := range []string{
-		"push", "beg", "quit", "checkbox", "focus the terminal",
+		"push", "beg", "quit", "checkbox", "focus the session's terminal",
 		"changes requested", "awaiting review", "conflict",
 	} {
 		if !strings.Contains(out, want) {
@@ -96,7 +96,7 @@ func TestHelpOverlayNoOverflow(t *testing.T) {
 			mm, _ := m.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
 			m = mm.(Model)
 			out := m.render()
-			if !strings.Contains(out, "Key Bindings & Legend") {
+			if !strings.Contains(out, helpTitle) {
 				t.Fatalf("overlay not rendered at %s", tc.name)
 			}
 			_, right, _ := m.paddingSpec()
@@ -133,7 +133,7 @@ func TestHelpOverlayScroll(t *testing.T) {
 
 	// At the top: the panel title shows; the glyph legend (last content) is clipped off.
 	top := strippedOut(m.render())
-	if !strings.Contains(top, "Key Bindings & Legend") {
+	if !strings.Contains(top, helpTitle) {
 		t.Errorf("panel title should be visible at the top of the overlay")
 	}
 	if strings.Contains(top, "awaiting review") {

@@ -79,87 +79,40 @@ Modes:
           print the cron/watch hint, and gather once to establish state.json.
   watch   Long-running Bubble Tea dashboard. Owns the timer; each tick gathers,
           derives, repaints, notifies, persists, and dispatches remediation jobs.
-          Bounded with --ticks N / --once. The top line is a TAB BAR with two tabs:
-          Tracker (the PR dashboard) and Jobs (the mux terminal-multiplexer). Switch with
-          1 (Tracker), 2 (Jobs), tab/shift+tab (cycle), or t (Jobs, back-compat); the
-          active tab is highlighted and both labels carry an amber ●N attention badge =
-          jobs that are running / needs_input / ready_review / failed. The Tracker tab has
-          three sections — SELF PRs, 💬 responses, 🔁 commits — below a pinned header; the
-          pinned status line also shows 'sessions: N live' (live muxed job sessions; 0 when
-          idle). SELF PRs is PINNED OPEN: always a full panel with its rows, and no unseen
-          badge. Each SELF row is TWO LINES: title + status, then a dimmed second line with
-          the local worktree directory for the PR's branch (from 'git worktree list' in
-          --clone/PANOPTICON_CLONE, matched by headRefName; '(no worktree)' when none / no
-          clone), followed once scanned by its worktree state ('· in-use: …', '· wip: …',
-          '· parked'; see 'panopticon worktrees -h'); a stalled PR adds a third, amber line
-          with its reasons (see Stalled PRs below). The other two are an ACCORDION —
-          each collapses to a one-line title bar (a ▸ disclosure + an unseen '(N new)'
-          badge), and at most ONE of them is expanded (a
-          full panel with a ▾ disclosure and a row cursor) at a time; so SELF's rows and one
-          expanded collapsible's rows can show together. A two-level cursor drives it: in
-          SECTION focus (no collapsible open) ↑/↓ (k/j) move the section highlight and
-          →/enter enters ROW focus on it (opening a collapsible; SELF is already shown, so
-          this just adds the row cursor) (←/esc is a no-op — quit is q/ctrl+c); in ROW focus
-          ↑/↓ move the row cursor (auto-scrolls it into view) and ←/esc exits (collapsing a
-          collapsible; SELF's rows stay). The row-focused panel shows its row-action keys on
-          their own row at its bottom-right. Per-row actions by panel: SELF — space toggle
-          review-beg · g start a job session for the PR now (G forces past a hold) · h
-          hold/unhold (a held PR takes NO auto-remediation and is not auto-queued; drafts are always held) · enter
-          (or n) open the PR URL; 💬/🔁 — enter (or n) open the PR URL. n is the universal
-          opener on every panel. A held or draft SELF row is marked ✋; a job's live status
-          shows inline on its SELF row (and in full on the Jobs tab).
-          Global keys work regardless of focus:
-          B beg now (manual override) · d beg-review panel · J tickets panel ·
-          r refresh · s settings · 1/2/tab switch tabs · t Jobs tab ·
-          e collector-error panel · h/? help · q quit — the last row of the body
-          right-justifies r/B/s/h/q alongside the scroll position. (h is help EXCEPT when
-          the SELF panel is row-focused, where it holds the focused PR; ? is always help.) The scroll wheel,
-          PgUp/PgDn (page), and Home/End (top/bottom) only scroll — they never move a
-          cursor. Press h (or ?) for a full-screen help overlay listing EVERY key
-          binding + the glyph legend (dismiss with h/?/esc/q); when taller than the
-          window it is itself scrollable (↑/↓ k/j · PgUp/PgDn · Home/End · wheel). On a gather failure the
-          header shows a compact 'collector: ERROR (e)'; press e for the full
-          diagnostics (reason + gh command + stderr) in a separate panel.
+          Bounded with --ticks N / --once. See "The watch dashboard" below.
+  poll    One-shot for cron/logging: gather -> render -> notify -> persist. Silent on
+          steady state. Remediation jobs are interactive muxed sessions (watch only), so
+          poll dispatches none. Records merged SELF PRs with the ticketing provider
+          for the next watch, without running its work; one the provider can't take
+          waits in $PANOPTICON_DIR/tickets-pending.json for the next poll or watch.
+          Honors the beg clock trigger by REPORTING how many PRs are beg-eligible
+          (review & send them in 'watch' with d) — poll never composes or sends (no
+          interactive reviewer in cron; drafts are ephemeral and auto-send is disabled).
+  stop    Remove the '# panopticon-watch'-marked cron entry (or say how).
 
-Jobs tab (2 / tab / t): each remediation job IS an interactive muxed session. A left
-side-list shows the MERGED live-sessions ∪ detached-jobs list, each joined with its
-JobStore artifact (per row: #<n>/kind, a live ●/exited ○ glyph, an unread • dot, and the
-folded status — ⏸ needs input / 📄 ready / ✅ pushed / ⚠ failed). A DETACHED job — a
-stored job with NO live session (a pre-restructure job, or one whose session died / a
-prior panopticon exited) — shows as a dim ◌ … detached row below the live ones, so a
-stranded job is never invisible and can be cleared or resumed in-app. A right primary
-panel renders the focused session's real TUI (PTY + x/vt emulator) with the PR status
-line (#num  title  review/merge/flags) above the emulator. Sessions are AUTO-CREATED as
-PRs become eligible (autofix confirm/auto — queued in the background, never stealing
-focus; the tab badge lights up) or started by hand with g on a Tracker SELF row; the
-empty-state explains this. LIST focus: ↑/↓ select · enter/→ on a live row focuses the
-terminal, on a detached row RE-ATTACHES it (claude --resume — the row becomes live; a
-detached job with no session id is a no-op, clear it with x) · p push (inject a push
-instruction into the session) · x clear a terminal job / kill+drop a live one / remove a
-detached job from the store (any state, terminal or stranded) · X clear ALL terminal jobs
-(including detached ones) · + add a scratch $SHELL pane · 1/2/tab switch tabs · h/s/e open
-the global overlays. TERMINAL focus: every key & mouse event forwards to the session
-(including 1/2/tab — return to LIST focus first to switch tabs, and esc, which the
-session receives like any other key); the leader ctrl+b returns to LIST focus. ctrl+q
-returns to the Tracker tab (sessions keep running); quitting panopticon kills them all.
+The watch dashboard: three tabs across the top, switched with 1 / 2 / 3 or tab.
+Tracker shows your PRs and what each needs: SELF PRs (yours, always open), 💬 replies
+to your comments, and 🔁 new commits on PRs you reviewed (each folds to one line; one
+is open at a time). Each SELF row is two lines: title + status glyphs + its job's glyph,
+then the PR's local worktree (from 'git worktree list' in --clone) and its state (see
+'panopticon worktrees -h'); a stalled PR adds a third line with its reasons (see
+Stalled PRs below). Jobs holds each remediation job's interactive claude
+session (LIST focus picks one, TERMINAL focus types into it; ctrl+b leaves it). ATC
+shows who is building and working where on this machine. When watch runs in a Rex pane
+the job sessions are Rex tabs instead and there is no Jobs tab
+(PANOPTICON_MUX_BACKEND=auto|pty|rex picks). The last line of every screen lists the
+keys that work there; ? opens the full help (keys, topics, glyph legend), and so does h
+outside a SELF row (where h holds the PR). A gather
+failure shows 'collector: ERROR' in the header; e shows the gh command and its stderr.
+The settings screen (s) edits interval, autofix, beg-send, max jobs, model, auto-review,
+review model, tickets, auto-queue, stall tickets, color, notifications, padding and clone, plus the
+ticketing provider's own settings; each change applies at once and persists to
+config.json (an env var still wins at startup). Mouse: the wheel scrolls a page; a click
+on a SELF row's [ ] checkbox flags it for a review-beg (mouse capture is on, so native
+click-to-select needs a modifier, e.g. Option-drag in Warp).
 
-Settings (s): a full-screen overlay of editable runtime preferences — interval,
-autofix, beg-send, max jobs, model (claude --model for job sessions), auto-review
-(on | off), review model, tickets (the ticketing provider: off, a compiled-in one, or
-exec), auto-queue (on | off), stall tickets (on | off), color, notifications, padding,
-clone (the local clone read for SELF worktree dirs; repo is shown read-only), and then
-the active ticketing provider's own settings, if it has any. ↑/↓ (k/j) move the
-selection; ←/→ (or enter) change the selected value (enums cycle, toggles flip,
-numerics step; clone opens a text editor — →/enter, type a path, Enter to save, empty
-to disable, Esc to cancel). Every change applies to the live app
-immediately AND is persisted to config.json. Startup precedence is env > config.json
-> built-in default: an env var (e.g. PANOPTICON_AUTOFIX) still wins at launch, but
-absent that, the value you last set in this screen is restored.
-          Mouse: the scroll wheel page-scrolls the body; click a SELF PR's [ ]/[x]
-          checkbox (SELF is always shown) to flag/unflag it for a review request
-          (mouse capture is on, so native click-to-select needs a modifier, e.g.
-          Option-drag in Warp).
-
+Keys in watch, by where they work:
+%s
 Review-beg (SELF PRs): each SELF PR row has a checkbox — [ ] unflagged, [x] flagged,
 [.] already begged today. Click it (or clear it) to flag; toggling on opens a small
 channel prompt (pre-filled with your last target, else config.json begChannel). Begging is
@@ -214,19 +167,11 @@ lists them from $PANOPTICON_DIR/stalled.json. The stall-tickets setting
 as soon as the PR stops being stalled or merges or closes, and files a new one if it
 stalls again. It runs the agentbus CLI (PANOPTICON_AGENTBUS, else agentbus on PATH) and
 needs its service commands.
-  poll    One-shot for cron/logging: gather -> render -> notify -> persist. Silent on
-          steady state. Remediation jobs are interactive muxed sessions (watch only), so
-          poll dispatches none. Records merged SELF PRs with the ticketing provider
-          for the next watch, without running its work; one the provider can't take
-          waits in $PANOPTICON_DIR/tickets-pending.json for the next poll or watch.
-          Honors the beg clock trigger by REPORTING how many PRs are beg-eligible
-          (review & send them in 'watch' with d) — poll never composes or sends (no
-          interactive reviewer in cron; drafts are ephemeral and auto-send is disabled).
-  stop    Remove the '# panopticon-watch'-marked cron entry (or say how).
 
 Auto-remediation (SELF PRs only; kinds: rebase, ci, feedback): a DIRTY merge state
 dispatches a rebase/resolve session; a failing check dispatches a CI triage session
-(via the buildkite MCP — fixes if related, retries the pipeline if unrelated/flaky);
+(fixes it if related; if infra/flaky, retries on its own: reruns the failed job with a
+tool that can, else pushes an empty commit);
 a CHANGES_REQUESTED review decision OR waiting-feedback signal dispatches a session
 that runs /address-pr-feedback to prepare the changes (it does NOT reply to
 reviewers — you review and approve in panopticon first). Priority per PR is
@@ -267,13 +212,16 @@ Interval: raw seconds (600) or suffixed (30s/10m/1h), clamped [60,3600], default
 Repo:     start = --repo > PANOPTICON_REPO > 'gh repo view' (cwd);
           watch/poll = --repo > PANOPTICON_REPO > config.json .repo (never cwd).
 
-Requires: gh (authenticated); CI triage also needs the buildkite MCP server.
+Requires: gh (authenticated); CI triage reads builds with the Buildkite tools in your
+Claude setup.
 Bot activity is filtered by login denylist/pattern (extend via
 PANOPTICON_BOT_LOGINS) and GraphQL __typename==Bot.
 
 Env: PANOPTICON_DIR, PANOPTICON_REPO, PANOPTICON_GH, PANOPTICON_BOT_LOGINS,
      PANOPTICON_AUTOFIX, PANOPTICON_CLONE, PANOPTICON_WORKTREE_DIR,
      PANOPTICON_MAX_JOBS, PANOPTICON_FIX_MODEL, PANOPTICON_REVIEW_MODEL, PANOPTICON_AUTOREVIEW,
+     PANOPTICON_AUTOQUEUE, PANOPTICON_MUX_BACKEND (auto [default] | pty | rex),
+     PANOPTICON_REX_SESSION (the Rex session job tabs open in),
      PANOPTICON_STALL_TICKETS, PANOPTICON_AGENTBUS,
      PANOPTICON_BEG_SEND (direct [default] | draft), PANOPTICON_TODAY (YYYY-MM-DD
      "today" override for beg guards), PANOPTICON_MUX_CMD / PANOPTICON_BEG_CMD (test seams),
@@ -293,7 +241,7 @@ func Main() {
 		mode = args[0]
 	}
 	if mode == "--help" || mode == "-h" || mode == "help" {
-		fmt.Printf(usage, builtInProviders())
+		fmt.Printf(usage, tui.KeyReference(88), builtInProviders())
 		return
 	}
 

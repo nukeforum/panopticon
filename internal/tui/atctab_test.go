@@ -606,7 +606,7 @@ func TestATCFilterAndToggleKeys(t *testing.T) {
 		t.Fatal("the window is too short to show the events from the top")
 	}
 	press(char('/'))
-	if !m.atcFiltering || !strings.Contains(view(), "RECENT EVENTS  filter: ▏") || !strings.Contains(view(), "enter keeps it · esc clears it") {
+	if !m.atcFiltering || !strings.Contains(view(), "RECENT EVENTS  filter: ▏") || !strings.Contains(view(), "esc clear filter") || !strings.Contains(view(), "enter keep filter") {
 		t.Errorf("/ starts a filter and brings the events into view:\n%s", view())
 	}
 	if cmd := press(char('1'), char('a'), char('Q'), char(' '), char('q'), char('t'), char('r'), char('l'), char('/'), char('3')); cmd != nil ||
@@ -623,7 +623,7 @@ func TestATCFilterAndToggleKeys(t *testing.T) {
 		t.Errorf("the arrows still scroll while a filter is typed: %d -> %d", scroll, m.atcScroll)
 	}
 	press(tea.KeyPressMsg{Code: uv.KeyEnter})
-	if m.atcFiltering || m.atcFilter != "1aQ qtrl" || !strings.Contains(view(), "filter: 1aQ qtrl  0 of the last 6 match") || strings.Contains(view(), "esc clears it") {
+	if m.atcFiltering || m.atcFilter != "1aQ qtrl" || !strings.Contains(view(), "filter: 1aQ qtrl  0 of the last 6 match") || strings.Contains(view(), "keep filter") {
 		t.Errorf("enter keeps the filter and ends the typing:\n%s", view())
 	}
 	press(char('l'))
@@ -690,7 +690,7 @@ func TestATCViewWithHistory(t *testing.T) {
 		t.Error("no escape codes when color is off")
 	}
 	m.width = 400
-	if hint := m.atcView(390, 0); !strings.Contains(hint[len(hint)-1], "r refresh · ↑/↓ scroll · / filter events · l lapsed leases · o dashboard · 1 Tracker") {
+	if hint := m.atcView(390, 0); !strings.Contains(hint[len(hint)-1], "↑/↓ scroll · r refresh · / filter events · l show lapsed · o dashboard · 1 Tracker · 2 Jobs · s settings · ? help · q quit") {
 		t.Errorf("the footer names the keys: %q", hint[len(hint)-1])
 	}
 	for _, line := range strings.Split(m.render(), "\n") {

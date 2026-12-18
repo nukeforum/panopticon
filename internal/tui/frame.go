@@ -534,10 +534,10 @@ func RenderFrame(a *core.App, in frameInput) (header, body []string, cursorRows 
 	// line so it is never clipped by the width-filled status line above. Amber to match the
 	// beg/Jobs accent; width-safe because paintLines clamps every line to the budget.
 	if in.begDrafts > 0 {
-		header = append(header, sgr(color, "1;178", fmt.Sprintf(" beg drafts: %d ready (d)", in.begDrafts)))
+		header = append(header, sgr(color, "1;178", fmt.Sprintf(" beg drafts: %d ready", in.begDrafts)))
 	}
 	if in.ticketsWaiting > 0 {
-		header = append(header, sgr(color, "1;178", fmt.Sprintf(" %s: %d waiting on you (J)", strings.ToLower(core.Asciiize(in.ticketsTitle)), in.ticketsWaiting)))
+		header = append(header, sgr(color, "1;178", fmt.Sprintf(" %s: %d waiting on you", strings.ToLower(core.Asciiize(in.ticketsTitle)), in.ticketsWaiting)))
 	}
 	header = append(header, styled(color, ruleStyle, core.Hr(cols)))
 
@@ -549,7 +549,7 @@ func RenderFrame(a *core.App, in frameInput) (header, body []string, cursorRows 
 		f = append(f, sgr(color, "2", fmt.Sprintf(" %s %s %s (dropped)", mc.Emoji, nlink, core.Trunc(core.Asciiize(mc.Title), cols-12))))
 	}
 	if len(rm.MergedClosed) > 0 {
-		f = append(f, sgr(color, "2", "   (pinned — c to clear)"), "")
+		f = append(f, sgr(color, "2", "   (pinned until cleared)"), "")
 	}
 
 	sectionFocus := in.expanded < 0
@@ -717,12 +717,6 @@ func selfPanel(a *core.App, in frameInput, innerW int) ([]string, []int) {
 	if len(rm.Table1) == 0 {
 		self = append(self, " (no open SELF PRs)")
 	}
-	// Context-sensitive shortcuts on their own bottom-right row — only when SELF is the
-	// row-focused panel (shown-but-not-focused SELF carries no shortcut row).
-	if rowFocus {
-		self = append(self, "")
-		self = append(self, shortcutRow(color, panelShortcuts(secSelf), innerW))
-	}
 	// SELF is pinned open, so it uses the ▾ disclosure always; in SECTION focus with the
 	// section cursor on SELF it also wears the "> " section cursor (mirrors the bars).
 	title := "▾ SELF PRs"
@@ -827,10 +821,6 @@ func listPanel(a *core.App, in frameInput, s, innerW int) ([]string, []int) {
 	if len(rows) == 0 {
 		inner = append(inner, sgr(color, "2", "  (none)"))
 	}
-	// A list panel is only rendered when it is the row-focused (expanded) section, so it
-	// always carries its bottom-right context shortcuts.
-	inner = append(inner, "")
-	inner = append(inner, shortcutRow(color, panelShortcuts(s), innerW))
 	panel := renderPanel(color, "▾ "+sectionName(s), titleStyle, borderStyle, inner, innerW)
 	for i := range rowIdx {
 		rowIdx[i]++
@@ -852,29 +842,6 @@ func colorStatus(color bool, s string) string {
 	default:
 		return sgr(color, "2", s)
 	}
-}
-
-// panelShortcuts returns the context-sensitive row-action key hint for the ROW-FOCUSED
-// section s — the keys that act on the focused row / list. It carries ONLY panel-local
-// keys; the TUI-wide/global keys (r/B/s/h/q) live on the scroll-indicator line
-// (right-justified) and in the `h` help overlay. `n` (the universal "open this PR's
-// URL" key) appears on every panel.
-func panelShortcuts(s int) string {
-	switch s {
-	case secSelf:
-		return "space beg · h hold · n/enter open"
-	case secResp, secCommits:
-		return "n/enter open"
-	}
-	return ""
-}
-
-// shortcutRow renders sc as a panel inner line right-justified within innerW, dimmed
-// (color-gated) and width-safe: sc is clampLine'd to innerW first so it never overflows
-// the panel's inner width, then left-padded to sit flush at the panel's right edge.
-func shortcutRow(color bool, sc string, innerW int) string {
-	sc = clampLine(sc, innerW)
-	return sgr(color, "2", padLeftTo(sc, innerW))
 }
 
 func orDash(s string) string {

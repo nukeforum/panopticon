@@ -34,7 +34,8 @@ accept.
   that already has a pending draft (or a compose in flight) is not
   recomposed.
 - **Draft-ready indicator + review panel.** When ≥1 draft is pending, the
-  pinned header shows `beg drafts: N ready (d)`. Press **`d`** to open the
+  pinned header shows `beg drafts: N ready`, and the tip line offers `d`.
+  Press **`d`** to open the
   full-screen beg-review panel: `↑`/`↓` move between drafts, **`a`/`enter`**
   POST the selected draft to its channel, **`x`** discard it, `PgUp`/`PgDn`
   scroll the message, `d`/`esc`/`q` close.

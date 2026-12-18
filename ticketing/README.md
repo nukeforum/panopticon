@@ -122,9 +122,10 @@ type Provider interface {
   provider that has since been replaced is dropped.
 - **Items** carry their own presentation: `Label`, `State`, `Tone`, `Summary`,
   `Note` and `Details`, the `Actions` that apply now (`enter` runs the first),
-  `Attention` (counted in the header, `<title>: N waiting on you (J)`; `J`
+  `Attention` (counted in the header, `<title>: N waiting on you`; `J`
   opens on the first one), `Busy`, and `URL`, the ticket's web page, which the
-  panel's `o` key opens in the browser. All provider text is shown as printable
+  panel's `o` key opens in the browser. The selected item's actions are listed,
+  key and label, on the panel's tip line. All provider text is shown as printable
   ASCII only, so a provider can't put control sequences on the terminal, and
   only an absolute `http`/`https` URL with no spaces or control characters is
   opened.

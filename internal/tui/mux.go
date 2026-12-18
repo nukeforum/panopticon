@@ -769,7 +769,7 @@ func (m Model) muxSplit() (side, primary int) {
 
 // muxPrimaryInterior computes the emulator cols×rows for the primary (right) panel: cols
 // is the primary box interior (its total minus border chrome), rows fills the vertical
-// space minus the title line, the two borders, the hint line, and one spare row (so the
+// space minus the title line, the two borders, the tip line, and one spare row (so the
 // alt-screen's trailing newline never scrolls the top margin off).
 func (m Model) muxPrimaryInterior() (cols, rows int) {
 	_, _, vpad := m.paddingSpec()
@@ -782,7 +782,7 @@ func (m Model) muxPrimaryInterior() (cols, rows int) {
 	if h <= 0 {
 		h = 40 // sensible fallback before the first WindowSizeMsg
 	}
-	// tab bar + title + top border + bottom border + hint + one spare, plus the PR
+	// tab bar + title + top border + bottom border + tip line + one spare, plus the PR
 	// status line + rule reserved above the emulator (muxPRLines).
 	rows = h - 2*vpad - 6 - muxPRLines
 	if rows < 4 {
@@ -848,7 +848,7 @@ func (m Model) handleMuxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "s":
 		// `s` opens Settings on both tabs (cross-tab consistency). A scratch shell pane is
-		// added with `+` in the mux (see handleMuxListKey / muxHint).
+		// added with `+` in the mux (see handleMuxListKey).
 		m.settingsOpen = true
 		m.settingsSel = 0
 		return m, nil
@@ -928,8 +928,8 @@ func (m Model) handleMuxListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// muxPanel renders the full mux tab: a title line, the side-list + primary panels
-// composed with lipgloss.JoinHorizontal, and a context-hint row. The dashboard is NOT
+// muxPanel renders the full mux tab: a title line and the side-list + primary panels
+// composed with lipgloss.JoinHorizontal (render adds the tip line below). The dashboard is NOT
 // drawn underneath (render() dispatches here exclusively while the tab is open).
 //
 // Width-safety: both panels are built with renderPanel, which clampLine's + padTo's
@@ -953,9 +953,6 @@ func (m Model) muxPanel(budget int) []string {
 			"",
 			"Auto-remediation opens interactive sessions here as PRs become eligible",
 			"(autofix confirm/auto). Start one manually with g on a Tracker SELF row.",
-			"Press + to add a scratch shell pane.",
-			"",
-			sgr(color, "2", "ctrl+q (or 1) returns to Tracker · 2/tab/t switch tabs"),
 		}
 		return renderPanel(color, "Mux — no sessions", jobsTitleStyle, jobsBorderStyle, inner, innerW)
 	}
@@ -986,7 +983,6 @@ func (m Model) muxPanel(budget int) []string {
 	out := make([]string, 0, rows+4)
 	out = append(out, sgr(color, "1", title))
 	out = append(out, strings.Split(joined, "\n")...)
-	out = append(out, m.muxHint())
 	return out
 }
 
@@ -1141,15 +1137,4 @@ func (m Model) muxPrimaryPanel(primaryTotal, rows int) []string {
 		mode = "TERMINAL"
 	}
 	return renderPanelAnnotated(color, title, mode, jobsTitleStyle, jobsBorderStyle, inner, innerW)
-}
-
-// muxHint is the bottom context-hint row: the active focus mode's key bindings.
-func (m Model) muxHint() string {
-	var s string
-	if m.muxTermFocus {
-		s = "TERMINAL — keys & mouse → session (esc included) · ctrl+b: back to list · ctrl+q: Tracker"
-	} else {
-		s = "LIST — ↑/↓ select · enter/→ focus/re-attach · p push · x clear/kill · X clear all · + shell · 1/2/tab · ctrl+q: Tracker"
-	}
-	return sgr(m.app.Color, "2", clampLine(s, m.muxBudget()))
 }

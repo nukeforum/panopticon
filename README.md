@@ -46,6 +46,12 @@ panopticon start          # pin the repo, write config.json, record a baseline
 panopticon watch          # live dashboard; q or Ctrl-C to quit
 ```
 
+In `watch`, the bottom line of every screen lists the keys that work there,
+for the row or panel you are on. `?` opens the full help: every key, what each
+tab, job, setting and panel does, and the glyph legend. `panopticon --help`
+lists the same keys. They all come from one key table, described in
+[internal/tui](internal/tui/README.md#keys-one-table-the-tip-line-and-help).
+
 For hands-off logging instead of the dashboard, `start` prints a crontab line
 that runs `panopticon poll`. Use cron *or* `watch`, not both. Only one
 panopticon writer runs at a time.
