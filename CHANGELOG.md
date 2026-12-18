@@ -36,6 +36,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Jobs: every job is told to report `needs_input` only when you have to decide
   or do something, not while it waits for a build slot or CI, and not to say
   that nothing needs doing. (`4f3543c`)
+- Clean-up: when `git worktree remove` stops partway and the clean-up finishes
+  the removal, the log now names the files written into the folder since git
+  started (`written during the removal: …`), or says there were none. This is
+  to find what leaves a directory not empty. (`75fe25f`)
 
 ### Fixed
 - Tests: the relaunch give-up tests could fail on a loaded machine, because
