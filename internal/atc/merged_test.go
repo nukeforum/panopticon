@@ -396,6 +396,10 @@ func (g *gitRepo) abandon(w MergedWorktree) wtstatus.Applier {
 				g.t.Fatal(err)
 			}
 		}
+		// Something else wrote into the folder while git was deleting it.
+		if err := os.WriteFile(filepath.Join(w.Path, "late.lock"), []byte("x"), 0o644); err != nil {
+			g.t.Fatal(err)
+		}
 		return []byte("error: failed to delete '" + w.Path + "': Directory not empty"), errors.New("exit status 255")
 	}}
 }
@@ -406,8 +410,8 @@ func TestGitRemoverFinishesARemovalGitAbandoned(t *testing.T) {
 	r := g.remover(3 * time.Hour)
 	r.applier = g.abandon(w)
 	outcome, why := r.remove(w)
-	if outcome != mergedRemoved || why != "finished after git stopped partway" {
-		t.Fatalf("outcome %d (%s), want removed", outcome, why)
+	if outcome != mergedRemoved || !strings.HasPrefix(why, "finished after git stopped partway; written during the removal: ") || !strings.Contains(why, "late.lock") {
+		t.Fatalf("outcome %d (%s), want removed, with what was written meanwhile", outcome, why)
 	}
 	if exists(w.Path) || g.git(g.repo, "branch", "--list", "feature") != "" {
 		t.Error("the leftover folder and the branch are gone")

@@ -435,6 +435,68 @@ func TestApplyFinishesARemovalGitAbandoned(t *testing.T) {
 	}
 }
 
+// aged makes a file look written an hour ago, so that only what a test writes during
+// the removal is new.
+func aged(t *testing.T, path string) {
+	t.Helper()
+	then := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, then, then); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplySaysWhatWasWrittenWhileGitWasDeleting(t *testing.T) {
+	fx := newFixture(t)
+	left := fx.add("left", "left")
+	fx.write(filepath.Join(left, "build", "out.bin"), "x")
+	aged(t, filepath.Join(left, "build", "out.bin"))
+	aged(t, filepath.Join(left, "tracked.txt"))
+	abandoning := fx.abandoning()
+	// Seven files land while git is deleting: more than the log names.
+	writing := Applier{Run: func(c []string) ([]byte, error) {
+		if c[len(c)-2] == "remove" {
+			for i := 0; i < 7; i++ {
+				fx.write(filepath.Join(c[len(c)-1], "build", fmt.Sprintf("late-%d.lock", i)), "x")
+			}
+		}
+		return abandoning.Run(c)
+	}}
+	var log bytes.Buffer
+	if _, failed := writing.Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log); failed != 0 {
+		t.Fatalf("failed=%d, want a finished removal\n%s", failed, log.String())
+	}
+	want := "Directory not empty; " + WrittenNote + "build/late-0.lock, build/late-1.lock, build/late-2.lock, build/late-3.lock, build/late-4.lock and 2 more)"
+	if !strings.Contains(log.String(), want) || strings.Contains(log.String(), "out.bin") || strings.Contains(log.String(), "tracked.txt") {
+		t.Errorf("want only the late files named:\n%s", log.String())
+	}
+}
+
+func TestApplySaysWhenNothingWasWrittenWhileGitWasDeleting(t *testing.T) {
+	fx := newFixture(t)
+	left := fx.add("left", "left")
+	fx.write(filepath.Join(left, "build", "out.bin"), "x")
+	aged(t, filepath.Join(left, "build", "out.bin"))
+	aged(t, filepath.Join(left, "tracked.txt"))
+	var log bytes.Buffer
+	fx.abandoning().Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
+	if !strings.Contains(log.String(), "Directory not empty; "+NothingWrittenNote+")") {
+		t.Errorf("want the log to say nothing was written:\n%s", log.String())
+	}
+}
+
+func TestApplyDoesNotLookForWritesWhenGitNeverStartedDeleting(t *testing.T) {
+	fx := newFixture(t)
+	kept := fx.add("kept", "kept")
+	refusing := Applier{Run: func(c []string) ([]byte, error) {
+		return []byte("fatal: refused"), errors.New("exit status 128")
+	}}
+	var log bytes.Buffer
+	refusing.Apply([]Step{{Repo: fx.repo, Path: kept, Branch: "kept", State: Merged}}, nil, &log)
+	if strings.Contains(log.String(), WrittenNote) || strings.Contains(log.String(), NothingWrittenNote) {
+		t.Errorf("a removal git refused outright has nothing to explain:\n%s", log.String())
+	}
+}
+
 func TestApplyReportsALeftoverItCannotDelete(t *testing.T) {
 	fx := newFixture(t)
 	left := fx.add("left", "left")
@@ -446,7 +508,7 @@ func TestApplyReportsALeftoverItCannotDelete(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	var log bytes.Buffer
 	_, failed := fx.abandoning().Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
-	if failed != 1 || !strings.Contains(log.String(), "Directory not empty; the rest could not be deleted: ") {
+	if failed != 1 || !strings.Contains(log.String(), "Directory not empty; ") || !strings.Contains(log.String(), "; the rest could not be deleted: ") {
 		t.Errorf("failed=%d, want 1 with both reasons\n%s", failed, log.String())
 	}
 	if !strings.Contains(fx.run(fx.repo, "git", "branch", "--format=%(refname:short)"), "left") {

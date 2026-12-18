@@ -124,6 +124,45 @@ func (s *Scanner) LiveRecheck(th Thresholds, refresh time.Duration, now func() t
 // FinishedNote marks, in Apply's log, a removal that git abandoned and Apply finished.
 const FinishedNote = "finished after git stopped partway"
 
+// WrittenNote and NothingWrittenNote open what Apply's log says of a removal git
+// abandoned: the files something else wrote into the folder while git was deleting it.
+// Git gives up at the first directory it has emptied and still cannot remove. A file
+// written meanwhile is one way that happens, and its name points at who wrote it.
+const (
+	WrittenNote        = "written during the removal: "
+	NothingWrittenNote = "nothing was written during the removal"
+)
+
+// writtenSince says which files under root were written at or after began, naming the
+// first few. Directories are not counted: deleting their entries is a write too.
+func writtenSince(root string, began time.Time) string {
+	const shown = 5
+	var names []string
+	more := 0
+	filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil // gone meanwhile, or unreadable: nothing to say of it
+		}
+		if fi, err := d.Info(); err != nil || fi.ModTime().Before(began) {
+			return nil
+		}
+		if len(names) == shown {
+			more++
+			return nil
+		}
+		rel, _ := filepath.Rel(root, p)
+		names = append(names, rel)
+		return nil
+	})
+	switch {
+	case len(names) == 0:
+		return NothingWrittenNote
+	case more > 0:
+		return fmt.Sprintf("%s%s and %d more", WrittenNote, strings.Join(names, ", "), more)
+	}
+	return WrittenNote + strings.Join(names, ", ")
+}
+
 // ErrCheckout is RemoveLeftover's refusal: the folder is, or is again, a checkout.
 var ErrCheckout = errors.New("it is a checkout again")
 
@@ -187,12 +226,17 @@ func (a Applier) Apply(steps []Step, recheck Recheck, log io.Writer) (skipped, f
 		}
 		for n, c := range st.Cmds() {
 			fmt.Fprintf(log, "[%d/%d] %s\n", i+1, len(steps), strings.Join(c, " "))
+			began := time.Now()
 			out, err := run(c)
 			if err == nil {
 				continue
 			}
 			said := fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out)))
 			if n == 0 && checkout {
+				if _, err := os.Lstat(filepath.Join(st.Path, ".git")); err != nil {
+					// Git got as far as deleting: say what got in its way before it goes.
+					said += "; " + writtenSince(st.Path, began)
+				}
 				switch left := RemoveLeftover(st.Repo, st.Path); {
 				case left == nil:
 					fmt.Fprintf(log, "  %s (%s)\n", FinishedNote, said)

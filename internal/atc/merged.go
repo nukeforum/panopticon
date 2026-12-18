@@ -326,7 +326,24 @@ func (g gitRemover) take(s *wtstatus.Scanner, f wtstatus.Facts, verdict wtstatus
 		return mergedWaiting, last
 	}
 	if finished {
-		return mergedRemoved, wtstatus.FinishedNote
+		return mergedRemoved, wtstatus.FinishedNote + written(log.String())
 	}
 	return mergedRemoved, verdict.Reason
+}
+
+// written is what the clean-up's log says was written into a folder while git was
+// deleting it, as a clause to follow the finished note. "" when the log does not say.
+func written(log string) string {
+	for _, line := range strings.Split(log, "\n") {
+		if !strings.Contains(line, wtstatus.FinishedNote) {
+			continue
+		}
+		if at := strings.Index(line, wtstatus.WrittenNote); at >= 0 {
+			return "; " + strings.TrimSuffix(strings.TrimSpace(line[at:]), ")")
+		}
+		if strings.Contains(line, wtstatus.NothingWrittenNote) {
+			return "; " + wtstatus.NothingWrittenNote
+		}
+	}
+	return ""
 }
