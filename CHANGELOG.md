@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## 2026-12-18
 
 ### Fixed
+- Jobs: a job session launched while Claude Code's autoupdate was
+  reinstalling claude ended at once with exit 127, and the job was failed.
+  Such a session (exit 127 or 126 within 10 s, no status reported) is now
+  launched again about every second, for up to a minute, on the Rex and the
+  built-in hosts. (`eb61ce1`, #101)
 - Jobs: a CI job's opening message told the session to retry a flaky build
   "with the Buildkite MCP tools", which sessions here do not have. It now
   says to retry when one of the session's tools can and, when none can, to
