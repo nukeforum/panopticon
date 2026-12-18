@@ -219,6 +219,7 @@ func (m Model) buildFrame() (header, body []string, cursorRows []int) {
 		worktrees:      m.worktrees,
 		wtStatus:       m.wtStatus,
 		leaseWaits:     m.leaseWaits,
+		stalls:         m.stalls,
 	})
 }
 
@@ -499,6 +500,7 @@ func (m Model) helpPanel(budget int) []string {
 	for _, ln := range strings.Split(core.KeyBlock, "\n") {
 		inner = append(inner, core.WrapWidth(ln, innerW)...)
 	}
+	inner = append(inner, core.WrapWidth(stallLegend, innerW)...)
 	return renderPanel(color, "Key Bindings & Legend", selfTitleStyle, selfBorderStyle, inner, innerW)
 }
 

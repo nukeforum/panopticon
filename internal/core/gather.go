@@ -294,6 +294,10 @@ func (a *App) gatherSelf(ts, me string, now time.Time, deny map[string]bool) ([]
 		}
 		f := selfFact(d.pr, d.comments, d.reviews, me, now, deny)
 		f.WaitingFeedback = waiting[n]
+		if d.stall != nil {
+			d.stall.Author = me // the SELF list is author:@me
+			f.Stall = d.stall
+		}
 		idx[n] = len(out)
 		out = append(out, f)
 	}
@@ -480,11 +484,55 @@ type ghCheck struct {
 	Context    string `json:"context"`
 	DetailsURL string `json:"detailsUrl"` // CheckRun build link (Buildkite)
 	TargetURL  string `json:"targetUrl"`  // StatusContext build link (Buildkite)
+	// CompletedAt (CheckRun) and CreatedAt (StatusContext) date the result, for stall
+	// detection's "CI green since". Only the batched GraphQL path fetches them.
+	CompletedAt string `json:"completedAt"`
+	CreatedAt   string `json:"createdAt"`
 }
 
 type ghReview struct {
 	Author      ghAuthor `json:"author"`
 	SubmittedAt string   `json:"submittedAt"`
+	State       string   `json:"state"`  // batched GraphQL path only (stall detection)
+	Commit      *ghOID   `json:"commit"` // batched GraphQL path only (stall detection)
+}
+
+type ghOID struct {
+	OID string `json:"oid"`
+}
+
+// ghThreadComment is one fetched comment of a review thread (the newest 10). ReplyTo is
+// the comment it answers: GitHub threads every reply to the thread's first comment, so
+// ReplyTo's author is the thread's opener even when the first comment wasn't fetched.
+type ghThreadComment struct {
+	Author    ghAuthor `json:"author"`
+	CreatedAt string   `json:"createdAt"`
+	ReplyTo   *struct {
+		Author ghAuthor `json:"author"`
+	} `json:"replyTo"`
+}
+
+// ghThread is one review thread of the SELF batched query.
+type ghThread struct {
+	IsResolved bool `json:"isResolved"`
+	IsOutdated bool `json:"isOutdated"`
+	Comments   struct {
+		Nodes []ghThreadComment `json:"nodes"`
+	} `json:"comments"`
+}
+
+// opener is who started the thread: the author of the comment the oldest fetched one
+// replies to, or of the oldest fetched one itself when it is the first. ok is false for
+// a thread with no comments fetched.
+func (t ghThread) opener() (ghAuthor, bool) {
+	cs := t.Comments.Nodes
+	if len(cs) == 0 {
+		return ghAuthor{}, false
+	}
+	if cs[0].ReplyTo != nil {
+		return cs[0].ReplyTo.Author, true
+	}
+	return cs[0].Author, true
 }
 
 type ghComment struct {
@@ -601,9 +649,10 @@ func selfFact(p ghSelfPR, comments, reviews int, me string, now time.Time, deny 
 
 // selfDetail is one PR's parsed batched-GraphQL detail.
 type selfDetail struct {
-	pr                ghSelfPR // latest-page nodes in gh pr view shape
-	comments, reviews int      // totalCounts
-	moreChecks        bool     // check rollup overflowed its page → refetch via gh pr view
+	pr                ghSelfPR    // latest-page nodes in gh pr view shape
+	comments, reviews int         // totalCounts
+	moreChecks        bool        // check rollup overflowed its page → refetch via gh pr view
+	stall             *StallInput // stall detection's extra input (Author is set by gatherSelf)
 }
 
 // ghSelfDetailResp is the detail half of the SELF batched query response (the
@@ -623,10 +672,18 @@ type ghSelfDetailResp struct {
 			ID               string `json:"id"`
 			HeadRefOid       string `json:"headRefOid"`
 			IsInMergeQueue   bool   `json:"isInMergeQueue"`
-			Commits          struct {
+			ReviewThreads    struct {
+				Nodes []ghThread `json:"nodes"`
+			} `json:"reviewThreads"`
+			LatestOpinionatedReviews struct {
+				Nodes []ghReview `json:"nodes"`
+			} `json:"latestOpinionatedReviews"`
+			Commits struct {
 				Nodes []struct {
 					Commit struct {
+						CommittedDate     string `json:"committedDate"`
 						StatusCheckRollup *struct {
+							State    string `json:"state"`
 							Contexts struct {
 								PageInfo struct {
 									HasNextPage bool `json:"hasNextPage"`
@@ -646,6 +703,9 @@ type ghSelfDetailResp struct {
 				Nodes      []ghComment `json:"nodes"`
 			} `json:"comments"`
 		} `json:"pullRequest"`
+		DefaultBranchRef *struct {
+			Name string `json:"name"`
+		} `json:"defaultBranchRef"`
 	} `json:"data"`
 }
 
@@ -672,12 +732,34 @@ func parseSelfDetails(raw []byte) (map[int]selfDetail, error) {
 			comments: pr.Comments.TotalCount,
 			reviews:  pr.Reviews.TotalCount,
 		}
+		st := &StallInput{ChecksComplete: true}
+		if node.DefaultBranchRef != nil {
+			st.DefaultBranch = node.DefaultBranchRef.Name
+		}
 		for _, c := range pr.Commits.Nodes {
+			st.CommittedAt = parseStallTime(c.Commit.CommittedDate)
 			if r := c.Commit.StatusCheckRollup; r != nil {
 				d.pr.StatusCheckRollup = append(d.pr.StatusCheckRollup, r.Contexts.Nodes...)
 				d.moreChecks = d.moreChecks || r.Contexts.PageInfo.HasNextPage
+				st.Rollup = r.State
+				st.ChecksComplete = !r.Contexts.PageInfo.HasNextPage
+				for _, x := range r.Contexts.Nodes {
+					if x.Typename == "StatusContext" {
+						st.Checks = append(st.Checks, StallCheck{Name: x.Context, Result: x.State, Done: parseStallTime(x.CreatedAt)})
+					} else {
+						st.Checks = append(st.Checks, StallCheck{Name: x.Name, Status: x.Status, Result: x.Conclusion, Done: parseStallTime(x.CompletedAt)})
+					}
+				}
 			}
 		}
+		st.Reviews, st.Opinions = stallReviews(pr.Reviews.Nodes), stallReviews(pr.LatestOpinionatedReviews.Nodes)
+		for _, t := range pr.ReviewThreads.Nodes {
+			st.Threads = append(st.Threads, stallThread(t))
+		}
+		for _, c := range pr.Comments.Nodes {
+			st.Comments = append(st.Comments, StallEvent{Author: stallLogin(c.Author), At: parseStallTime(c.CreatedAt)})
+		}
+		d.stall = st
 		out[pr.Number] = d
 	}
 	return out, nil
@@ -760,15 +842,7 @@ type ghSelfGraphQLResp struct {
 	Data map[string]struct {
 		PullRequest struct {
 			ReviewThreads struct {
-				Nodes []struct {
-					IsResolved bool `json:"isResolved"`
-					IsOutdated bool `json:"isOutdated"`
-					Comments   struct {
-						Nodes []struct {
-							Author ghAuthor `json:"author"`
-						} `json:"nodes"`
-					} `json:"comments"`
-				} `json:"nodes"`
+				Nodes []ghThread `json:"nodes"`
 			} `json:"reviewThreads"`
 			Commits struct {
 				Nodes []struct {
@@ -820,11 +894,8 @@ func parseSelfGraphQL(raw []byte, deny map[string]bool, me string) (map[int]bool
 			if th.IsResolved || th.IsOutdated {
 				continue
 			}
-			var login, typ string
-			if len(th.Comments.Nodes) > 0 {
-				login = th.Comments.Nodes[0].Author.Login
-				typ = th.Comments.Nodes[0].Author.Typename
-			}
+			op, _ := th.opener()
+			login, typ := op.Login, op.Typename
 			if login != me && !isBot(login, typ, deny) {
 				waiting = true
 				break
@@ -868,10 +939,11 @@ func buildSelfGraphQL(owner, name string, numbers []int) string {
 	for _, n := range numbers {
 		sb.WriteString(fmt.Sprintf(
 			`sf%d: repository(owner:%q,name:%q){pullRequest(number:%d){number title url headRefName baseRefName isDraft reviewDecision mergeStateStatus updatedAt id headRefOid isInMergeQueue `+
-				`reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}} `+
-				`commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}} `+
-				`reviews(last:100){totalCount nodes{author{login __typename} submittedAt}} `+
-				`comments(last:100){totalCount nodes{author{login __typename} createdAt}}}} `,
+				`reviewThreads(first:100){nodes{isResolved isOutdated comments(last:10){nodes{author{login __typename} createdAt replyTo{author{login __typename}}}}}} `+
+				`commits(last:1){nodes{commit{committedDate statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion detailsUrl completedAt} ... on StatusContext{context state targetUrl createdAt}}}}}}} `+
+				`reviews(last:100){totalCount nodes{author{login __typename} submittedAt state commit{oid}}} `+
+				`latestOpinionatedReviews(first:100){nodes{author{login __typename} submittedAt state commit{oid}}} `+
+				`comments(last:100){totalCount nodes{author{login __typename} createdAt}}} defaultBranchRef{name}} `,
 			n, owner, name, n))
 	}
 	sb.WriteString("}")
@@ -912,4 +984,51 @@ func strOrNil(s string) *string {
 	}
 	v := s
 	return &v
+}
+
+// ---- stall detection input (see stall.go) ---------------------------------
+
+// stallLogin is a login as stall detection compares it: a deleted account (a null
+// author, decoded as "") is "ghost", as GitHub shows it.
+func stallLogin(a ghAuthor) string {
+	if a.Login == "" {
+		return "ghost"
+	}
+	return a.Login
+}
+
+// parseStallTime reads a GitHub timestamp; an empty or bad one is the zero time.
+func parseStallTime(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339, s)
+	return t
+}
+
+func stallReviews(rs []ghReview) []StallReview {
+	var out []StallReview
+	for _, r := range rs {
+		oid := ""
+		if r.Commit != nil {
+			oid = r.Commit.OID
+		}
+		out = append(out, StallReview{Author: stallLogin(r.Author), State: r.State, CommitOID: oid, At: parseStallTime(r.SubmittedAt)})
+	}
+	return out
+}
+
+// stallThread reads a review thread as stall detection sees it: its opener, its newest
+// comment, and whether anyone but the opener wrote one of the comments fetched.
+func stallThread(t ghThread) StallThread {
+	th := StallThread{Resolved: t.IsResolved}
+	op, ok := t.opener()
+	if !ok {
+		return th
+	}
+	th.Opener = stallLogin(op)
+	cs := t.Comments.Nodes
+	last := cs[len(cs)-1]
+	th.LastAuthor, th.LastAt = stallLogin(last.Author), parseStallTime(last.CreatedAt)
+	for _, c := range cs {
+		th.Replied = th.Replied || stallLogin(c.Author) != th.Opener
+	}
+	return th
 }

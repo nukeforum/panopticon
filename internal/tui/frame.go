@@ -415,6 +415,9 @@ type frameInput struct {
 	// leaseWaits maps a SELF PR whose job is waiting for its leased worktree to the
 	// lease reason (Model.leaseWaits).
 	leaseWaits map[int]string
+
+	// stalls is the last gather's stall verdict per SELF PR (Model.stalls).
+	stalls map[int]core.StallVerdict
 }
 
 // sectionName is the human title of an accordion section (shared by the collapsed
@@ -642,6 +645,7 @@ func selfPanel(a *core.App, in frameInput, innerW int) ([]string, []int) {
 		if j, ok := in.jobsByNum[r.Number]; ok {
 			rv += "  " + core.JobGlyph(j)
 		}
+		rv += stallBadge(in.stalls, r.Number)
 		rightVis[i] = rv
 		if w := core.DisplayWidth(rv); w > maxRightW {
 			maxRightW = w
@@ -690,6 +694,10 @@ func selfPanel(a *core.App, in frameInput, innerW int) ([]string, []int) {
 		// Second line: the worktree directory for the PR's branch, dimmed. Always shown;
 		// "(no worktree)" when the branch has no checked-out worktree (or none is resolvable).
 		self = append(self, selfWorktreeLine(a, r, in.worktrees, in.wtStatus, in.leaseWaits, subIndent, innerW))
+		// Third line, only on a stalled PR: why it may be held.
+		if l, ok := selfStallLine(a, in.stalls, r.Number, subIndent, innerW); ok {
+			self = append(self, l)
+		}
 	}
 	if len(rm.Table1) == 0 {
 		self = append(self, " (no open SELF PRs)")

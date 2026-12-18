@@ -32,6 +32,9 @@ type PRFact struct {
 	NodeID                 string     `json:"id,omitempty"`           // GraphQL node id (SELF PRs) — the enqueue mutation's target
 	HeadOid                string     `json:"headOid,omitempty"`      // headRefOid (SELF PRs) — pins the commit an enqueue was decided on
 	InMergeQueue           bool       `json:"inMergeQueue,omitempty"` // isInMergeQueue (SELF PRs)
+	// Stall is what stall detection needs beyond the fields above (SELF PRs; see
+	// stall.go). nil on OTHERS PRs and on collect-cmd facts that carry none.
+	Stall *StallInput `json:"stall,omitempty"`
 }
 
 // CheckRef is a failing status check and the build URL to triage it.

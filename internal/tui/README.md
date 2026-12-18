@@ -47,7 +47,7 @@ disclosure + an unseen `(N new)` badge), and at most **one** of them is
 **expanded** at a time — so SELF's rows and one expanded collapsible's rows
 show together.
 
-Each **SELF PR row is two lines**: the checkbox + title + status cluster on
+Each **SELF PR row is two lines** (three when [stalled](#stalled-indicator)): the checkbox + title + status cluster on
 the first, and a **dimmed second line showing the local worktree directory**
 for the PR's branch — resolved each tick from `git worktree list` in the
 configured clone (`PANOPTICON_CLONE` / `--clone` / the settings-screen
@@ -64,6 +64,21 @@ state is replaced by `· busy, job waits: in use by session android-c9` (or,
 where ATC is not in use, `process cwd: 812:claude`). The
 classification runs separately because `git status` in a large repo's
 worktrees takes seconds, and the PR refresh shouldn't wait for it.
+
+### Stalled indicator
+
+A SELF PR the last gather found **stalled** (green, approved, still not
+mergeable and quiet for 1h; see [../core/stalled.md](../core/stalled.md)) gets
+`⌛ stalled <idle>` at the end of its status cluster and a **third, amber
+line** under the worktree line: `stalled: <reason>; <reason>…`, with `(held
+only by scripts and review bots)` when nothing waits on a person, truncated to
+the panel width. A PR that isn't stalled has neither. Both come from
+`core.StallBadge` / `core.StallDetail` (the decision lives in core; this
+package only places them, in `stall.go`). The verdicts are computed with the
+gather, off the UI thread, together with the stall-ticket upkeep when that
+setting is on; a failed upkeep, or a `stalled.json` that couldn't be written,
+shows on the status line. A failed gather keeps the last verdicts, like the
+rest of the table. The help overlay's legend explains the glyph.
 
 **Two-level cursor.** In **SECTION focus** (no collapsible open) `↑`/`↓`
 (`k`/`j`) move the section highlight and `→`/`enter` enters **ROW focus** on
@@ -156,6 +171,7 @@ one-to-two sentence explanation of the currently-selected setting.
 | `review model` | enum | `fable` → `opus` (default) → `sonnet` → `haiku`, for [re-review](../core/jobs.md#re-review-of-others-prs-kindreview) sessions on others' PRs only; set apart from `model` (`PANOPTICON_REVIEW_MODEL` / `config.json` `reviewModel`). There is no `default` step: unset means `opus` |
 | `tickets` | enum | `off` → each compiled-in provider → `exec` (when `config.json` names a program): the [ticketing provider](../../ticketing/README.md) merged SELF PRs are reported to. Switching cancels the old one's running work and starts the new one; the choice is saved in `config.json` `ticketing.provider` |
 | `auto-queue` | toggle | on (default) / off — add approved, unblocked SELF PRs that target the base branch (`config.json` `baseBranch`, default `main`) to the merge queue. See [Merge queue for approved PRs](../core/mergequeue.md) |
+| `stall tickets` | toggle | off (default) / on — keep one agentbus ticket per [stalled](../core/stalled.md#stall-tickets) SELF PR: filed when it stalls, closed when it stops. Takes effect at the next gather (`config.json` `stallTickets`, `PANOPTICON_STALL_TICKETS`). The ⌛ indicator shows either way |
 | `color` | toggle | on / off (affects rendering at once) |
 | `notifications` | toggle | on / off |
 | `padding` | numeric | step ±1, clamp `≥0` (affects rendering at once) |
@@ -399,6 +415,7 @@ queueflow.go  per-tick auto-enqueue (in-flight dedupe, attempt log prune/record,
 settings.go   settings overlay (keys, apply, persist, panel) + clone prompt
 view.go       View/render/frame assembly, padding, scrolling, help + error panels
 wtstatus.go   SELF-row worktree states: worktreeStatusCmd/Msg, classifySelfWorktrees, line suffix
+stall.go      the stalled indicator on SELF rows (badge suffix, reasons line, help legend line) and the stall work's status-line note
 frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and tickets header indicators, inline job glyph on SELF rows, ✋ held marker, shared prStatusLine)
 mux.go        the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
 host.go       jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)

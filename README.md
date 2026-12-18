@@ -59,6 +59,7 @@ panopticon poll  [--repo owner/name] [--debug]
 panopticon stop
 panopticon jobs
 panopticon cancel <n>
+panopticon stalled [--json]
 panopticon worktrees [--repo PATH]... [--state STATE]... [--json] [--no-gh]
 panopticon worktrees --gc [--gc-states merged,dead,dangling] [--apply] [--progress]
 panopticon atc [status | emulators | disk | cleanup [--apply] | serve | ...]
@@ -71,6 +72,7 @@ panopticon atc [status | emulators | disk | cleanup [--apply] | serve | ...]
 | `poll` | Gathers once, prints markdown tables to stdout, and notifies. For cron. |
 | `stop` | Removes the cron entry. |
 | `jobs` / `cancel <n>` | Lists remediation jobs, or cancels one (through a running `watch` if there is one). |
+| `stalled` | Lists your stalled PRs and why, from the last gather. Read-only. `--json` for scripts. |
 | `worktrees` | Sorts every git worktree into a state and cleans up the finished ones. |
 | `atc` | Air traffic control for the Claude Code sessions on this machine. `panopticon atc help` lists its commands. |
 
@@ -88,13 +90,15 @@ corrupt-file rules, is in [internal/core/README.md](internal/core/README.md#comm
 | Review-beg | Flag PRs and Panopticon drafts a daily Slack review request. Nothing posts until you accept it | [internal/core/beg.md](internal/core/beg.md) |
 | Tickets on merge | Reports each merged PR to a ticketing provider, compiled in or side-loaded, and shows its items in the `J` panel. This repo ships none | [ticketing](ticketing/README.md) |
 | Merge queue | Adds approved, clean PRs that target the base branch to the merge queue | [internal/core/mergequeue.md](internal/core/mergequeue.md) |
+| Stalled PRs | Marks your PRs that are green and approved but still not merging after an hour of quiet, with the reasons (threads waiting, a change request, a review bot behind the head, behind base, stacked …). Red CI, conflicts and the merge queue never count. With the stall-tickets setting on (off by default), keeps one agentbus ticket per stalled PR, as agentbus's prstall did | [internal/core/stalled.md](internal/core/stalled.md) |
 | Worktree status | Sorts worktrees into dangling, in-use, wip, merged, dead or parked, and removes the finished ones | [internal/wtstatus](internal/wtstatus/README.md) |
 | ATC | Keeps concurrent Claude Code sessions out of each other's way: one session per worktree and per emulator, a limit on concurrent Gradle builds, emulator recycling, removal of merged PRs' worktrees, and a hold on builds when the disk is nearly full. [Plugins](#plugins) teach it about your own tools | [internal/atc](internal/atc/README.md) |
 
 You can pause the automated parts. Press `h` on a PR to hold it, which
 stops jobs and merge-queue adds for that PR. Drafts are held automatically.
 Re-review, the merge queue and remediation (`autofix off`) can each be
-turned off in the settings screen (`s` in `watch`).
+turned off in the settings screen (`s` in `watch`), and the stall tickets
+turned on there.
 
 ### Rex
 
@@ -280,6 +284,7 @@ likely to want:
 | `PANOPTICON_CLONE` | — | Local clone: used for worktree paths and as the session cwd |
 | `PANOPTICON_MAX_JOBS` | `2` | Concurrent job sessions |
 | `PANOPTICON_NOTIFY` | `1` | `0` prints notifications instead of sending them |
+| `PANOPTICON_STALL_TICKETS` | `0` | `1` keeps one agentbus ticket per stalled PR |
 
 All fields and variables: [internal/core/README.md § Configuration](internal/core/README.md#configuration).
 

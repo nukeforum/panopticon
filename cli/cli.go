@@ -28,6 +28,7 @@ import (
 	"os"
 	"strings"
 
+	"panopticon/internal/agentbus"
 	"panopticon/internal/atc"
 	"panopticon/internal/core"
 	"panopticon/internal/tui"
@@ -60,6 +61,7 @@ Usage:
   panopticon stop
   panopticon jobs                 list auto-remediation jobs
   panopticon cancel  <n>          cancel a job (a running watch applies it + stops its session)
+  panopticon stalled [--json]     your stalled PRs and why, from the last gather (read-only)
   panopticon worktrees [--gc [--apply]] ...
                                   classify every worktree (in-use, wip, merged, dead,
                                   dangling, parked) and clean up finished ones; also
@@ -89,7 +91,8 @@ Modes:
           the local worktree directory for the PR's branch (from 'git worktree list' in
           --clone/PANOPTICON_CLONE, matched by headRefName; '(no worktree)' when none / no
           clone), followed once scanned by its worktree state ('· in-use: …', '· wip: …',
-          '· parked'; see 'panopticon worktrees -h'). The other two are an ACCORDION —
+          '· parked'; see 'panopticon worktrees -h'); a stalled PR adds a third, amber line
+          with its reasons (see Stalled PRs below). The other two are an ACCORDION —
           each collapses to a one-line title bar (a ▸ disclosure + an unseen '(N new)'
           badge), and at most ONE of them is expanded (a
           full panel with a ▾ disclosure and a row cursor) at a time; so SELF's rows and one
@@ -143,9 +146,9 @@ returns to the Tracker tab (sessions keep running); quitting panopticon kills th
 Settings (s): a full-screen overlay of editable runtime preferences — interval,
 autofix, beg-send, max jobs, model (claude --model for job sessions), auto-review
 (on | off), review model, tickets (the ticketing provider: off, a compiled-in one, or
-exec), auto-queue (on | off), color, notifications, padding, clone (the local clone read
-for SELF worktree dirs; repo is shown read-only), and then the active ticketing
-provider's own settings, if it has any. ↑/↓ (k/j) move the
+exec), auto-queue (on | off), stall tickets (on | off), color, notifications, padding,
+clone (the local clone read for SELF worktree dirs; repo is shown read-only), and then
+the active ticketing provider's own settings, if it has any. ↑/↓ (k/j) move the
 selection; ←/→ (or enter) change the selected value (enums cycle, toggles flip,
 numerics step; clone opens a text editor — →/enter, type a path, Enter to save, empty
 to disable, Esc to cancel). Every change applies to the live app
@@ -196,6 +199,21 @@ enqueue is pinned to the head commit it was judged on, and that commit is not se
 (a PR GitHub drops from the queue waits for a new push; a failed attempt is retried after
 30m). The auto-queue setting (PANOPTICON_AUTOQUEUE=0) turns it off. Attempts persist in
 $PANOPTICON_DIR/queue.json. poll does not enqueue.
+
+Stalled PRs: each gather judges your open PRs for a stall: every check on the head
+green, a person's approval standing, GitHub still not merging it (BLOCKED or BEHIND),
+and quiet (no commit, comment, review or thread reply) for 1h since the later of CI
+finishing and the last activity. Pipeline issues never count: red CI, a merge conflict
+(DIRTY) and the merge queue are panopticon's own (ci and rebase jobs, auto-queue). A
+stalled SELF row shows '⌛ stalled <idle>' and a line with the reasons (threads waiting
+on you or a reviewer, a change request, a script report, a review bot behind the head,
+behind its base, stacked, or quiet with no visible cause). 'panopticon stalled [--json]'
+lists them from $PANOPTICON_DIR/stalled.json. The stall-tickets setting
+(PANOPTICON_STALL_TICKETS=1; default off) also keeps one agentbus ticket per stalled PR
+(component pr-stalled, labelled with its reasons, announced on #pr-stalled), closes it
+as soon as the PR stops being stalled or merges or closes, and files a new one if it
+stalls again. It runs the agentbus CLI (PANOPTICON_AGENTBUS, else agentbus on PATH) and
+needs its service commands.
   poll    One-shot for cron/logging: gather -> render -> notify -> persist. Silent on
           steady state. Remediation jobs are interactive muxed sessions (watch only), so
           poll dispatches none. Records merged SELF PRs with the ticketing provider
@@ -256,6 +274,7 @@ PANOPTICON_BOT_LOGINS) and GraphQL __typename==Bot.
 Env: PANOPTICON_DIR, PANOPTICON_REPO, PANOPTICON_GH, PANOPTICON_BOT_LOGINS,
      PANOPTICON_AUTOFIX, PANOPTICON_CLONE, PANOPTICON_WORKTREE_DIR,
      PANOPTICON_MAX_JOBS, PANOPTICON_FIX_MODEL, PANOPTICON_REVIEW_MODEL, PANOPTICON_AUTOREVIEW,
+     PANOPTICON_STALL_TICKETS, PANOPTICON_AGENTBUS,
      PANOPTICON_BEG_SEND (direct [default] | draft), PANOPTICON_TODAY (YYYY-MM-DD
      "today" override for beg guards), PANOPTICON_MUX_CMD / PANOPTICON_BEG_CMD (test seams),
      PANOPTICON_COLLECT_CMD (facts-JSON override / test seam),
@@ -315,6 +334,8 @@ func Main() {
 	}
 
 	a := core.NewApp(isTerminal(os.Stdout), false)
+	// Stall tickets live on agentbus, through its CLI; core knows only the interface.
+	a.StallStore = agentbus.New(agentbus.Bin())
 	if a.NotifierErr != nil {
 		fmt.Fprintf(os.Stderr, "panopticon: %s\n", a.NotifierErr.Error())
 		os.Exit(1)
@@ -341,8 +362,10 @@ func Main() {
 		code = a.RunJobsList(rest)
 	case "cancel":
 		code = a.RunCancel(rest)
+	case "stalled":
+		code = a.RunStalled(rest)
 	default:
-		fmt.Fprintf(os.Stderr, "panopticon: unknown mode '%s' (expected: start | watch | poll | stop | jobs | cancel <n> | worktrees | atc)\n", mode)
+		fmt.Fprintf(os.Stderr, "panopticon: unknown mode '%s' (expected: start | watch | poll | stop | jobs | cancel <n> | stalled | worktrees | atc)\n", mode)
 		code = 1
 	}
 	os.Exit(code)

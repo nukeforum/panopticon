@@ -12,6 +12,7 @@ Feature docs in this directory:
 - [beg.md](beg.md) — Slack review requests
 - [../../ticketing/README.md](../../ticketing/README.md) — the ticketing provider merged PRs are reported to
 - [mergequeue.md](mergequeue.md) — adding approved PRs to the merge queue
+- [stalled.md](stalled.md) — stalled PRs, `panopticon stalled`, and the stall tickets
 
 The `watch` dashboard that drives these is documented in
 [../tui/README.md](../tui/README.md).
@@ -36,6 +37,7 @@ panopticon poll  [--repo owner/name] [--debug]
 panopticon stop
 panopticon jobs
 panopticon cancel <n>
+panopticon stalled [--json]
 panopticon worktrees [--repo PATH]... [--state STATE]... [--json] [--no-gh]
 panopticon worktrees --gc [--gc-states merged,dead,dangling] [--apply]
 panopticon --help
@@ -72,7 +74,10 @@ panopticon --help
   `poll` or `watch` records it first. `state.json` is saved either way, so the
   merge is not detected or notified again. Only if the queue can't be written
   either is `state.json` left as it was, so the next poll detects the merge
-  again.
+  again. Like `watch`, it then judges the SELF PRs for a stall, writes
+  `stalled.json` and, with the stall-tickets setting on, keeps the stall
+  tickets ([stalled.md](stalled.md)); a failed upkeep is reported on stderr
+  and doesn't change the exit status.
 - **`stop`** — remove any `# panopticon-watch`-marked cron entry (or say
   how). A foreground `watch` is stopped with Ctrl-C.
 - **`jobs`** — list remediation jobs from `jobs.json` (state + a one-line
@@ -85,6 +90,8 @@ panopticon --help
   `cancel` waits up to 5s for that, exiting non-zero if it isn't applied
   (the request stays queued). Behind a short-lived `poll`/`start` it waits
   up to 30s for the lock.
+- **`stalled [--json]`** — the stalled SELF PRs and their reasons from the
+  last gather's `stalled.json`; read-only, no lock. See [stalled.md](stalled.md).
 - **`worktrees`** — classify every git worktree and optionally clean up the
   finished ones; see [../wtstatus](../wtstatus/README.md). It needs none of
   the PR-watcher setup: no pinned repo, no lock, and `gh` only for PR lookups
@@ -95,7 +102,7 @@ panopticon --help
 process exits, however it exits). A second one refuses to run and names the
 holder (`another panopticon is running (watch, pid N)`), so two writers can't
 clobber `state.json` / `jobs.json`, double-fire notifications, or (two
-watches) double-dispatch job sessions. `jobs` is read-only and takes no lock.
+watches) double-dispatch job sessions. `jobs` and `stalled` are read-only and take no lock.
 
 **Corrupt files stop the run.** A missing `state.json` / `config.json` /
 `jobs.json` / `beg.json` / `holds.json` / `dropped.json` /
@@ -104,7 +111,8 @@ unparseable* makes `start`, `poll`, `watch`, `jobs` and `cancel` refuse to run,
 naming the file. Read as empty, a corrupt `state.json` would make every PR look
 new (a notification flood) and lose merged/closed tracking, and the next save
 would destroy the evidence. Repair the file, or `mv` it aside to start that file
-fresh.
+fresh. `stalled.json` is not one of these: every gather rewrites it whole, so
+only `panopticon stalled` reads it, and fails on a corrupt one.
 
 If `watch`/`poll` cannot resolve a repo they fail fast and gather nothing:
 `panopticon: no repo configured — run 'panopticon start [--repo owner/name]' first`.
@@ -144,13 +152,24 @@ EligibleJobs() → dispatch                              — watch only
   aliased block per PR:
   ```
   sf<N>: repository(owner,name){pullRequest(number:N){
-    number title url headRefName baseRefName isDraft reviewDecision mergeStateStatus updatedAt
-    reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}}
-    commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100){pageInfo{hasNextPage}
-      nodes{__typename ...on CheckRun{name status conclusion detailsUrl} ...on StatusContext{context state targetUrl}}}}}}}
-    reviews(last:100){totalCount nodes{author{login __typename} submittedAt}}
-    comments(last:100){totalCount nodes{author{login __typename} createdAt}} }}
+    number title url headRefName baseRefName isDraft reviewDecision mergeStateStatus updatedAt id headRefOid isInMergeQueue
+    reviewThreads(first:100){nodes{isResolved isOutdated
+      comments(last:10){nodes{author{login __typename} createdAt replyTo{author{login __typename}}}}}}
+    commits(last:1){nodes{commit{committedDate statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage}
+      nodes{__typename ...on CheckRun{name status conclusion detailsUrl completedAt}
+                       ...on StatusContext{context state targetUrl createdAt}}}}}}}
+    reviews(last:100){totalCount nodes{author{login __typename} submittedAt state commit{oid}}}
+    latestOpinionatedReviews(first:100){nodes{author{login __typename} submittedAt state commit{oid}}}
+    comments(last:100){totalCount nodes{author{login __typename} createdAt}} }
+    defaultBranchRef{name} }
   ```
+  The rollup `state`, the check and review dates and commits, the threads'
+  newest 10 comments, `latestOpinionatedReviews` and `defaultBranchRef` feed
+  [stall detection](stalled.md) (`PRFact.stall`); they add one connection per
+  PR and no other rate-limit cost (see [stalled.md § GraphQL cost](stalled.md#graphql-cost)).
+  A thread's opener, for `waitingFeedback` as for stalls, is the author its
+  oldest fetched comment's `replyTo` names, or that comment's own author when
+  it is the first.
   The batch size was measured against GitHub on 88 open PRs: 10/query ≈ 4s,
   25/query ≈ 6s, 50/query timed out, and all 88 in one query returned partial
   data with resource-limit errors. A PR whose check rollup has a second page
@@ -217,7 +236,10 @@ carries `__typename`/`status`/`conclusion`/`name`/`detailsUrl`, a
 StatusContext carries `__typename`/`state`/`context`/`targetUrl` (no
 status/conclusion) — the GraphQL author nodes carry `__typename`
 ("Bot"/"User"), and `pullRequest.reviewThreads.nodes` carry
-`isResolved`/`isOutdated` plus the first comment's author.
+`isResolved`/`isOutdated` plus their comments. (The stall fields above,
+`replyTo` and `latestOpinionatedReviews` among them, are taken from prstall's
+query, which runs against the live API; they were not re-verified with this
+`gh`.)
 
 #### Bot detection
 
@@ -303,6 +325,7 @@ built-in default.
 | `reviewModel` | string | `claude --model` for re-review sessions on OTHERS PRs (unset = `opus`; never falls back to `fixModel`) |
 | `autoReview` | bool\* | dispatch re-review jobs on OTHERS PRs (unset = on) |
 | `autoQueue` | bool\* | add approved, unblocked PRs that target `baseBranch` to the merge queue (unset = on) |
+| `stallTickets` | bool\* | keep one agentbus ticket per stalled SELF PR ([stalled.md](stalled.md)) (unset = **off**) |
 | `color` | bool\* | explicit color choice (unset = TTY-gated) |
 | `notify` | bool\* | explicit notifications choice (unset = on) |
 | `padding` | int\* | outer TUI gutter (unset = 2) |
@@ -342,7 +365,7 @@ unset.
 The settings-screen preferences this applies to are `PANOPTICON_AUTOFIX`,
 `PANOPTICON_BEG_SEND`, `PANOPTICON_MAX_JOBS`, `PANOPTICON_FIX_MODEL`,
 `PANOPTICON_REVIEW_MODEL`, `PANOPTICON_AUTOREVIEW`,
-`PANOPTICON_AUTOQUEUE`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`,
+`PANOPTICON_AUTOQUEUE`, `PANOPTICON_STALL_TICKETS`, `PANOPTICON_COLOR`, `PANOPTICON_NOTIFY`,
 `PANOPTICON_PADDING`, plus the interval.
 
 ### Environment overrides
@@ -371,6 +394,8 @@ The settings-screen preferences this applies to are `PANOPTICON_AUTOFIX`,
 | `PANOPTICON_BEG_CMD` | Stub for the beg compose/send session (test seam): runs `bash -c <stub>` instead of `claude`. |
 | `PANOPTICON_AUTOREVIEW` | `0` = do not start re-review jobs on OTHERS PRs; any other non-empty value turns them on. Overrides the settings-screen `auto-review` row / `config.json` `autoReview`. Default on. |
 | `PANOPTICON_AUTOQUEUE` | `0` = do not add approved PRs to the merge queue; any other non-empty value turns it on. Overrides the settings-screen `auto-queue` row / `config.json` `autoQueue`. Default on. See [mergequeue.md](mergequeue.md). |
+| `PANOPTICON_STALL_TICKETS` | `0` = keep no stall tickets; any other non-empty value keeps them. Overrides the settings-screen `stall tickets` row / `config.json` `stallTickets`. Default off. See [stalled.md](stalled.md#stall-tickets). |
+| `PANOPTICON_AGENTBUS` | The agentbus binary the stall tickets run (default `agentbus` on `PATH`; also a test seam). |
 | `PANOPTICON_NOTIFY` | `0` = dry-run notifications. Default `1` (fire). |
 | `PANOPTICON_NOTIFIER` | Notification channel: `auto` (default: `rex` in a Rex terminal, else `terminal-notifier`, else `osascript`) \| `rex` \| `terminal-notifier` \| `osascript` \| `none`. See [Notifications](#notifications). Any other value is an error. |
 | `PANOPTICON_COLOR` | Bright-green changed rows / colored glyphs. Unset = auto (TTY on, pipe off); `1` forces on; `0` disables. |
@@ -472,6 +497,9 @@ mux.go          interactive muxed-session command builders (MuxCommandNew / MuxC
 beg.go          review-beg: beg.json store, NowDate seam, weekday/once-day guard, clock-trigger eligibility (ClockBatches), target batching, BegDraft, compose/send flow, auto-clear
 tickets.go      the ticketing bridge: MergedSelf, TicketPRs, the provider's Env, StartTicketing, RecordTickets and the tickets-pending.json queue (TicketQueue), poll's RecordMergedTickets, SaveTicketing, the legacy-key check
 mergequeue.go   merge queue for approved base-branch PRs: queueReady, queue.json attempt log, EligibleEnqueue, EnqueuePR (enqueuePullRequest pinned to the head commit)
+stall.go        stall detection (prstall's criteria): StallInput / StallPR, AssessStall, the reason codes, StallBadge / StallDetail
+stalltickets.go stall-ticket upkeep (prstall's run): StallTicketStore, SyncStallTickets, the ticket body and triage directive
+stalled.go      stalled.json, ProcessStalls (the per-gather hook), PRState, `panopticon stalled`
 chat.go         per-job Q&A transcript store (AppendChat), used by the beg send path
 jobs_cmd.go     jobs / cancel CLI subcommands + JobGlyph
 worktree.go     branch -> worktree path map and worktree leases (via wtstatus.ParsePorcelain / HoldersOf) + ~/home path abbreviation/expansion

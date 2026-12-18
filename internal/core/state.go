@@ -58,16 +58,17 @@ type Config struct {
 	IntervalSeconds int    `json:"intervalSeconds"`
 	Repo            string `json:"repo"`
 	ClonePath       string `json:"clonePath,omitempty"`
-	AutoFix         string `json:"autofix,omitempty"`     // off | confirm | auto
-	BegSend         string `json:"begSend,omitempty"`     // direct | draft
-	MaxJobs         int    `json:"maxJobs,omitempty"`     // >=1
-	Color           *bool  `json:"color,omitempty"`       // explicit color choice
-	Notify          *bool  `json:"notify,omitempty"`      // explicit notifications choice
-	Padding         *int   `json:"padding,omitempty"`     // outer gutter (>=0; 0 disables)
-	FixModel        string `json:"fixModel,omitempty"`    // claude --model for SELF job/beg sessions ("" = claude's default)
-	ReviewModel     string `json:"reviewModel,omitempty"` // claude --model for re-review sessions (unset = DefaultReviewModel)
-	AutoQueue       *bool  `json:"autoQueue,omitempty"`   // explicit auto-queue choice
-	AutoReview      *bool  `json:"autoReview,omitempty"`  // explicit auto-review choice
+	AutoFix         string `json:"autofix,omitempty"`      // off | confirm | auto
+	BegSend         string `json:"begSend,omitempty"`      // direct | draft
+	MaxJobs         int    `json:"maxJobs,omitempty"`      // >=1
+	Color           *bool  `json:"color,omitempty"`        // explicit color choice
+	Notify          *bool  `json:"notify,omitempty"`       // explicit notifications choice
+	Padding         *int   `json:"padding,omitempty"`      // outer gutter (>=0; 0 disables)
+	FixModel        string `json:"fixModel,omitempty"`     // claude --model for SELF job/beg sessions ("" = claude's default)
+	ReviewModel     string `json:"reviewModel,omitempty"`  // claude --model for re-review sessions (unset = DefaultReviewModel)
+	AutoQueue       *bool  `json:"autoQueue,omitempty"`    // explicit auto-queue choice
+	AutoReview      *bool  `json:"autoReview,omitempty"`   // explicit auto-review choice
+	StallTickets    *bool  `json:"stallTickets,omitempty"` // explicit stall-tickets choice (default off)
 
 	// Workflow settings: no settings-screen row and no env var; set in config.json.
 	BaseBranch string `json:"baseBranch,omitempty"` // integration branch (default DefaultBaseBranch)

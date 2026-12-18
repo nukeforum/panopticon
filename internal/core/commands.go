@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // CronMarker tags the cron line so `stop` can find and remove it.
@@ -183,12 +184,37 @@ func (a *App) RunPoll(args []string) int {
 			tickets.Why, tickets.Queued, a.TicketQueuePath)
 	}
 	_ = a.WriteState(rm)
+	a.reportStalls(a.ProcessStalls(facts, time.Now(), a.StallTickets))
 
 	a.reportBegEligible(rm)
 	if tickets.Queued > 0 {
 		return 1
 	}
 	return 0
+}
+
+// reportStalls prints poll's stall line: the stalled count and, when the stall-tickets
+// setting is on, the ticket upkeep's summary or failure. A failed upkeep wrote nothing
+// (it reads before it writes); the next poll or watch tries again.
+func (a *App) reportStalls(run StallRun) {
+	if run.WriteErr != nil {
+		fmt.Fprintf(a.Err, "panopticon: could not write %s: %v\n", a.StalledPath, run.WriteErr)
+	}
+	n := 0
+	for _, e := range run.Entries {
+		if e.Verdict.Stalled {
+			n++
+		}
+	}
+	if n > 0 {
+		fmt.Fprintf(a.Out, "\nStalled: %d PR(s) — 'panopticon stalled' lists them and why.\n", n)
+	}
+	switch {
+	case run.SyncErr != nil:
+		fmt.Fprintf(a.Err, "panopticon: stall tickets: %v — nothing changed, will retry\n", run.SyncErr)
+	case run.Report != nil && run.Report.Changed():
+		fmt.Fprintf(a.Out, "Stall tickets: %s\n", run.Report.Summary())
+	}
 }
 
 // reportBegEligible honors the clock trigger in the one-shot poll path. poll is a

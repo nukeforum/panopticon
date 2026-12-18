@@ -21,6 +21,7 @@ const (
 	setReviewModel
 	setTickets
 	setAutoQueue
+	setStallTickets
 	setColor
 	setNotify
 	setPadding
@@ -93,6 +94,8 @@ func (m *Model) applySetting(dir int) tea.Cmd {
 		return m.switchTickets(cycle(m.tickets.choice, m.app.Ticketing.Choices(), dir))
 	case setAutoQueue:
 		m.app.AutoQueue = !m.app.AutoQueue
+	case setStallTickets:
+		m.app.StallTickets = !m.app.StallTickets
 	case setColor:
 		m.app.Color = !m.app.Color
 	case setNotify:
@@ -222,6 +225,8 @@ func (m Model) persistSettings() {
 	c.ReviewModel = m.app.ReviewModel
 	aq := m.app.AutoQueue
 	c.AutoQueue = &aq
+	stt := m.app.StallTickets
+	c.StallTickets = &stt
 	ar := m.app.AutoReview
 	c.AutoReview = &ar
 	col := m.app.Color
@@ -263,6 +268,8 @@ func (m Model) settingsPanel(budget int) []string {
 			"The ticketing provider merged SELF PRs are reported to (its items are in the J panel): off, one compiled into this build, or exec, the program config.json's ticketing.exec names. Switching stops the current provider (work it was running is picked up again the next time it starts) and starts the chosen one. Its own settings, if any, are the rows at the bottom."},
 		{"auto-queue", onOff(m.app.AutoQueue),
 			"Adds your PRs that target " + m.app.BaseBranch + " to the merge queue once they are approved with nothing blocking them (merge state clean, no failing check, not a draft, not held). A PR GitHub takes back out of the queue is not re-added until you push a new commit."},
+		{"stall tickets", onOff(m.app.StallTickets),
+			"Keeps one agentbus ticket per stalled PR (⌛ on its row): filed and announced on #pr-stalled when it stalls, labelled with its reasons, closed as soon as it stops being stalled or merges, and filed anew if it stalls again. Off by default; the ⌛ indicator and `panopticon stalled` work either way. Takes effect at the next gather."},
 		{"color", onOff(m.app.Color),
 			"Toggles ANSI color output. When off, panopticon emits plain text with zero escape codes."},
 		{"notifications", onOff(m.app.NotifyEnabled),
