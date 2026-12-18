@@ -394,6 +394,7 @@ func newTestApp(dir string) *App {
 		DroppedPath:     filepath.Join(dir, "dropped.json"),
 		QueuePath:       filepath.Join(dir, "queue.json"),
 		TicketQueuePath: filepath.Join(dir, "tickets-pending.json"),
+		StalledPath:     filepath.Join(dir, "stalled.json"),
 		BaseBranch:      "develop", // the fixtures' git-flow integration branch
 		WorktreeDir:     filepath.Join(dir, "worktrees"),
 		MaxJobs:         2,

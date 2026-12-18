@@ -234,7 +234,10 @@ func TestParseSelfGraphQLSelfThreadExcluded(t *testing.T) {
 func TestBuildSelfGraphQL(t *testing.T) {
 	q := buildSelfGraphQL("acme", "widgets", []int{9})
 	for _, want := range []string{"sf9: repository(owner:\"acme\",name:\"widgets\")", "reviewThreads(first:100)", "isResolved isOutdated", "commits(last:1)",
-		"baseRefName", "mergeStateStatus", "statusCheckRollup{contexts(first:100){pageInfo{hasNextPage}", "reviews(last:100){totalCount", "comments(last:100){totalCount"} {
+		"baseRefName", "mergeStateStatus", "statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage}", "reviews(last:100){totalCount", "comments(last:100){totalCount",
+		// stall detection's fields (stall.go)
+		"comments(last:10){nodes{author{login __typename} createdAt replyTo{author{login __typename}}}}", "conclusion detailsUrl completedAt", "targetUrl createdAt",
+		"submittedAt state commit{oid}", "latestOpinionatedReviews(first:100)", "defaultBranchRef{name}"} {
 		if !contains(q, want) {
 			t.Errorf("self graphql query missing %q: %s", want, q)
 		}

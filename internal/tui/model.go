@@ -45,6 +45,7 @@ type collectDoneMsg struct {
 	worktrees    map[string]string // branch -> worktree path (from the configured clone)
 	leases       map[string]string // worktree path -> why it is leased (core.WorktreeLeases)
 	atcSnap      *atc.Snapshot     // the ATC board, when ATC is in use on this machine
+	stall        core.StallRun     // the gather's stall verdicts and, when on, the ticket upkeep's result
 	err          error
 	reason       string
 }
@@ -103,6 +104,9 @@ type Model struct {
 	// leases maps each leased worktree path to why (core.WorktreeLeases), refreshed with
 	// worktrees. dispatchJobs starts no job for a PR whose worktree is leased.
 	leases map[string]string
+	// stalls is the last gather's stall verdict per SELF PR (core.ProcessStalls): the
+	// SELF row's stall indicator and reasons line (stall.go).
+	stalls map[int]core.StallVerdict
 	// atc is air traffic control for this machine (internal/atc); nil when it could not
 	// be opened, and in tests. atcSnap is the board as last read (atcRead: at least once;
 	// atcErr: why the last read failed) and feeds both the ATC tab and the lease check.
@@ -376,6 +380,7 @@ func (m Model) collectCmd() tea.Cmd {
 	app := m.app
 	st := m.stored
 	env := m.atc
+	keepStallTickets := app.StallTickets // read here, on the UI thread: the settings screen writes it
 	return func() tea.Msg {
 		facts, err := app.Gather()
 		if err != nil {
@@ -396,6 +401,9 @@ func (m Model) collectCmd() tea.Cmd {
 			}
 		}
 		done.leases = core.WorktreeLeases(app.ClonePath, procs, strconv.Itoa(os.Getpid()))
+		// Stall verdicts (and, when on, the stall-ticket upkeep, which runs the agentbus
+		// CLI) belong off the UI thread too.
+		done.stall = app.ProcessStalls(facts, time.Now(), keepStallTickets)
 		return done
 	}
 }
@@ -721,6 +729,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.worktrees = msg.worktrees
 			m.leases = msg.leases
+			m.stalls = core.StallVerdicts(msg.stall.Entries)
+			if t := stallTransient(msg.stall); t != "" {
+				(&m).setTransient(t)
+			}
 			if m.atcBoard = msg.atcSnap != nil; m.atcBoard {
 				m.atcSnap, m.atcRead, m.atcErr = *msg.atcSnap, true, ""
 			}

@@ -45,6 +45,7 @@ type App struct {
 	DroppedPath     string // $PANOPTICON_DIR/dropped.json (pinned merged/closed rows)
 	QueuePath       string // $PANOPTICON_DIR/queue.json (merge-queue enqueue attempts)
 	TicketQueuePath string // $PANOPTICON_DIR/tickets-pending.json (merges the ticketing provider has yet to take)
+	StalledPath     string // $PANOPTICON_DIR/stalled.json (the last gather's stall verdicts; see stalled.go)
 	Padding         int    // outer TUI gutter (>=0; 0 disables). Default 2; PANOPTICON_PADDING / config.
 
 	// Workflow settings, from config.json only (see Config).
@@ -64,6 +65,13 @@ type App struct {
 	// AutoReview dispatches re-review jobs on OTHERS PRs with commits since my last
 	// review/comment (kind "review"; see EligibleJobs). Default on (PANOPTICON_AUTOREVIEW).
 	AutoReview bool
+
+	// StallTickets keeps one ticket per stalled SELF PR in StallStore (see stalltickets.go).
+	// Default off (PANOPTICON_STALL_TICKETS=1 turns it on).
+	StallTickets bool
+	// StallStore is where stall tickets live. main sets it (agentbus's CLI); nil means
+	// none is available, and the upkeep reports that instead of running.
+	StallStore StallTicketStore
 
 	Out io.Writer // stdout sink (overridable in tests)
 	Err io.Writer // stderr sink
@@ -95,6 +103,7 @@ func NewApp(isTTY, debugFlag bool) *App {
 		DroppedPath:     filepath.Join(dir, "dropped.json"),
 		QueuePath:       filepath.Join(dir, "queue.json"),
 		TicketQueuePath: filepath.Join(dir, "tickets-pending.json"),
+		StalledPath:     filepath.Join(dir, "stalled.json"),
 		Out:             os.Stdout,
 		Err:             os.Stderr,
 	}
@@ -188,6 +197,15 @@ func NewApp(isTTY, debugFlag bool) *App {
 	}
 	if v := os.Getenv("PANOPTICON_AUTOREVIEW"); v != "" {
 		a.AutoReview = v != "0"
+	}
+
+	// stall tickets: env (set & non-empty; "0" disables) > config > false.
+	a.StallTickets = false
+	if cfg.StallTickets != nil {
+		a.StallTickets = *cfg.StallTickets
+	}
+	if v := os.Getenv("PANOPTICON_STALL_TICKETS"); v != "" {
+		a.StallTickets = v != "0"
 	}
 
 	// padding: env > config > 2.
