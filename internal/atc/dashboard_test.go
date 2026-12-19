@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1487,5 +1488,39 @@ func TestDashboardIsStartedOnlyWhenNoneRuns(t *testing.T) {
 	m.startErr = errors.New("no such file")
 	if _, err := e.StartDashboard(); err == nil {
 		t.Error("a dashboard that cannot be started is an error")
+	}
+}
+
+// A dashboard that is restarted must come back on its own port: the page people have
+// open is at that address. The connections its predecessor closed linger on the port
+// for a while, and that is no reason to move to the next one.
+func TestDashboardTakesItsPortBackAfterARestart(t *testing.T) {
+	first, port, err := listenDashboard(18790)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, _ := first.Accept()
+		accepted <- c
+	}()
+	client, err := net.Dial("tcp4", net.JoinHostPort(dashHost, strconv.Itoa(port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The server closes first, as a dashboard being stopped does: its side lingers.
+	server := <-accepted
+	server.Close()
+	buf := make([]byte, 1)
+	client.Read(buf)
+	client.Close()
+	first.Close()
+	second, again, err := listenDashboard(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if again != port {
+		t.Errorf("the restarted dashboard is on %d, want its own port %d", again, port)
 	}
 }

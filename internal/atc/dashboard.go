@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -397,18 +396,12 @@ func portInUse(port int) bool {
 	return true
 }
 
-// listenDashboard takes the first free port of the dashPortsTried from first. An
-// address is not reused: a second dashboard must move on, not share a port with the first.
+// listenDashboard takes the first free port of the dashPortsTried from first. A port
+// another dashboard is listening on is passed over (portInUse, and the bind itself
+// fails). A port that only holds the lingering connections of a dashboard that has
+// stopped is taken: a restarted dashboard must come back at the address people have open.
 func listenDashboard(first int) (net.Listener, int, error) {
-	config := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
-		var failed error
-		if err := c.Control(func(fd uintptr) {
-			failed = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0)
-		}); err != nil {
-			return err
-		}
-		return failed
-	}}
+	var config net.ListenConfig
 	for port := first; port < first+dashPortsTried; port++ {
 		if portInUse(port) {
 			continue
