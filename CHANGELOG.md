@@ -24,6 +24,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hosting. (`c8322a1`)
 
 ### Changed
+- Clean-up: the note for a removal that stopped in the top folder also says
+  how long git had been deleting and which entry the folder lists first,
+  which is where git stopped. (`4ca6afe`)
 - Clean-up: when git abandons a removal without having changed any directory
   below the top, the log now says `git stopped at the top folder` and counts
   and lists what was left there, where it said nothing about where git
