@@ -44,6 +44,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`75fe25f`, `a2865d4`)
 
 ### Fixed
+- ATC: a place in line whose session had gone was logged as `queue-dropped`
+  on every sweep (about every 30 s) until a hook next rewrote the line,
+  because a sweep that only read the build line still reported it. It is now
+  logged once, by the save that writes the line without it. (`0edb9f9`)
 - Stalled PRs: a check re-completing on an unchanged, green head (Cycode
   re-scanning every open PR when develop moved) restarted the stall clock, so
   the stall ticket was closed as "active 2m ago" and a new one filed an hour
