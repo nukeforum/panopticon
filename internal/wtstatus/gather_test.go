@@ -738,9 +738,9 @@ func TestApplyDoesNotTraceAWorktreeGitWouldRefuse(t *testing.T) {
 
 func TestTracerReportsListingsThatEndedEarly(t *testing.T) {
 	tr := tracer{dirs: 9, entries: 40, early: []earlyEnd{
-		{".", 187, 55, "petcarecoordination"}, {"a/build", 3, 2, "x"}, {"b", 1, 1, "y"}, {"c", 1, 1, "z"}, {"d", 1, 1, "w"}, {"e", 1, 1, "v"},
+		{".", 187, 55, "widgets"}, {"a/build", 3, 2, "x"}, {"b", 1, 1, "y"}, {"c", 1, 1, "z"}, {"d", 1, 1, "w"}, {"e", 1, 1, "v"},
 	}}
-	want := "the listing of the top folder ended after 187 entries with 55 left, petcarecoordination first; " +
+	want := "the listing of the top folder ended after 187 entries with 55 left, widgets first; " +
 		"the listing of a/build ended after 3 entries with 2 left, x first; " +
 		"the listing of b ended after 1 entries with 1 left, y first; " +
 		"the listing of c ended after 1 entries with 1 left, z first; " +
