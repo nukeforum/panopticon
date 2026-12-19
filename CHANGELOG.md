@@ -14,6 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that ended with entries still in it, before git removes the worktree. A
   diagnostic for removals git abandons with "Directory not empty". (`c5be37c`)
 
+### Fixed
+- Dashboard: restarted soon after someone had the page open, it moved to the
+  next port, because the port still held its predecessor's closed
+  connections; the open page then went dead. It now takes its own port back.
+  (`7ad3dab`)
+
 ## 2026-12-18
 
 ### Added
