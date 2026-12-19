@@ -95,6 +95,60 @@ func TestAssessStalled(t *testing.T) {
 	}
 }
 
+// A check that re-completes on an unchanged head (Cycode re-scanning when the base
+// moves) doesn't restart the stall clock while CI stayed green: the previous verdict's
+// CIDone carries over. Anything else starts a fresh clock from the latest check.
+func TestAssessStallCarriesCIDoneOnTheSameGreenHead(t *testing.T) {
+	rescan := stallT0.Add(2 * time.Hour) // the re-completed check
+	now := rescan.Add(10 * time.Minute)
+	green := AssessStall(greenPR(1), stallT0.Add(30*time.Minute), time.Hour) // a gather before the re-scan
+	redPR := greenPR(1)
+	redPR.Checks[1].Result = "FAILURE" // build, checked first, finished green: no partial CIDone
+	red := AssessStall(redPR, stallT0.Add(30*time.Minute), time.Hour)
+	if !red.CIDone.IsZero() || red.Skip != "CI not green (lint: COMPLETED FAILURE)" {
+		t.Fatalf("a red verdict must not record a CIDone to carry: %+v", red)
+	}
+	if green.HeadOID != "headsha1" || !green.CIDone.Equal(stallT0) {
+		t.Fatalf("green verdict %+v", green)
+	}
+	otherHead, noHead, later := green, green, green
+	otherHead.HeadOID = "oldhead0"
+	noHead.HeadOID = "" // a stalled.json written before verdicts kept the head
+	later.CIDone = rescan.Add(time.Minute)
+	cases := []struct {
+		name   string
+		prev   StallVerdict
+		edit   func(*StallPR)
+		ciDone time.Time
+		skip   string // "" for stalled
+	}{
+		{"same head, green before: clock kept", green, func(p *StallPR) {}, stallT0, ""},
+		{"no previous verdict", StallVerdict{}, func(p *StallPR) {}, rescan, "active 10m ago (< 1h)"},
+		{"previous verdict on another head", otherHead, func(p *StallPR) {}, rescan, "active 10m ago (< 1h)"},
+		{"previous verdict without a head", noHead, func(p *StallPR) {}, rescan, "active 10m ago (< 1h)"},
+		{"previous verdict red: a real rerun", red, func(p *StallPR) {}, rescan, "active 10m ago (< 1h)"},
+		{"new head commit", green, func(p *StallPR) { p.HeadOID = "headsha2" }, rescan, "active 10m ago (< 1h)"},
+		{"previous CIDone later is not taken", later, func(p *StallPR) {}, rescan, "active 10m ago (< 1h)"},
+		{"activity still counts", green, func(p *StallPR) { p.Comments = []StallEvent{{Author: "bob", At: now.Add(-5 * time.Minute)}} }, stallT0, "active 5m ago (< 1h)"},
+		{"red now, green before", green, func(p *StallPR) { p.Checks[0].Result = "FAILURE" }, time.Time{}, "CI not green (build: COMPLETED FAILURE)"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pr := greenPR(1)
+			pr.Checks = append(pr.Checks, StallCheck{Name: "Cycode: Secrets", Status: "COMPLETED", Result: "SUCCESS", Done: rescan})
+			c.edit(&pr)
+			pr.Prev = c.prev
+			v := AssessStall(pr, now, time.Hour)
+			if v.Stalled != (c.skip == "") || v.Skip != c.skip || !v.CIDone.Equal(c.ciDone) {
+				t.Fatalf("got stalled=%v skip=%q ciDone=%v, want skip %q ciDone %v", v.Stalled, v.Skip, v.CIDone, c.skip, c.ciDone)
+			}
+			if c.skip == "" && (!v.Since.Equal(stallT0) || v.Idle != now.Sub(stallT0)) {
+				t.Fatalf("clock not kept: %+v", v)
+			}
+		})
+	}
+}
+
 func TestAssessReasons(t *testing.T) {
 	now := stallT0.Add(2 * time.Hour)
 	old := stallT0.Add(-time.Hour)

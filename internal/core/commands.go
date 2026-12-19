@@ -197,6 +197,9 @@ func (a *App) RunPoll(args []string) int {
 // setting is on, the ticket upkeep's summary or failure. A failed upkeep wrote nothing
 // (it reads before it writes); the next poll or watch tries again.
 func (a *App) reportStalls(run StallRun) {
+	if run.ReadErr != nil {
+		fmt.Fprintf(a.Err, "panopticon: could not read the previous stall verdicts: %v\n", run.ReadErr)
+	}
 	if run.WriteErr != nil {
 		fmt.Fprintf(a.Err, "panopticon: could not write %s: %v\n", a.StalledPath, run.WriteErr)
 	}

@@ -697,11 +697,31 @@ func TestAssessStallsSkipsFactsWithoutStallInput(t *testing.T) {
 		{Number: 2, AuthoredByMe: true},             // collect-cmd fact without stall input
 		{Number: 3, AuthoredByMe: false, Stall: in}, // OTHERS never
 	}}
-	got := AssessStalls(facts, stallT0, time.Hour)
+	got := AssessStalls(facts, nil, stallT0, time.Hour)
 	if len(got) != 1 || got[0].PR.Number != 1 || got[0].Verdict.Skip != "no finished checks" {
 		t.Fatalf("entries %+v", got)
 	}
-	if len(AssessStalls(Facts{}, stallT0, time.Hour)) != 0 {
+	if len(AssessStalls(Facts{}, nil, stallT0, time.Hour)) != 0 {
 		t.Fatal("no facts, no entries")
+	}
+}
+
+// AssessStalls hands each PR the previous verdict for its own number only.
+func TestAssessStallsPassesEachPRItsOwnPreviousVerdict(t *testing.T) {
+	rescan := stallT0.Add(2 * time.Hour)
+	now := rescan.Add(10 * time.Minute)
+	in := func(pr StallPR) *StallInput {
+		return &StallInput{Author: pr.Author, CommittedAt: pr.CommittedAt, Rollup: pr.Rollup, Checks: pr.Checks,
+			ChecksComplete: pr.ChecksComplete, Reviews: pr.Reviews}
+	}
+	pr := greenPR(5)
+	pr.Checks = append(pr.Checks, StallCheck{Name: "Cycode: Secrets", Status: "COMPLETED", Result: "SUCCESS", Done: rescan})
+	facts := Facts{PRs: []PRFact{{Number: 5, AuthoredByMe: true, RD: pr.ReviewDecision, MS: pr.MergeState, HeadOid: pr.HeadOID, Stall: in(pr)}}}
+	green := StallVerdict{HeadOID: pr.HeadOID, CIDone: stallT0}
+	if got := AssessStalls(facts, map[int]StallVerdict{6: green}, now, time.Hour); len(got) != 1 || got[0].Verdict.Stalled || !got[0].Verdict.CIDone.Equal(rescan) {
+		t.Fatalf("another PR's verdict was used: %+v", got)
+	}
+	if got := AssessStalls(facts, map[int]StallVerdict{5: green}, now, time.Hour); len(got) != 1 || !got[0].Verdict.Stalled || !got[0].Verdict.CIDone.Equal(stallT0) {
+		t.Fatalf("its own verdict was not used: %+v", got)
 	}
 }

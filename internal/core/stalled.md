@@ -12,7 +12,8 @@ are prstall's, and its tests are ported as `stall_test.go` and
 ## Stalled
 
 After every successful gather (`watch` and `poll`), each SELF PR is judged at
-the current time (`AssessStalls`, `AssessStall`). It is **stalled** when all of
+the current time (`AssessStalls`, `AssessStall`), against the previous
+gather's verdict on it from `stalled.json` (`StallPR.Prev`). It is **stalled** when all of
 these hold:
 
 - the pipeline is green: the head's check rollup is `SUCCESS` and every check
@@ -31,8 +32,15 @@ these hold:
   knows;
 - nothing has happened for at least the threshold (1h,
   `DefaultStallThreshold`): no commit, comment, review or review-thread reply.
-  The clock starts at the later of the last check finishing and the last
-  activity.
+  The clock starts at the later of when CI went green on the head and the last
+  activity. CI went green when its last check finished, unless the previous
+  gather's verdict was on the same head with CI green too: then it keeps that
+  verdict's time (its `ciDone`, the ticket body's "CI green at"). A check that
+  re-completes on an unchanged head (a scanner such as Cycode re-scanning
+  every open PR when the base moves) is not activity and doesn't restart the
+  clock. A new head commit, or a gather that saw red, pending or no finished
+  checks (a real rerun after a failure), starts a fresh one, from the latest
+  check. CI that went red and green again between two gathers isn't seen.
 
 **Pipeline issues never count** (the user's rule): a draft, red or pending CI,
 a merge conflict (`DIRTY`) and a PR in the merge queue are skipped, because
@@ -71,8 +79,10 @@ script lists are `StallReviewBots` and `StallScriptReporters` in `stall.go`.
   `StallDetail` decide both.
 - `$PANOPTICON_DIR/stalled.json` holds every judged SELF PR's verdict from
   the last gather (`{generatedAt, threshold, prs: [{number, title, url,
-  verdict}]}`). It is rewritten each gather, so a corrupt one is not a
-  stop-the-run file: the next gather replaces it.
+  verdict}]}`; a verdict also records the `head` it judged). It is
+  rewritten each gather, and read first for the previous verdicts. A corrupt
+  one is not a stop-the-run file: the gather reports it (stderr in `poll`,
+  the status line in `watch`), judges the PRs without it and replaces it.
 - `panopticon stalled [--json]` lists the stalled PRs and their reasons from
   that file. It is read-only: no gather, no lock, no writes. `--json` prints
   the stalled records as an array (`[]` when none). It exits 1 before any

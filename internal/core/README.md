@@ -111,8 +111,11 @@ unparseable* makes `start`, `poll`, `watch`, `jobs` and `cancel` refuse to run,
 naming the file. Read as empty, a corrupt `state.json` would make every PR look
 new (a notification flood) and lose merged/closed tracking, and the next save
 would destroy the evidence. Repair the file, or `mv` it aside to start that file
-fresh. `stalled.json` is not one of these: every gather rewrites it whole, so
-only `panopticon stalled` reads it, and fails on a corrupt one.
+fresh. `stalled.json` is not one of these: every gather rewrites it whole. A
+gather reads the previous one to keep stall clocks
+([stalled.md](stalled.md#stalled)); a corrupt one is reported, the PRs are
+judged without it, and the gather replaces it. `panopticon stalled` fails on a
+corrupt one.
 
 If `watch`/`poll` cannot resolve a repo they fail fast and gather nothing:
 `panopticon: no repo configured — run 'panopticon start [--repo owner/name]' first`.

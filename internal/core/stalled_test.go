@@ -115,6 +115,52 @@ func TestProcessStallsKeepsTicketsWhenOn(t *testing.T) {
 	}
 }
 
+// The 2026-12-18 regression (android#45006): a check re-completing on an unchanged,
+// green head between gathers must not close the stall ticket as "active 2m ago". The
+// next gather reads the previous verdict from stalled.json and keeps the clock.
+func TestProcessStallsKeepsTheClockWhenACheckReCompletesOnTheSameHead(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	a.Repo = "life360/android"
+	now := stallT0.Add(2 * time.Hour)
+	store := &fakeStallStore{now: &now}
+	a.StallTickets, a.StallStore = true, store
+	if run := a.ProcessStalls(stallFacts(now), now, a.StallTickets); run.ReadErr != nil || run.SyncErr != nil || stallKinds(*run.Report) != "file" {
+		t.Fatalf("first gather %+v / %+v", run, run.Report)
+	}
+	// Cycode re-scans #7's head; nothing else happens.
+	now = now.Add(10 * time.Minute)
+	facts := stallFacts(now)
+	facts.PRs[0].Stall.Checks = append(facts.PRs[0].Stall.Checks,
+		StallCheck{Name: "Cycode: Secrets", Status: "COMPLETED", Result: "SUCCESS", Done: now.Add(-2 * time.Minute)})
+	run := a.ProcessStalls(facts, now, a.StallTickets)
+	if run.ReadErr != nil || run.SyncErr != nil {
+		t.Fatalf("second gather %+v", run)
+	}
+	v := run.Entries[0].Verdict
+	if !v.Stalled || !v.CIDone.Equal(stallT0) || !v.Since.Equal(stallT0) {
+		t.Fatalf("the re-completed check restarted the clock: %+v", v)
+	}
+	if k := stallKinds(*run.Report); k != "" || !store.tickets[0].Open {
+		t.Fatalf("ticket upkeep %q, ticket %+v", k, store.tickets[0].StallTicket)
+	}
+}
+
+// An unreadable stalled.json is reported, and the PRs are judged without it.
+func TestProcessStallsReportsAnUnreadablePreviousFile(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	if err := os.WriteFile(a.StalledPath, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := stallT0.Add(2 * time.Hour)
+	run := a.ProcessStalls(stallFacts(now), now, false)
+	if run.ReadErr == nil || run.WriteErr != nil || len(run.Entries) != 2 || !run.Entries[0].Verdict.Stalled {
+		t.Fatalf("run %+v", run)
+	}
+	if run := a.ProcessStalls(stallFacts(now), now, false); run.ReadErr != nil {
+		t.Fatalf("the rewritten file should read back: %v", run.ReadErr)
+	}
+}
+
 func TestRunStalled(t *testing.T) {
 	a := newTestApp(t.TempDir())
 	out := a.Out.(*bytes.Buffer)

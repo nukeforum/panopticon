@@ -40,6 +40,15 @@ func (f StalledFile) Stalled() []StalledRecord {
 	return out
 }
 
+// Verdicts keys the file's verdicts by PR number: the previous gather's, for AssessStalls.
+func (f StalledFile) Verdicts() map[int]StallVerdict {
+	out := make(map[int]StallVerdict, len(f.PRs))
+	for _, r := range f.PRs {
+		out[r.Number] = r.Verdict
+	}
+	return out
+}
+
 // StallVerdicts keys entries' verdicts by PR number, for the TUI.
 func StallVerdicts(entries []StallEntry) map[int]StallVerdict {
 	out := make(map[int]StallVerdict, len(entries))
@@ -85,17 +94,25 @@ func (a *App) ReadStalled() (StalledFile, error) {
 type StallRun struct {
 	Entries []StallEntry
 	// Report is the ticket upkeep's, when the stall-tickets setting is on and it ran.
-	Report   *StallSyncReport
+	Report *StallSyncReport
+	// ReadErr is why the previous verdicts could not be read (not their absence): the PRs
+	// were judged without them, so a re-completed check may have restarted a stall clock.
+	ReadErr  error
 	WriteErr error // stalled.json could not be written
 	SyncErr  error // the ticket upkeep failed (it writes nothing once a read fails)
 }
 
-// ProcessStalls judges a successful gather's SELF PRs at now, records the verdicts in
-// stalled.json and, when keepTickets (the stall-tickets setting, a.StallTickets, read by
-// the caller so a goroutine never races the settings screen) is on, brings the stall
-// tickets in line. watch runs it after each gather, off the UI thread; poll runs it too.
+// ProcessStalls judges a successful gather's SELF PRs at now, against the previous
+// gather's verdicts in stalled.json, records the new verdicts there and, when
+// keepTickets (the stall-tickets setting, a.StallTickets, read by the caller so a
+// goroutine never races the settings screen) is on, brings the stall tickets in line. watch runs it after each gather, off the UI thread; poll runs it too.
 func (a *App) ProcessStalls(facts Facts, now time.Time, keepTickets bool) StallRun {
-	run := StallRun{Entries: AssessStalls(facts, now, DefaultStallThreshold)}
+	var run StallRun
+	prevFile, err := a.ReadStalled()
+	if err != nil && !errors.Is(err, ErrNoStalled) {
+		run.ReadErr = err
+	}
+	run.Entries = AssessStalls(facts, prevFile.Verdicts(), now, DefaultStallThreshold)
 	run.WriteErr = a.WriteStalled(facts.GeneratedAt, run.Entries)
 	if !keepTickets {
 		return run

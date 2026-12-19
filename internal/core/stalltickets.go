@@ -91,10 +91,12 @@ type StallEntry struct {
 }
 
 // AssessStalls judges every SELF PR the gather carried stall input for, in fact order.
-func AssessStalls(facts Facts, now time.Time, stall time.Duration) []StallEntry {
+// prev is the previous gather's verdicts by PR number (StalledFile.Verdicts), nil if none.
+func AssessStalls(facts Facts, prev map[int]StallVerdict, now time.Time, stall time.Duration) []StallEntry {
 	var out []StallEntry
 	for _, f := range facts.PRs {
 		if pr, ok := StallPRFor(f); ok {
+			pr.Prev = prev[pr.Number]
 			out = append(out, StallEntry{PR: pr, Verdict: AssessStall(pr, now, stall)})
 		}
 	}

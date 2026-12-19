@@ -108,6 +108,12 @@ type StallPR struct {
 	Opinions []StallReview
 	Threads  []StallThread
 	Comments []StallEvent
+	// Prev is the previous gather's verdict on this PR (stalled.json), or the zero
+	// verdict when it has none. AssessStall reads only its HeadOID and CIDone: while the
+	// head is unchanged and CI has stayed green, CI went green when Prev says it did, so
+	// a check that re-completes on the same head (a scanner re-running when the base
+	// moves) doesn't restart the stall clock.
+	Prev StallVerdict
 }
 
 // StallCheck is one CheckRun or StatusContext on the head commit.
@@ -155,9 +161,13 @@ type StallVerdict struct {
 	Skip    string `json:"skip,omitempty"` // why it isn't stalled, when it isn't
 	// Unknown is true when GitHub hasn't worked out the merge state yet (it recomputes
 	// after the base moves): no verdict, so a ticket is left as it is.
-	Unknown bool          `json:"unknown,omitempty"`
-	CIDone  time.Time     `json:"ciDone"` // when the head's last check finished
-	Since   time.Time     `json:"since"`  // the later of CIDone and the last activity: the stall clock's start
+	Unknown bool   `json:"unknown,omitempty"`
+	HeadOID string `json:"head,omitempty"` // the head commit judged
+	// CIDone is when the head's CI went green: its last check's finish, or the earlier
+	// CIDone of the previous verdict on the same head when that one was green too (see
+	// StallPR.Prev). It is zero unless every check is green.
+	CIDone  time.Time     `json:"ciDone"`
+	Since   time.Time     `json:"since"` // the later of CIDone and the last activity: the stall clock's start
 	Idle    time.Duration `json:"idle"`
 	Reasons []StallReason `json:"reasons,omitempty"`
 	// Automated is true when every reason is one only scripts and review bots cause:
@@ -189,7 +199,7 @@ func StallPRFor(f PRFact) (StallPR, bool) {
 
 // AssessStall decides whether pr is stalled at now, given the stall threshold.
 func AssessStall(pr StallPR, now time.Time, stall time.Duration) StallVerdict {
-	var v StallVerdict
+	v := StallVerdict{HeadOID: pr.HeadOID}
 	switch {
 	case pr.Draft:
 		v.Skip = "draft"
@@ -210,6 +220,7 @@ func AssessStall(pr StallPR, now time.Time, stall time.Duration) StallVerdict {
 		v.Skip = "too many checks to judge"
 		return v
 	}
+	var ciDone time.Time
 	for _, c := range pr.Checks {
 		green := c.Result == "SUCCESS"
 		if c.Status != "" { // a CheckRun
@@ -219,13 +230,20 @@ func AssessStall(pr StallPR, now time.Time, stall time.Duration) StallVerdict {
 			v.Skip = fmt.Sprintf("CI not green (%s: %s)", c.Name, stallOrNone(c.Status+" "+c.Result))
 			return v
 		}
-		if c.Done.After(v.CIDone) {
-			v.CIDone = c.Done
+		if c.Done.After(ciDone) {
+			ciDone = c.Done
 		}
 	}
-	if v.CIDone.IsZero() {
+	if ciDone.IsZero() {
 		v.Skip = "no finished checks"
 		return v
+	}
+	v.CIDone = ciDone
+	// The previous verdict's CIDone is set only when its CI was all green, so on the same
+	// head CI has been green since then: a re-completed check isn't a change. A new head,
+	// or red or pending CI in between, starts a fresh clock.
+	if p := pr.Prev; pr.HeadOID != "" && p.HeadOID == pr.HeadOID && !p.CIDone.IsZero() && p.CIDone.Before(v.CIDone) {
+		v.CIDone = p.CIDone
 	}
 	if len(stallApprovers(pr)) == 0 {
 		v.Skip = "no standing approval"
