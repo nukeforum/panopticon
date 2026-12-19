@@ -79,6 +79,13 @@ began, has lost its `.git`, and is no longer in `git worktree list`; a
 removal git refused is never finished behind its back. If the rest cannot be
 deleted, the step counts as failed and the branch stays.
 
+`Applier.Trace` is a diagnostic for those abandoned removals. It makes git's
+checks (clean, not locked, no submodule), deletes the folder here the way git
+does while recording any directory whose listing ended with entries still in
+it (`traced removal: …`), and then runs `git worktree remove`, which drops a
+worktree whose folder is already gone. A worktree that fails a check is not
+traced.
+
 A full scan of a repo the size of android with ~500 worktrees takes
 several minutes, most of it `git status` in each worktree.
 

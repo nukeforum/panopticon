@@ -130,6 +130,10 @@ type Settings struct {
 		// CleanupMerged: remove the worktree of a pull request that has merged, once
 		// nothing uses it, instead of leaving it for the next full clean-up.
 		CleanupMerged bool `json:"cleanup_merged"`
+		// TraceRemoval: delete a finished worktree's folder here, recording what each
+		// directory listing gave, before git is asked to remove the worktree. For
+		// finding out why git's own deletion stops partway; off unless asked for.
+		TraceRemoval bool `json:"trace_removal"`
 		// MergedSeconds: how often the service tries the merged worktrees still waiting.
 		MergedSeconds float64 `json:"merged_seconds"`
 		// Reclaim: what the service deletes by itself, all of it regenerable (reclaim.go).
@@ -402,10 +406,11 @@ func newEnv(world World, home, dir string) (*Env, error) {
 	}
 	e := &Env{Settings: settings, World: world, Home: home, Dir: dir, Command: "panopticon atc"}
 	now := func() time.Time { return localTime(e.Now()) }
-	e.removeMerged = gitRemover{now: now}.remove
+	applier := wtstatus.Applier{Trace: settings.Disk.TraceRemoval}
+	e.removeMerged = gitRemover{now: now, applier: applier}.remove
 	e.finisher = func() func(string, string) (mergedOutcome, string) {
 		// One read of the process table serves the whole sweep.
-		return gitRemover{now: now, scanner: wtstatus.NewScanner(false)}.removeFinished
+		return gitRemover{now: now, scanner: wtstatus.NewScanner(false), applier: applier}.removeFinished
 	}
 	if e.patterns, err = compilePatterns(e); err != nil {
 		return nil, err

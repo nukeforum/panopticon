@@ -500,3 +500,17 @@ func TestSweepKeepsAPartialRemovalMarkedForTheNextTry(t *testing.T) {
 		t.Errorf("the next sweep finishes it and says how: %q", out)
 	}
 }
+
+func TestGitRemoverSaysWhatATracedRemovalFound(t *testing.T) {
+	g := newGitRepo(t)
+	w := g.pushed("feature")
+	r := g.remover(3 * time.Hour)
+	r.applier = wtstatus.Applier{Trace: true}
+	outcome, why := r.remove(w)
+	if outcome != mergedRemoved || !strings.HasPrefix(why, wtstatus.TracedNote+"every listing ended with nothing left (") {
+		t.Fatalf("outcome %d (%s), want removed, with what the traced removal found", outcome, why)
+	}
+	if exists(w.Path) || g.git(g.repo, "branch", "--list", "feature") != "" {
+		t.Error("the folder and the branch are gone")
+	}
+}

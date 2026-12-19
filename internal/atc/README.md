@@ -223,6 +223,7 @@ through and the services do not start; the event log says so once
 | `disk.check_seconds` | 60 | How often the service checks, to warn. (The hook checks on every build regardless.) |
 | `disk.cleanup` | `panopticon worktrees --gc --progress` | The clean-up's steps; each has a `name`, a `preview` command and an `apply` command. |
 | `disk.cleanup_merged` | true | Remove the worktree of a pull request that has merged once nothing uses it. See [Merged worktrees](#merged-worktrees). |
+| `disk.trace_removal` | false | Delete a finished worktree's folder in ATC, recording what each directory listing gave, before git is asked to remove the worktree. A diagnostic for removals git abandons; see [Merged worktrees](#merged-worktrees). |
 | `disk.merged_seconds` | 300 | How often the service tries the merged worktrees still waiting. |
 | `disk.reclaim` | see [Continuous clean-up](#continuous-clean-up) | What the service removes by itself because it can be made again: `seconds`, `tiers`, `build_output`, `build_cache`, `subagents`, `run_files`, `run_file_days`, `caches`, `cache_seconds`. |
 | `disk.sample_seconds` | 300 | How often free space is recorded for the rate. 0 turns it off. |
@@ -392,6 +393,15 @@ this off). It is the one thing ATC deletes on its own.
   (`cleanup-merged-partial`) and is tried again at the next sweep.
 - **Removal** is logged as `cleanup-merged` and printed as `CLEANUP removed`.
   The sweep does nothing while the full clean-up runs.
+
+With `disk.trace_removal` on, ATC makes git's own checks (nothing uncommitted,
+not locked, no submodule), deletes the folder itself the way git does (one
+open listing per directory, each entry deleted before the next is asked for),
+and only then has git remove the worktree. The `CLEANUP removed` line then
+starts `traced removal:` and says either that every listing ended with nothing
+left, or which directory's listing ended early, after how many entries and
+with how many left. A listing that ends early is read again, so the folder
+goes either way. A worktree git would refuse is not traced and is left to git.
 
 The board is read just before each removal, but a session that takes the
 worktree in the seconds the removal takes is not stopped by it.

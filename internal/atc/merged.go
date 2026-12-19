@@ -133,7 +133,7 @@ func (e *Env) MergedSweep(out io.Writer) error {
 				F("free_gb", round1(float64(free)/gigabyte))); err != nil {
 				return err
 			}
-			if strings.HasPrefix(r.why, "finished after") {
+			if strings.HasPrefix(r.why, "finished after") || strings.HasPrefix(r.why, wtstatus.TracedNote) {
 				fmt.Fprintf(out, "CLEANUP removed %s (PR #%d merged): %s\n", w.Name(), w.PR, r.why)
 			} else {
 				fmt.Fprintf(out, "CLEANUP removed %s (PR #%d merged)\n", w.Name(), w.PR)
@@ -328,7 +328,20 @@ func (g gitRemover) take(s *wtstatus.Scanner, f wtstatus.Facts, verdict wtstatus
 	if finished {
 		return mergedRemoved, wtstatus.FinishedNote + written(log.String())
 	}
+	if said := traced(log.String()); said != "" {
+		return mergedRemoved, said
+	}
 	return mergedRemoved, verdict.Reason
+}
+
+// traced is the clean-up's line about a removal it traced, "" when it traced none.
+func traced(log string) string {
+	for _, line := range strings.Split(log, "\n") {
+		if at := strings.Index(line, wtstatus.TracedNote); at >= 0 {
+			return strings.TrimSpace(line[at:])
+		}
+	}
+	return ""
 }
 
 // written is what the clean-up's log says of the folder git abandoned (what was written

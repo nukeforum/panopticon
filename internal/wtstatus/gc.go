@@ -279,6 +279,11 @@ func RemoveLeftover(repo, path string) error {
 // nil runs it for real.
 type Applier struct {
 	Run func(argv []string) ([]byte, error)
+	// Trace deletes a worktree's folder here, recording what each directory listing
+	// gave (TracedNote), before git is asked to remove the worktree. It is for finding
+	// out why git's own deletion stops partway; git's checks are made first, and a
+	// worktree git would refuse is left to git.
+	Trace bool
 }
 
 // Apply runs steps with the real git.
@@ -309,6 +314,23 @@ func (a Applier) Apply(steps []Step, recheck Recheck, log io.Writer) (skipped, f
 		if st.Path != "" {
 			_, err := os.Lstat(filepath.Join(st.Path, ".git"))
 			checkout = err == nil
+		}
+		if a.Trace && checkout {
+			if why := untraceable(st.Path); why != "" {
+				fmt.Fprintf(log, "[%d/%d] not traced: %s\n", i+1, len(steps), why)
+			} else {
+				said, err := traceRemove(st.Path)
+				fmt.Fprintf(log, "[%d/%d] %s%s\n", i+1, len(steps), TracedNote, said)
+				if err != nil {
+					// The worktree was clean and is partly gone: finish it, as after git.
+					fmt.Fprintf(log, "  the traced removal stopped: %v\n", err)
+					if err := os.RemoveAll(st.Path); err != nil {
+						fmt.Fprintf(log, "  FAILED: the rest could not be deleted: %v\n", err)
+						failed++
+						continue
+					}
+				}
+			}
 		}
 		for n, c := range st.Cmds() {
 			fmt.Fprintf(log, "[%d/%d] %s\n", i+1, len(steps), strings.Join(c, " "))

@@ -675,3 +675,77 @@ func TestRepoReportsProgress(t *testing.T) {
 		t.Errorf("one call per worktree, counting up: %v", got)
 	}
 }
+
+// ignoring makes build output ignored in every worktree of the fixture's repository,
+// as it is in a real one, so that a worktree holding some is still clean.
+func (fx *fixture) ignoring() {
+	fx.write(filepath.Join(fx.repo, ".git", "info", "exclude"), "build/\n")
+}
+
+func TestApplyTracedRemovalDeletesTheFolderThenGitDropsTheWorktree(t *testing.T) {
+	fx := newFixture(t)
+	fx.ignoring()
+	left := fx.add("left", "left")
+	for _, name := range []string{"a.bin", filepath.Join("deep", "b.bin"), filepath.Join("deep", "er", "c.bin")} {
+		fx.write(filepath.Join(left, "build", name), "x")
+	}
+	var log bytes.Buffer
+	skipped, failed := Applier{Trace: true}.Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
+	if skipped+failed != 0 {
+		t.Fatalf("skipped %d, failed %d:\n%s", skipped, failed, log.String())
+	}
+	// The top folder, build, build/deep and build/deep/er; .git, tracked.txt, build and the five under it.
+	if want := TracedNote + "every listing ended with nothing left (4 folders, 8 entries, "; !strings.Contains(log.String(), want) {
+		t.Errorf("want %q in:\n%s", want, log.String())
+	}
+	if _, err := os.Lstat(left); err == nil {
+		t.Error("the folder is still there")
+	}
+	if list := fx.run(fx.repo, "git", "worktree", "list"); strings.Contains(list, left) {
+		t.Errorf("git still has the worktree:\n%s", list)
+	}
+	if fx.run(fx.repo, "git", "branch", "--list", "left") != "" {
+		t.Error("the branch is still there")
+	}
+}
+
+func TestApplyDoesNotTraceAWorktreeGitWouldRefuse(t *testing.T) {
+	for name, c := range map[string]struct {
+		spoil func(fx *fixture, path string)
+		why   string
+	}{
+		"uncommitted work": {func(fx *fixture, path string) { fx.write(filepath.Join(path, "new.txt"), "mine") }, "it has changes that are not committed"},
+		"locked":           {func(fx *fixture, path string) { fx.run(fx.repo, "git", "worktree", "lock", path) }, "it is locked"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newFixture(t)
+			left := fx.add("left", "left")
+			c.spoil(fx, left)
+			var log bytes.Buffer
+			_, failed := Applier{Trace: true}.Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
+			if failed != 1 || !strings.Contains(log.String(), "not traced: "+c.why) {
+				t.Errorf("failed %d, want 1 and %q in:\n%s", failed, c.why, log.String())
+			}
+			if _, err := os.Lstat(filepath.Join(left, "tracked.txt")); err != nil {
+				t.Errorf("the worktree was deleted all the same: %v", err)
+			}
+			if fx.run(fx.repo, "git", "branch", "--list", "left") == "" {
+				t.Error("its branch was deleted")
+			}
+		})
+	}
+}
+
+func TestTracerReportsListingsThatEndedEarly(t *testing.T) {
+	tr := tracer{dirs: 9, entries: 40, early: []earlyEnd{
+		{".", 187, 55, "petcarecoordination"}, {"a/build", 3, 2, "x"}, {"b", 1, 1, "y"}, {"c", 1, 1, "z"}, {"d", 1, 1, "w"}, {"e", 1, 1, "v"},
+	}}
+	want := "the listing of the top folder ended after 187 entries with 55 left, petcarecoordination first; " +
+		"the listing of a/build ended after 3 entries with 2 left, x first; " +
+		"the listing of b ended after 1 entries with 1 left, y first; " +
+		"the listing of c ended after 1 entries with 1 left, z first; " +
+		"2 more listings ended early (9 folders, 40 entries, 61s)"
+	if got := tr.report(61 * time.Second); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
