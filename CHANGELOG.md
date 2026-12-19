@@ -24,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hosting. (`c8322a1`)
 
 ### Changed
+- Clean-up: when git abandons a removal without having changed any directory
+  below the top, the log now says `git stopped at the top folder` and counts
+  and lists what was left there, where it said nothing about where git
+  stopped. (`8dc65a9`)
 - TUI: PR rows show what panopticon will do, given the settings: `🚂` for a PR
   in the merge queue or one auto-queue is sending (not `✅ 🟢`), `⏳ <job>
   pending` for a job that will start once a slot or worktree is free, and
