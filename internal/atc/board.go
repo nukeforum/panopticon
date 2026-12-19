@@ -48,8 +48,8 @@ type Board struct {
 	starting int
 
 	// dropped is the places in line current left out, by ticket: logged when the board
-	// is saved, which is when they are gone for good.
-	dropped map[string][]field
+	// is saved without them, which is when they are gone for good.
+	dropped map[string]drop
 }
 
 func (e *Env) newBoard() *Board {
@@ -165,10 +165,10 @@ func (b *Board) current(key string) []Dict {
 			continue
 		}
 		if b.dropped == nil {
-			b.dropped = map[string][]field{}
+			b.dropped = map[string]drop{}
 		}
-		b.dropped[key+" "+str(entry, "ticket")] = []field{F("worktree", key), F("session", str(entry, "name")),
-			F("ticket", str(entry, "ticket")), F("why", why), F("unseen_seconds", int(unseen))}
+		b.dropped[key+" "+str(entry, "ticket")] = drop{key, str(entry, "ticket"), []field{F("worktree", key), F("session", str(entry, "name")),
+			F("ticket", str(entry, "ticket")), F("why", why), F("unseen_seconds", int(unseen))}}
 	}
 	return queue
 }
@@ -531,6 +531,22 @@ func (b *Board) findTicket(ticket string) (string, Dict) {
 	return "", nil
 }
 
+// drop is a place in line that current left out, and what to log of it.
+type drop struct {
+	key, ticket string
+	fields      []field
+}
+
+// stored reports that the line for key, as it will be written, still holds ticket.
+func (b *Board) stored(key, ticket string) bool {
+	for _, entry := range b.queues.get(key) {
+		if str(entry, "ticket") == ticket {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *Board) save() {
 	// A place in line that lapsed is gone once the line is written without it: say so,
 	// or a session finds its ticket unknown with nothing to show why.
@@ -540,7 +556,11 @@ func (b *Board) save() {
 	}
 	sort.Strings(places)
 	for _, place := range places {
-		b.log("queue-dropped", b.dropped[place]...)
+		// A line that was only read still holds the place: it is logged by the save
+		// that writes the line without it, not by every save until then.
+		if d := b.dropped[place]; !b.stored(d.key, d.ticket) {
+			b.log("queue-dropped", d.fields...)
+		}
 	}
 	b.dropped = nil
 	must(b.e.saveLeases(b.leases))

@@ -1085,11 +1085,37 @@ func TestPlaceInLineThatIsDroppedIsLoggedWithWhy(t *testing.T) {
 		edit(t, e, "sess-1", alpha)
 		edit(t, e, "sess-2", alpha)
 		w.dead[1002] = true
-		if err := e.locked(func() error { e.newBoard().current(alpha); return nil }); err != nil {
+		if err := e.locked(func() error { e.newBoard().current("alpha"); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		if dropped(events(t, e)) != 0 {
 			t.Errorf("a board that was only read logged a drop:\n%s", events(t, e))
+		}
+	})
+	t.Run("a save that leaves the place in the line logs nothing", func(t *testing.T) {
+		e, w := fixture(t)
+		alpha := worktree(e, "alpha")
+		edit(t, e, "sess-1", alpha)
+		edit(t, e, "sess-2", alpha)
+		w.dead[1002] = true
+		for range 2 {
+			if err := e.locked(func() error {
+				b := e.newBoard()
+				if len(b.queues.get("alpha")) != 1 || len(b.current("alpha")) != 0 {
+					t.Fatalf("the line holds one place, of a session that is gone: %v", b.queues.get("alpha"))
+				}
+				b.save()
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if dropped(events(t, e)) != 0 {
+			t.Fatalf("a place the saved line still holds is logged as dropped:\n%s", events(t, e))
+		}
+		edit(t, e, "sess-1", alpha)
+		if dropped(events(t, e)) != 1 {
+			t.Errorf("the place is logged once, when the line is written without it:\n%s", events(t, e))
 		}
 	})
 }
