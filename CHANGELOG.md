@@ -6,6 +6,14 @@ entry names its commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-12-19
+
+### Added
+- ATC: `disk.trace_removal` (off by default) has ATC delete a finished
+  worktree's folder itself, the way git does, and log any directory listing
+  that ended with entries still in it, before git removes the worktree. A
+  diagnostic for removals git abandons with "Directory not empty". (`c5be37c`)
+
 ## 2026-12-18
 
 ### Added
