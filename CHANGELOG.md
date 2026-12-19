@@ -44,6 +44,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`75fe25f`, `a2865d4`)
 
 ### Fixed
+- Stalled PRs: a check re-completing on an unchanged, green head (Cycode
+  re-scanning every open PR when develop moved) restarted the stall clock, so
+  the stall ticket was closed as "active 2m ago" and a new one filed an hour
+  later, leaving the triage on the old one. A gather now keeps the previous
+  verdict's CI-green time while the head is the same and CI stayed green; a
+  new head or a red or pending gather still starts a fresh clock. (`da55813`)
 - Tests: the relaunch give-up tests could fail on a loaded machine, because
   dispatching the job used up their 1 s wait. (`0eb3861`)
 - `--help` still said CI jobs retry "via the buildkite MCP". (`c912a4e`)
