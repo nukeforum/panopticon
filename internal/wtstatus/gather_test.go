@@ -479,8 +479,23 @@ func TestApplySaysWhenNothingWasWrittenWhileGitWasDeleting(t *testing.T) {
 	aged(t, filepath.Join(left, "tracked.txt"))
 	var log bytes.Buffer
 	fx.abandoning().Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
-	if !strings.Contains(log.String(), "Directory not empty; "+NothingWrittenNote+")") {
+	if !strings.Contains(log.String(), "Directory not empty; "+NothingWrittenNote+"; ") {
 		t.Errorf("want the log to say nothing was written:\n%s", log.String())
+	}
+}
+
+func TestApplySaysWhenGitStoppedInTheTopFolder(t *testing.T) {
+	fx := newFixture(t)
+	left := fx.add("left", "left")
+	fx.write(filepath.Join(left, "build", "out.bin"), "x")
+	for _, old := range []string{filepath.Join("build", "out.bin"), "build", "tracked.txt"} {
+		aged(t, filepath.Join(left, old))
+	}
+	var log bytes.Buffer
+	fx.abandoning().Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
+	want := NothingWrittenNote + "; " + StoppedNote + TopNote + ", with 1 folder(s) and 1 file(s) left, which holds build (drwxr-xr-x), tracked.txt (-rw-r--r--))"
+	if !strings.Contains(log.String(), want) {
+		t.Errorf("want %q in:\n%s", want, log.String())
 	}
 }
 

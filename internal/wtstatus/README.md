@@ -70,7 +70,9 @@ meanwhile is one way a directory is left not empty, and its name points at
 the writer. It then names the directory git stopped at and what that still
 holds (`git stopped at build/x, which holds …`, each entry with its
 permissions and `new` if written since git started), found as the deepest
-directory changed since git started, and any directory it could not read. It does this only for a folder that was a checkout when the removal
+directory changed since git started, and any directory it could not read.
+When no directory below the top was changed, it says `git stopped at the top
+folder`, with a count of the folders and files left there. It does this only for a folder that was a checkout when the removal
 began, has lost its `.git`, and is no longer in `git worktree list`; a
 removal git refused is never finished behind its back. If the rest cannot be
 deleted, the step counts as failed and the branch stays.

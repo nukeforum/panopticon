@@ -133,6 +133,7 @@ const (
 	WrittenNote        = "written during the removal: "
 	NothingWrittenNote = "nothing was written during the removal"
 	StoppedNote        = "git stopped at "
+	TopNote            = "the top folder"
 )
 
 // abandoned describes the folder a removal that began at began left behind: the files
@@ -142,6 +143,8 @@ const (
 // The directory is found by its modification time. Deleting an entry is a write to its
 // directory, so the ones git was working in are newer than began: the one it stopped at
 // and that one's parents, every finished one being gone. The deepest is where it stopped.
+// When none below the top is newer, git stopped in the top folder itself, and that is
+// described instead.
 func abandoned(root string, began time.Time) string {
 	const shown = 5
 	var names, unreadable []string
@@ -177,13 +180,33 @@ func abandoned(root string, began time.Time) string {
 	case len(names) > 0:
 		said = WrittenNote + strings.Join(names, ", ")
 	}
-	if stopped != "" {
+	switch {
+	case stopped != "":
 		said += "; " + StoppedNote + stopped + ", " + holding(filepath.Join(root, stopped), began)
+	default:
+		// No directory below the top was changed: git stopped on an entry of the top
+		// folder without deleting anything inside it, or never came to those left.
+		said += "; " + StoppedNote + TopNote + ", " + top(root) + holding(root, began)
 	}
 	if len(unreadable) > 0 {
 		said += "; unreadable: " + strings.Join(unreadable[:min(shown, len(unreadable))], ", ")
 	}
 	return said
+}
+
+// top counts what is left in the top folder.
+func top(root string) string {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return ""
+	}
+	dirs := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs++
+		}
+	}
+	return fmt.Sprintf("with %d folder(s) and %d file(s) left, ", dirs, len(entries)-dirs)
 }
 
 // holding lists what a directory holds, the first few entries with their type and
