@@ -72,7 +72,9 @@ holds (`git stopped at build/x, which holds …`, each entry with its
 permissions and `new` if written since git started), found as the deepest
 directory changed since git started, and any directory it could not read.
 When no directory below the top was changed, it says `git stopped at the top
-folder`, with a count of the folders and files left there. It does this only for a folder that was a checkout when the removal
+folder`, with how long git had been deleting, a count of the folders and
+files left there, and the entry the folder lists first (git deletes in listing
+order, so that is where it stopped). It does this only for a folder that was a checkout when the removal
 began, has lost its `.git`, and is no longer in `git worktree list`; a
 removal git refused is never finished behind its back. If the rest cannot be
 deleted, the step counts as failed and the branch stays.

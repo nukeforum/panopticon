@@ -186,7 +186,7 @@ func abandoned(root string, began time.Time) string {
 	default:
 		// No directory below the top was changed: git stopped on an entry of the top
 		// folder without deleting anything inside it, or never came to those left.
-		said += "; " + StoppedNote + TopNote + ", " + top(root) + holding(root, began)
+		said += "; " + StoppedNote + TopNote + " " + top(root, began) + holding(root, began)
 	}
 	if len(unreadable) > 0 {
 		said += "; unreadable: " + strings.Join(unreadable[:min(shown, len(unreadable))], ", ")
@@ -194,11 +194,15 @@ func abandoned(root string, began time.Time) string {
 	return said
 }
 
-// top counts what is left in the top folder.
-func top(root string) string {
+// top says how long git had been deleting, counts what is left in the top folder, and
+// names the entry the folder lists first: git deletes in listing order and stops at
+// its first failure, so that entry is the one it stopped on, or the first it never
+// came to if its listing ended early.
+func top(root string, began time.Time) string {
+	said := fmt.Sprintf("after %ds, ", int(time.Since(began).Seconds()))
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return ""
+		return said
 	}
 	dirs := 0
 	for _, e := range entries {
@@ -206,7 +210,14 @@ func top(root string) string {
 			dirs++
 		}
 	}
-	return fmt.Sprintf("with %d folder(s) and %d file(s) left, ", dirs, len(entries)-dirs)
+	said += fmt.Sprintf("with %d folder(s) and %d file(s) left, ", dirs, len(entries)-dirs)
+	if f, err := os.Open(root); err == nil {
+		defer f.Close()
+		if names, _ := f.Readdirnames(1); len(names) == 1 {
+			said += "listing " + names[0] + " first, "
+		}
+	}
+	return said
 }
 
 // holding lists what a directory holds, the first few entries with their type and

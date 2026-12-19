@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -493,9 +494,9 @@ func TestApplySaysWhenGitStoppedInTheTopFolder(t *testing.T) {
 	}
 	var log bytes.Buffer
 	fx.abandoning().Apply([]Step{{Repo: fx.repo, Path: left, Branch: "left", State: Merged}}, nil, &log)
-	want := NothingWrittenNote + "; " + StoppedNote + TopNote + ", with 1 folder(s) and 1 file(s) left, which holds build (drwxr-xr-x), tracked.txt (-rw-r--r--))"
-	if !strings.Contains(log.String(), want) {
-		t.Errorf("want %q in:\n%s", want, log.String())
+	want := regexp.MustCompile(regexp.QuoteMeta(NothingWrittenNote+"; "+StoppedNote+TopNote) + ` after \d+s, with 1 folder\(s\) and 1 file\(s\) left, listing (build|tracked\.txt) first, which holds build \(drwxr-xr-x\), tracked\.txt \(-rw-r--r--\)\)`)
+	if !want.MatchString(log.String()) {
+		t.Errorf("want %s in:\n%s", want, log.String())
 	}
 }
 
