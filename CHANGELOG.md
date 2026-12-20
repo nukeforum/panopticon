@@ -6,6 +6,17 @@ entry names its commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-12-20
+
+### Fixed
+- Jobs: a `needs_input` or `ready_review` job whose session has ended (its
+  tab was closed, or it died with a previous `watch`) no longer takes a
+  `MaxJobs` slot, so a few of them no longer stop every new job. It still
+  keeps its state and still blocks a second job on its PR; re-attaching it
+  takes a slot again. A Rex tab closed by hand sends no exit event, so each
+  dispatch tick now re-checks the jobs' Rex blocks and releases the ones that
+  are gone. (`0840fe8`)
+
 ## 2026-12-19
 
 ### Added
