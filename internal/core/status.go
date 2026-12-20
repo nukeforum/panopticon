@@ -86,7 +86,7 @@ func (rm RenderModel) SignalKind(n int) string {
 // held is the explicit hold set; jobs and queue are the live stores.
 func (a *App) RowStatuses(rm RenderModel, jobs *JobStore, queue *QueueStore, held map[int]bool, now time.Time) map[int]RowStatus {
 	due := map[int]string{}
-	for _, in := range a.eligibleJobs(rm, jobs, held, nil, now, math.MaxInt) {
+	for _, in := range a.eligibleJobs(rm, jobs, held, nil, nil, now, math.MaxInt) {
 		due[in.Number] = in.Kind
 	}
 	out := make(map[int]RowStatus, len(rm.Table1)+len(rm.Commits))

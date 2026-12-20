@@ -34,6 +34,10 @@ type jobHost interface {
 	adopt(store *core.JobStore) (bool, error)
 	// hosts reports whether j's session is live in this host right now, without I/O.
 	hosts(j core.Job) bool
+	// recheck asks, with I/O, whether the sessions hosts believes live still are, and
+	// ends (Model.sessionEnded) the jobs whose sessions are gone. A session whose
+	// liveness cannot be checked is kept. dispatchJobs runs it before counting slots.
+	recheck(m *Model)
 	// launch starts j's session from spec: a NEW one with its seed prompt, or a resume. It
 	// returns the job as it should be stored and the commands that keep the session's
 	// stream alive. It neither focuses the session nor records the launch (see
@@ -165,6 +169,20 @@ func (ptyHost) init() tea.Cmd    { return nil }
 func (ptyHost) hosts(j core.Job) bool { return j.RexBlockID != "" }
 
 func (ptyHost) liveCount(m Model) int { return m.liveMuxCount() + rexJobCount(m) }
+
+// recheck: the in-process sessions report their own exits; only the Rex tabs of jobs a
+// rex-backed watch started need asking. Without a rex CLI they are left as they are (the
+// startup message already said so).
+func (ptyHost) recheck(m *Model) {
+	if rexJobCount(*m) == 0 {
+		return
+	}
+	rx, err := core.NewRexMux()
+	if err != nil {
+		return
+	}
+	m.recheckRexBlocks(rx, rexTabGone)
+}
 
 // rexOnly explains that j's session can only be driven from a Rex-backed watch.
 func rexOnly(j core.Job) error {

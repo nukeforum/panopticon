@@ -98,7 +98,9 @@ func (j Job) IsTerminal() bool {
 	return IsTerminal(j.State)
 }
 
-// IsActive reports whether the job is in flight (counts against MaxJobs).
+// IsActive reports whether the job is in flight: not terminal. An active job blocks a
+// second job on the same PR and survives a restart. Whether it also takes a MaxJobs slot
+// is TakesSlot's call: a job waiting on the user takes one only while its session is live.
 func (j Job) IsActive() bool {
 	switch j.State {
 	case JobQueued, JobRunning, JobNeedsInput, JobReadyReview, JobPushing:
@@ -123,6 +125,20 @@ func (j Job) InProgressProcessState() bool {
 		return true
 	}
 	return false
+}
+
+// TakesSlot reports whether the job takes one of the MaxJobs slots. A job that is
+// actively processing (InProgressProcessState: queued/running/pushing) always does. A job
+// waiting on the user (needs_input / ready_review) does only while live reports its
+// session live: one whose session has ended (closed, or lost with a previous panopticon
+// run) runs nothing until it is re-attached, so it must not keep new jobs from starting.
+// It is still active (IsActive): it keeps its PR from getting a second job and keeps its
+// state. live == nil means no session is live. Terminal jobs never take a slot.
+func (j Job) TakesSlot(live func(Job) bool) bool {
+	if j.InProgressProcessState() {
+		return true
+	}
+	return j.IsActive() && live != nil && live(j)
 }
 
 // ReconcileOrphanedJobs fails every job stuck in an actively-processing state
@@ -263,11 +279,24 @@ func (s *JobStore) Put(j Job) {
 	delete(s.Cleared, itoa(j.Number))
 }
 
-// ActiveCount counts in-flight jobs (against MaxJobs).
+// ActiveCount counts in-flight (IsActive) jobs, as if every waiting job's session were
+// live. It is the cap count for EligibleDispatch, which knows nothing of sessions;
+// EligibleJobs counts SlotsTaken instead.
 func (s *JobStore) ActiveCount() int {
 	n := 0
 	for _, j := range s.Jobs {
 		if j.IsActive() {
+			n++
+		}
+	}
+	return n
+}
+
+// SlotsTaken counts the jobs that take a MaxJobs slot (TakesSlot) given live.
+func (s *JobStore) SlotsTaken(live func(Job) bool) int {
+	n := 0
+	for _, j := range s.Jobs {
+		if j.TakesSlot(live) {
 			n++
 		}
 	}
@@ -314,7 +343,8 @@ func eligibleForDispatch(j Job, exists bool, now time.Time) bool {
 }
 
 // EligibleDispatch decides which DIRTY SELF PRs to enqueue this cycle, honoring
-// AutoFix mode, per-PR debounce, and the global MaxJobs cap. It does NOT check
+// AutoFix mode, per-PR debounce, and the global MaxJobs cap (ActiveCount: with no
+// session knowledge, every waiting job counts as live). It does NOT check
 // the clone (a missing clone surfaces as a failed job from the runner, so the
 // reason is visible rather than silently skipped).
 func (a *App) EligibleDispatch(dirtySelf []int, s *JobStore, now time.Time) []int {
@@ -384,13 +414,18 @@ func ciEligible(j Job, exists bool, sig string) bool {
 // A PR in leased (its worktree is in use by another process: WorktreeLeases) is skipped
 // for every kind too, but only for this cycle: nothing is recorded, so it is considered
 // again on the next tick and starts once the worktree is free. It takes no MaxJobs slot.
-func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]bool, now time.Time) []JobIntent {
-	return a.eligibleJobs(rm, s, held, leased, now, a.MaxJobs)
+//
+// live reports whether a job's session is live; the cap counts SlotsTaken(live), so a
+// needs_input / ready_review job whose session has ended takes no slot (nil: no session
+// is live). It changes only the count: such a job is still active, so its PR still gets
+// no second job.
+func (a *App) EligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]bool, live func(Job) bool, now time.Time) []JobIntent {
+	return a.eligibleJobs(rm, s, held, leased, live, now, a.MaxJobs)
 }
 
 // eligibleJobs is EligibleJobs with the concurrent-job cap as a parameter, so
 // RowStatuses can ask which jobs panopticon would start were a slot free.
-func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]bool, now time.Time, maxJobs int) []JobIntent {
+func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]bool, live func(Job) bool, now time.Time, maxJobs int) []JobIntent {
 	if a.AutoFix == "off" {
 		return nil
 	}
@@ -408,7 +443,7 @@ func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 		return ok && clearedBlocks(c, kind, sig, rm.OthersActivityAt[n], commitAt, now)
 	}
 
-	active := s.ActiveCount()
+	active := s.SlotsTaken(live)
 	emitted := map[int]bool{}
 	var out []JobIntent
 

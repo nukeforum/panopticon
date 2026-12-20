@@ -288,7 +288,7 @@ likely to want:
 | `PANOPTICON_DIR` | `~/.panopticon` | State and config directory. Point it at a scratch dir to experiment. |
 | `PANOPTICON_AUTOFIX` | `confirm` | `off` · `confirm` (sessions wait for your push) · `auto` (sessions push) |
 | `PANOPTICON_CLONE` | — | Local clone: used for worktree paths and as the session cwd |
-| `PANOPTICON_MAX_JOBS` | `2` | Concurrent job sessions |
+| `PANOPTICON_MAX_JOBS` | `2` | Concurrent job sessions (a job waiting for you without a live session doesn't count) |
 | `PANOPTICON_NOTIFY` | `1` | `0` prints notifications instead of sending them |
 | `PANOPTICON_STALL_TICKETS` | `0` | `1` keeps one agentbus ticket per stalled PR |
 

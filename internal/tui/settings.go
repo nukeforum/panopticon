@@ -254,7 +254,7 @@ func (m Model) settingList() []settingRow {
 		{"beg-send", m.app.BegSend,
 			"How an approved review request reaches Slack: direct posts it immediately, draft leaves it for you to send from Slack."},
 		{"max jobs", strconv.Itoa(m.app.MaxJobs),
-			"The maximum number of auto-remediation jobs allowed to run at the same time."},
+			"The maximum number of auto-remediation jobs allowed to run at the same time. A job waiting for you whose session has ended (its tab closed, or lost with a previous run) takes no slot until you re-attach it."},
 		{"model", orDefault(m.app.FixModel),
 			"The Claude model new job sessions on your own PRs (and beg compose/send) start in: default lets claude pick, or choose fable, opus, sonnet or haiku. A running or re-attached session keeps the model it started with."},
 		{"auto-review", onOff(m.app.AutoReview),

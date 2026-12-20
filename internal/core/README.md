@@ -365,7 +365,7 @@ built-in default.
 | `clonePath` | string | optional local-clone hint (`--clone` / `PANOPTICON_CLONE`) |
 | `autofix` | string | `off` \| `confirm` \| `auto` |
 | `begSend` | string | `direct` \| `draft` |
-| `maxJobs` | int | concurrent-job cap (default 2) |
+| `maxJobs` | int | concurrent-job cap (default 2); a job waiting for you whose session has ended takes no slot ([jobs.md](jobs.md#job-lifecycle)) |
 | `fixModel` | string | `claude --model` for SELF job and beg sessions (unset = claude's default) |
 | `reviewModel` | string | `claude --model` for re-review sessions on OTHERS PRs (unset = `opus`; never falls back to `fixModel`) |
 | `autoReview` | bool\* | dispatch re-review jobs on OTHERS PRs (unset = on) |
@@ -427,7 +427,7 @@ The settings-screen preferences this applies to are `PANOPTICON_AUTOFIX`,
 | `PANOPTICON_AUTOFIX` | Remediation mode: `off` \| `confirm` (default) \| `auto`. See [jobs.md](jobs.md#autofix-modes--panopticon_autofix). |
 | `PANOPTICON_CLONE` | Optional local-clone hint (also `--clone`) — remediation-prompt hint / session cwd, and the source for `git worktree list` (the only git panopticon itself runs). Not required. |
 | `PANOPTICON_WORKTREE_DIR` | Legacy/advisory worktree-dir hint (default `~/.panopticon/worktrees`); the remediation session owns its own workspace regardless. |
-| `PANOPTICON_MAX_JOBS` | Global cap on concurrent remediation jobs (default 2). |
+| `PANOPTICON_MAX_JOBS` | Global cap on concurrent remediation jobs (default 2). A job waiting for you whose session has ended takes no slot. |
 | `PANOPTICON_FIX_MODEL` | Model for SELF job and beg sessions, passed as `claude --model` (alias or full id). Overrides the settings-screen `model` / `config.json` `fixModel`; default = claude's normal default (do not force haiku). |
 | `PANOPTICON_REVIEW_MODEL` | Model for re-review sessions on OTHERS PRs, passed as `claude --model` (alias or full id). Overrides the settings-screen `review model` / `config.json` `reviewModel`; default = `opus`. Independent of `PANOPTICON_FIX_MODEL`. |
 | `PANOPTICON_MUX_BACKEND` | Where job sessions run: `auto` (default: Rex blocks when `watch` runs in a Rex pane, else the in-process Jobs-tab mux), `pty` or `rex`. See [Hosting job sessions in Rex](../tui/README.md#hosting-job-sessions-in-rex). Any other value is an error. |

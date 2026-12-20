@@ -238,7 +238,10 @@ Jobs tab — see [Hosting job sessions in Rex](#hosting-job-sessions-in-rex).)
   the unchanged `EligibleJobs` decision (holds / drafts / `MaxJobs` / per-PR
   priority) and creates a **background** muxed session per intent, added to
   the registry **without switching tabs** — the `●N` badge on both tab
-  labels surfaces it.
+  labels surfaces it. It tells `EligibleJobs` which jobs' sessions are live
+  (`jobSessionLive`: a live registry session for the PR, or a recorded Rex
+  tab), so a `needs_input` / `ready_review` job whose session has ended takes
+  no `MaxJobs` slot ([jobs.md](../core/jobs.md#job-lifecycle)).
 - **Layout.** A left **side-list** — the merged live-sessions ∪
   detached-jobs list (see below), one row each (`> ● #1234 rebase  📄
   ready`: the LIST cursor, a live `●` / exited `○` glyph, an unread `•` dot,
@@ -347,20 +350,26 @@ Any other value is an error.
   queued/running/pushing after that is failed ("session exited (code N)
   without reporting a status"). If the event stream drops, it is restarted
   after 5s, and every hosted block is re-checked for exits missed in the gap.
+  Rex sends no exit for a tab that is closed (by hand, say) rather than
+  exited, so each dispatch tick also re-checks every job's block with `rex
+  block ls` and ends the jobs whose block is gone, the same way: a waiting job
+  keeps its state and frees its `MaxJobs` slot. A block whose check fails is
+  kept.
 - **Quitting keeps them.** Unlike the PTY mux, quitting `watch` leaves
   Rex-hosted sessions running. The next `watch` adopts every job whose block
   `rex block ls` still lists, and reconciles the rest as usual. If that check
   itself fails, jobs are left as they are and the startup message says so.
   Jobs adopted from another session are found and driven there, but their
-  exits are not streamed; their status file is still folded every tick.
+  exits are not streamed; their status file is still folded every tick, and
+  the dispatch tick's block re-check notices when their tab is gone.
 - **Rex jobs seen from the PTY mux.** A `watch` on the PTY mux (outside Rex,
   or `pty`) leaves jobs running in Rex alone. Their Jobs-tab rows show
   `● #N kind (rex)` and count as live, and they are never failed as orphaned.
   `enter` and `p` on them refuse with a hint to run `watch` in a Rex pane.
   `x`, `panopticon cancel` and auto-clear close their Rex tab, when a `rex`
-  CLI is available. At startup, with `rex` available, jobs whose Rex tab is
-  gone are released and reconciled as usual. Without `rex`, they are left as
-  they are and the startup message says so.
+  CLI is available. At startup and on each dispatch tick, with `rex`
+  available, jobs whose Rex tab is gone are released and reconciled as usual.
+  Without `rex`, they are left as they are and the startup message says so.
 - **Notifications.** In a Rex pane, notifications go through Rex as well:
   panopticon writes them to its own pane as OSC 777, and Rex posts them as
   notifications from that pane. This follows from running in a Rex terminal, not

@@ -138,7 +138,27 @@ func closeRexJob(m *Model, rx *core.RexMux, j core.Job) {
 	}
 }
 
-// rexJobCount is the number of jobs with a running Rex tab.
+// rexTabGone is why a job's session ended when its block disappeared with no exit event.
+const rexTabGone = "session ended without reporting a status (its Rex tab was closed)"
+
+// recheckRexBlocks asks Rex whether each job's block still exists and ends (sessionEnded,
+// with why) every job whose block is gone. Rex sends no exit event for a block that is
+// closed rather than exited, such as a tab the user closed, so without this check such a
+// job would keep its RexBlockID, and look live, until the next startup. A block whose
+// liveness cannot be checked is kept. Shared by both hosts.
+func (m *Model) recheckRexBlocks(rx *core.RexMux, why string) {
+	for _, j := range m.jobs.List() {
+		if j.RexBlockID == "" {
+			continue
+		}
+		if alive, err := rx.BlockAlive(j.RexSession, j.RexBlockID); err == nil && !alive {
+			m.sessionEnded(j, why)
+		}
+	}
+}
+
+// rexJobCount is the number of jobs with a recorded Rex tab (RexBlockID); a tab closed by
+// hand counts until the next recheck notices.
 func rexJobCount(m Model) int {
 	n := 0
 	for _, j := range m.jobs.List() {
@@ -150,6 +170,9 @@ func rexJobCount(m Model) int {
 }
 
 func (h *rexHost) hosts(j core.Job) bool { return j.RexBlockID != "" }
+
+// recheck re-checks every hosted job's block (recheckRexBlocks).
+func (h *rexHost) recheck(m *Model) { m.recheckRexBlocks(h.rx, rexTabGone) }
 
 func rexLabel(j core.Job) string { return fmt.Sprintf("#%d %s", j.Number, j.Kind) }
 
@@ -278,14 +301,7 @@ func (m Model) handleRexMsg(h *rexHost, msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		h.startWatch()
 		// Exits during the gap were missed: re-check every hosted job's block.
-		for _, j := range m.jobs.List() {
-			if j.RexBlockID == "" {
-				continue
-			}
-			if alive, err := h.rx.BlockAlive(j.RexSession, j.RexBlockID); err == nil && !alive {
-				(&m).sessionEnded(j, "session ended without reporting a status (while exit detection was down)")
-			}
-		}
+		(&m).recheckRexBlocks(h.rx, "session ended without reporting a status (while exit detection was down)")
 		return m, h.waitEvent()
 	}
 	return m, nil

@@ -16,16 +16,22 @@ import (
 // registry WITHOUT switching activeTab (queue + badge; attentionCount surfaces it on both
 // tab labels). AUTOFIX=off dispatches nothing. A PR whose worktree is leased (another
 // process is working in it) is skipped this cycle and noted in leaseWaits.
+//
+// The MaxJobs cap counts only the jobs that take a slot (core.Job.TakesSlot): a job
+// waiting on the user whose session is not live (jobSessionLive) takes none. Rex blocks
+// are re-checked first (host.recheck), so a closed Rex tab frees its job's slot.
 func (m *Model) dispatchJobs() []tea.Cmd {
 	m.leaseWaits = nil
 	if m.app.AutoFix == "off" {
 		return nil
 	}
+	m.host.recheck(m)
 	now := time.Now()
 	held := m.holds.HeldSet()
+	live := m.jobSessionLive
 	leased, why := m.leasedPRs()
 	if len(leased) > 0 {
-		for _, in := range m.app.EligibleJobs(m.cached, m.jobs, held, nil, now) {
+		for _, in := range m.app.EligibleJobs(m.cached, m.jobs, held, nil, live, now) {
 			if leased[in.Number] {
 				if m.leaseWaits == nil {
 					m.leaseWaits = map[int]string{}
@@ -34,7 +40,7 @@ func (m *Model) dispatchJobs() []tea.Cmd {
 			}
 		}
 	}
-	todo := m.app.EligibleJobs(m.cached, m.jobs, held, leased, now)
+	todo := m.app.EligibleJobs(m.cached, m.jobs, held, leased, live, now)
 	if len(todo) == 0 {
 		return nil
 	}
@@ -237,6 +243,21 @@ func (m *Model) clearCheckedOff() bool {
 // syncDropped mirrors the pinned merged/closed rows into the render model the frame reads.
 func (m *Model) syncDropped() {
 	m.cached.MergedClosed = m.dropped.List()
+}
+
+// jobSessionLive reports whether j's session is live right now, without I/O: a live
+// registry session for its PR (the PTY mux), or a Rex block the host records as running
+// (host.hosts).
+func (m Model) jobSessionLive(j core.Job) bool {
+	if m.host.hosts(j) {
+		return true
+	}
+	for _, s := range m.muxSessions {
+		if s.num != 0 && s.num == j.Number && s.live() {
+			return true
+		}
+	}
+	return false
 }
 
 // liveMuxCount is the number of live registry sessions (feeds the header "sessions: N

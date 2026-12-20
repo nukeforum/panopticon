@@ -104,6 +104,22 @@ after it went terminal (CI instead debounces by the *failing-check
 signature* — it re-triages only when the set of failing checks changes, with
 no time component).
 
+**What takes a `MaxJobs` slot** (`Job.TakesSlot`, counted by `SlotsTaken`):
+a queued, running or pushing job always; a `needs_input` or `ready_review` job
+only while its session is live. A job waiting for you whose session has ended
+(its tab was closed, or it died with a previous `watch`) runs nothing, so it
+does not keep new jobs from starting. It is still active: it keeps its state,
+its PR still gets no second job, and re-attaching it (`enter` / `g`) starts
+its session again, which takes a slot again. That can put the count over the
+cap for a while; new jobs then wait until it is back under. `watch` decides
+liveness (`EligibleJobs`' `live` argument): a live session in the PTY mux, or
+a Rex tab that `rex block ls` still lists. Rex reports no exit for a tab that
+is closed rather than exited, so each dispatch tick re-checks the jobs' Rex
+blocks first and ends a closed one's session as an exit would (a waiting job
+keeps its state; a running one that never reported is failed); a block Rex
+cannot answer for keeps its slot. `poll` dispatches no jobs, and
+`RowStatuses` lifts the cap, so neither needs liveness.
+
 An **interactive session** is created — `claude [--model <m>] --session-id <uuid>
 --append-system-prompt "<contract>" "<seed>"` (model from the settings-screen
 `model` row / `PANOPTICON_FIX_MODEL`, or for a re-review the separate `review model`
