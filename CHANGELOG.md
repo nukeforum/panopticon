@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 2026-12-21
 
+### Added
+- Holds from the command line: `panopticon hold <pr>...` and
+  `panopticon unhold <pr>...` set and clear the same holds as `h`, and
+  `panopticon holds` lists them, so an agent can keep a PR out of jobs and
+  the merge queue without the TUI or turning it into a draft. They work
+  while a `watch` runs: `watch` now re-reads `holds.json` every second and
+  before each dispatch and enqueue, and `h` changes only its own PR's entry,
+  so it no longer overwrites holds set from outside. (`859a521`)
+
 ### Fixed
 - Merge queue: auto-queue no longer adds a PR that has an active job
   (`queued`, `running`, `pushing`, `needs_input` or `ready_review`). Such a
