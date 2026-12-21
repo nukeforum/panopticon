@@ -6,6 +6,12 @@ entry names its commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-12-21
+
+### Changed
+- Tracker: the SELF PRs panel title counts its rows, `▾ SELF PRs (3)`, and
+  shows `(0)` when there are none. (`adf705b`)
+
 ## 2026-12-20
 
 ### Fixed
