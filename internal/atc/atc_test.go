@@ -1259,6 +1259,7 @@ func TestWhichGitCommandsChangeAWorktree(t *testing.T) {
 		"cd /w/alpha && git push -q origin HEAD 2>&1 | tail -2", "git -c core.editor=true rebase --continue",
 		"git --no-pager -C /w/alpha merge origin/develop", "git worktree remove /w/alpha", "git worktree move /w/alpha /w/b",
 		"git stash", "git add -A\ngit commit -q -F msg", "(git pull)", "git push>out",
+		`bash -c 'git pull'`, `sh -c "git push"`, "x=`git stash`", `git commit"`,
 	}
 	for _, command := range writes {
 		if !gitWriteRE.MatchString(command) {
@@ -1269,6 +1270,7 @@ func TestWhichGitCommandsChangeAWorktree(t *testing.T) {
 		"git status", "git log --oneline -3", "git diff origin/develop...HEAD", "git show --stat HEAD", "git fetch -q origin x",
 		"git merge-base --is-ancestor fa72714 FETCH_HEAD", "git -C /w/alpha log -1", "git worktree list --porcelain",
 		"git ls-remote origin refs/heads/x", "git --no-pager log", "git rev-parse HEAD", "git add-on", "git pushy",
+		`bash -c 'git merge-base a b'`, `sh -c "git add-on"`, "x=`git merge-base a b`",
 	}
 	for _, command := range reads {
 		if gitWriteRE.MatchString(command) {
@@ -1284,13 +1286,16 @@ func TestWorktreeNamedFromTheHomeFolder(t *testing.T) {
 	for _, text := range []string{
 		"cd " + alpha + " && git commit", "cd ~" + rest + " && git commit", `cd "$HOME` + rest + `" && git commit`,
 		"git -C ${HOME}" + rest + "/app push", "cd ~" + rest + "/app/src",
+		`cd "$HOME"` + rest + " && git commit", `git -C "${HOME}"` + rest + "/app push",
 	} {
 		found := e.worktreeKeys(text)
 		if len(found.keys) != 1 || found.keys[0] != "alpha" || found.dirs["alpha"] != alpha {
 			t.Errorf("%q names worktree alpha at %s: %v %v", text, alpha, found.keys, found.dirs)
 		}
 	}
-	for _, text := range []string{"cd ~/elsewhere" + rest, "cd $HOMEX" + rest, "cd ~other" + rest} {
+	for _, text := range []string{"cd ~/elsewhere" + rest, "cd $HOMEX" + rest, "cd ~other" + rest,
+		`cd "$HOME/elsewhere"` + rest, `cd "$HOMEX"` + rest, `cd '$HOME'` + rest,
+	} {
 		if found := e.worktreeKeys(text); !found.empty() {
 			t.Errorf("%q names no worktree: %v", text, found.keys)
 		}

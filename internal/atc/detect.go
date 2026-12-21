@@ -25,10 +25,12 @@ var (
 	// git commands that change a worktree's checkout, or the branch it has checked out:
 	// `push` publishes that branch, so a push by anyone but the holder collides with the
 	// holder's rebase or commits; `worktree remove|move` takes the worktree away. The verb
-	// must end there, so `merge-base`, `add-…` and the like are reads (or not git's).
+	// must end there, at the end of the command, a space, an operator or a closing quote
+	// or backtick (`bash -c 'git pull'`, x=`git stash`), so `merge-base`, `add-…` and the
+	// like are reads (or not git's).
 	gitWriteRE = regexp.MustCompile(`\bgit\s+(?:-C\s+\S+\s+|-c\s+\S+\s+|--[\w-]+(?:=\S+)?\s+)*` +
 		`(commit|checkout|switch|rebase|merge|reset|stash|pull|push|cherry-pick|add|rm|mv|restore|clean|apply|am|revert` +
-		`|worktree\s+(?:remove|move))(?:$|[\s;&|)<>])`)
+		`|worktree\s+(?:remove|move))(?:$|[\s;&|)<>'"` + "`" + `])`)
 	serialRE     = regexp.MustCompile(`\b(emulator-\d{4})\b`)
 	serialFullRE = regexp.MustCompile(`^emulator-\d{4}$`)
 	adbRE        = regexp.MustCompile(`\badb\s+(?:-s\s+\S+\s+)?([^;&|\n]*)`)
@@ -352,8 +354,9 @@ func (e *Env) wrapperWorktree(wrapper string) (key, dir string) {
 	return "", ""
 }
 
-// homeFormsRE is the ways a command names the home folder besides its absolute path.
-const homeFormsRE = `~|\$HOME|\$\{HOME\}`
+// homeFormsRE is the ways a command names the home folder besides its absolute path,
+// the variable alone in double quotes included (`"$HOME"/…`).
+const homeFormsRE = `~|\$HOME|\$\{HOME\}|"\$HOME"|"\$\{HOME\}"`
 
 var homeFormRE = regexp.MustCompile(`^(?:` + homeFormsRE + `)/`)
 
@@ -366,7 +369,7 @@ func (e *Env) fromHome(path string) string {
 }
 
 // worktreeKeys are the worktrees named in text by absolute paths, or by paths from the
-// home folder (`~/…`, `$HOME/…`).
+// home folder (`~/…`, `$HOME/…`, `"$HOME"/…`).
 func (e *Env) worktreeKeys(text string) keyed {
 	var found keyed
 	run := e.Devices.RunDirectory
