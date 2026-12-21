@@ -141,16 +141,30 @@ func (e *Env) folderGB(path string) (float64, bool) {
 	return 0, false
 }
 
-// LedgerStep measures the folders when a measurement is due and nothing is building.
+// ledgerGrace is the share of disk.ledger_seconds a due measurement waits for a moment
+// with no build before it is taken anyway.
+const ledgerGrace = 1.0 / 8
+
+// LedgerStep measures the folders when a measurement is due and nothing is building. On
+// a machine that always has a build running that moment never comes, so a measurement
+// that has waited ledgerGrace of the period past due is taken with builds running: du
+// runs at background priority, and day-old sizes cannot say where today's space went.
 func (e *Env) LedgerStep(out io.Writer) error {
 	if e.Disk.LedgerSeconds <= 0 || e.cleaning() != 0 {
 		return nil
 	}
-	if last := tailJSONLines(e.ledgerPath(), 64<<10); len(last) > 0 && e.Now()-num(last[len(last)-1].d, "t") < e.Disk.LedgerSeconds {
-		return nil
+	overdue := false
+	if last := tailJSONLines(e.ledgerPath(), 64<<10); len(last) > 0 {
+		age := e.Now() - num(last[len(last)-1].d, "t")
+		if age < e.Disk.LedgerSeconds {
+			return nil
+		}
+		overdue = age >= e.Disk.LedgerSeconds*(1+ledgerGrace)
 	}
-	if builds, err := e.runningBuilds(4 * time.Second); err != nil || len(builds) > 0 {
-		return err // a build is running: try again at the next step
+	if !overdue {
+		if builds, err := e.runningBuilds(4 * time.Second); err != nil || len(builds) > 0 {
+			return err // a build is running: try again at the next step
+		}
 	}
 	sizes := Dict{}
 	for _, folder := range e.ledgerFolders() {

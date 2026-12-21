@@ -531,9 +531,36 @@ func TestLedgerMeasuresFoldersWhenNothingBuilds(t *testing.T) {
 		rows[0].ChangeGB < 12.09 || rows[0].ChangeGB > 12.11 || rows[1].Path != gradle || rows[1].ChangeGB != 0 || at != w.now {
 		t.Errorf("the latest measurement, largest first, with its change: %+v at %v", rows, at)
 	}
+	// A machine that always has a build running: the measurement waits past due for a
+	// quiet moment, but not for ever.
+	w.builds[alpha] = 5
+	w.now += 24 * 3600
+	if out := step(); out != "" {
+		t.Errorf("just due, it waits for the build to end: %q", out)
+	}
+	w.now += 24*3600*ledgerGrace - 1
+	if out := step(); out != "" {
+		t.Errorf("it still waits within the grace: %q", out)
+	}
+	w.now++
+	w.sizes[roots] = 330
+	if out := step(); out != "LEDGER measured 2 folders\n" {
+		t.Errorf("past the grace it is measured with a build running: %q", out)
+	}
+	if out := step(); out != "" {
+		t.Errorf("and then not again within the day: %q", out)
+	}
+	delete(w.builds, alpha)
+	w.sizes[roots] = 322.6
+	w.now += 24 * 3600
+	step()
+	rows, at = e.ledger()
+	if len(rows) != 2 || rows[0].GB != 322.6 || rows[0].ChangeGB > -7.39 || rows[0].ChangeGB < -7.41 || at != w.now {
+		t.Errorf("the measurement taken during a build is the one compared against: %+v at %v", rows, at)
+	}
 	var report strings.Builder
 	e.DiskReport(&report)
-	if !strings.Contains(report.String(), "   322.6 GB  +12.1  "+roots) || !strings.Contains(report.String(), "   120.0 GB  +0.0  "+gradle) {
+	if !strings.Contains(report.String(), "   322.6 GB  -7.4  "+roots) || !strings.Contains(report.String(), "   120.0 GB  +0.0  "+gradle) {
 		t.Errorf("the report lists it:\n%s", report.String())
 	}
 }

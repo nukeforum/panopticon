@@ -477,8 +477,9 @@ between passes is in `reclaim.json`.
   has been falling over the last three hours and, at that rate, when builds
   would be held. A rise of more than 5 GB between two samples is taken for a
   clean-up, and the rate is measured from after it.
-- **Ledger.** Every `disk.ledger_seconds` (a day), and only while no build is
-  running, the service measures the worktree roots and the folders in
+- **Ledger.** Every `disk.ledger_seconds` (a day), while no build is running,
+  or with builds running once it is an eighth of that (three hours) past due,
+  the service measures the worktree roots and the folders in
   `disk.ledger` with `du` at background priority, and appends the sizes to
   `disk-ledger.jsonl`. `panopticon atc disk`, the tab and the dashboard list
   the latest sizes with the change since the measurement before, which is

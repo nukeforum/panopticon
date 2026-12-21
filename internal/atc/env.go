@@ -147,7 +147,7 @@ type Settings struct {
 		FallGB      float64 `json:"fall_gb"`
 		FallSeconds float64 `json:"fall_seconds"`
 		// Ledger: the folders whose size is measured for the ledger, at most every
-		// LedgerSeconds and only while no build runs. 0 turns it off.
+		// LedgerSeconds, while no build runs or once it is well past due. 0 turns it off.
 		Ledger        []string `json:"ledger"`
 		LedgerSeconds float64  `json:"ledger_seconds"`
 	} `json:"disk"`

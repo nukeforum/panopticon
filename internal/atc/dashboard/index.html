@@ -798,7 +798,7 @@ function renderSpace(d) {
       h("td", {class: "num"}, r.change == null ? h("span", {class: "muted"}, "–") : signed(r.change)))))
     : empty("No folder has been measured yet."));
   $("space-def").textContent = (k.trend ? "Free space is " + k.trend + ". " : "") +
-    (k.ledger_at ? "Folders measured " + ago(d.generated_at - k.ledger_at) + ", while no build was running; " +
+    (k.ledger_at ? "Folders measured " + ago(d.generated_at - k.ledger_at) + "; " +
       "change is since the measurement before. " : "") +
     "ATC removes build output from idle worktrees, unused build-cache entries, finished subagent worktrees, old run files " +
     "and caches of unused tool versions by itself; the less space is free, the sooner.";
