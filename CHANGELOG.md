@@ -29,6 +29,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   writes in a worktree, so a session can no longer push the branch of a
   worktree another session holds; `git --<option> <verb>` is read as `git
   <verb>`. `git merge-base` is no longer mistaken for `git merge`. (`ab01d96`)
+- ATC: a git write inside quotes or backticks (`bash -c 'git pull'`, `sh -c
+  "git push"`, ``x=`git stash` ``) counts as a write again; `ab01d96` had
+  read it as a read. A worktree named with the home variable quoted alone
+  (`"$HOME"/…`, `"${HOME}"/…`) is now in that worktree too. (`9192b78`)
 - Merge queue: auto-queue no longer adds a PR that has an active job
   (`queued`, `running`, `pushing`, `needs_input` or `ready_review`). Such a
   job may move the head or hold commits that are not pushed, so the queue
