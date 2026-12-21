@@ -150,7 +150,10 @@ clear the pinned merged/closed rows · `d` beg-review panel · `J` tickets panel
 `r` refresh · `s` settings · `1`/`2`/`3`/`tab` switch tabs (`t` Jobs, `a` ATC) · `e`
 collector-error · `h`/`?` help · `q` quit. **`h` is context-sensitive:** it
 holds the focused PR only when the SELF panel is row-focused, and opens help
-everywhere else; **`?` always opens help**. (Clearing jobs — `x`/`X` — and
+everywhere else; **`?` always opens help**. `h` changes only that PR's entry in
+`holds.json`, and the model re-reads the file every second and before each
+dispatch, so holds set with `panopticon hold` / `unhold` while `watch` runs are
+kept and honored (see [jobs.md](../core/jobs.md)). (Clearing jobs — `x`/`X` — and
 pushing — `p` — live on the [Jobs tab](#jobs-tab-terminal-multiplexer).)
 
 **Pinned merged/closed.** A SELF/OTHERS PR that merges or closes shows as a dim
@@ -461,8 +464,8 @@ itself removes nothing.
 model.go      Model + messages + NewModel/Init/Update (tick + collect dispatch) + tab switching + RunWatch
 bindings.go   the key table (bindings), keyContext, the tip line (tips, fitTips) and pinning it to the window's foot (pinFooter)
 help.go       the help overlay's sections and helpPanel, KeyReference for --help, helpRow/helpPara
-keys.go       key/mouse routing, section/row navigation, hold toggle (context-sensitive h), unseen tracking, help/error overlay keys
-dispatch.go   Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, checked-off clear, dropped sync
+keys.go       key/mouse routing, section/row navigation, hold toggle (context-sensitive h, via core.SetHolds), unseen tracking, help/error overlay keys
+dispatch.go   Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, holds re-read, checked-off clear, dropped sync
 begflow.go    beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
 tickets.go    the ticketing provider: start/switch/stop, merged-PR Record (a failed one waits in core's tickets-pending.json, retried each tick while the provider runs and on its next start), Work off the UI thread (stale-result guard), J panel (items, actions), the provider's settings rows
 queueflow.go  per-tick auto-enqueue (in-flight dedupe, attempt log prune/record, notify)

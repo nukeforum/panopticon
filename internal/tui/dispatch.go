@@ -271,3 +271,20 @@ func (m Model) liveMuxCount() int {
 	}
 	return n
 }
+
+// reloadHolds re-reads holds.json into m.holds, so a hold set or cleared by `panopticon
+// hold` / `unhold` while watch runs takes effect. It runs each second and on each
+// collect just before dispatchJobs and autoEnqueue. A file that cannot be read keeps the
+// last good holds in force (dropping them would start jobs on held PRs) and says so once.
+func (m *Model) reloadHolds() {
+	s, err := m.app.ReadHolds()
+	if err != nil {
+		if msg := core.Asciiize(err.Error()); msg != m.holdsErr {
+			m.holdsErr = msg
+			m.setTransient("holds.json: " + msg + " — keeping the last holds")
+		}
+		return
+	}
+	m.holdsErr = ""
+	*m.holds = *s
+}

@@ -378,7 +378,7 @@ func keyTable() []binding {
 			help:   "Start a job session even though the PR is held.",
 			tipFor: forceTip, prio: prioAction},
 		{keys: []string{"h"}, label: "h", group: grpSelfRow, ctx: ctxSelfRow,
-			help: "Hold or unhold the PR: a held PR gets no jobs and is not added to the merge queue (drafts are always held; ✋ marks both). In a SELF row h is hold, not help: ? is help everywhere.",
+			help: "Hold or unhold the PR: a held PR gets no jobs and is not added to the merge queue (drafts are always held; ✋ marks both). From a shell: panopticon hold / unhold <pr>, and panopticon holds lists them. In a SELF row h is hold, not help: ? is help everywhere.",
 			tipFor: func(m Model) string {
 				r, ok := m.focusedSelf()
 				switch {

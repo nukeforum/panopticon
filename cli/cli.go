@@ -62,6 +62,10 @@ Usage:
   panopticon jobs                 list auto-remediation jobs
   panopticon cancel  <n>          cancel a job (a running watch applies it + stops its session)
   panopticon stalled [--json]     your stalled PRs and why, from the last gather (read-only)
+  panopticon hold   <pr>...       hold PRs: no remediation job, no auto-queue (a running
+                                  watch applies it before its next dispatch)
+  panopticon unhold <pr>...       clear those holds
+  panopticon holds                list the held PRs
   panopticon worktrees [--gc [--apply]] ...
                                   classify every worktree (in-use, wip, merged, dead,
                                   dangling, parked) and clean up finished ones; also
@@ -185,14 +189,16 @@ the settings "review model" row; default opus). The auto-review setting
 (PANOPTICON_AUTOREVIEW=0) turns it off. It never commits or pushes; posting its review
 follows AUTOFIX like a push (p tells it to post). A review job that clears waits for a
 newer commit before the PR is reviewed again.
-A HELD PR (h in the SELF panel) and a DRAFT PR are skipped entirely — no rebase, ci,
-or feedback job is ever dispatched for them regardless of updates, and they are not
-added to the merge queue (beg and notifications still work). Explicit holds persist in
-$PANOPTICON_DIR/holds.json; drafts are auto-held without an entry. A PR whose worktree
-is leased gets no job until the worktree is free; its row says the job waits. Leased
-means: another Claude Code session holds it or a build is running in it (as 'panopticon
-atc' sees it), or it is git-worktree-locked. Where ATC is not in use, any process with
-its cwd inside the worktree leases it instead.
+A HELD PR (h in the SELF panel, or 'panopticon hold <pr>...') and a DRAFT PR are
+skipped entirely — no rebase, ci, or feedback job is ever dispatched for them regardless
+of updates, and they are not added to the merge queue (beg and notifications still
+work). Explicit holds persist in $PANOPTICON_DIR/holds.json; drafts are auto-held
+without an entry. 'hold' / 'unhold' work with or without a running watch, which
+re-reads holds.json every second and before each dispatch; 'holds' lists them. A PR
+whose worktree is leased gets no job until the worktree is free; its row says the job
+waits. Leased means: another Claude Code session holds it or a build is running in it
+(as 'panopticon atc' sees it), or it is git-worktree-locked. Where ATC is not in use,
+any process with its cwd inside the worktree leases it instead.
 A job is an INTERACTIVE watched session (claude --session-id <uuid> "<seed>"), so there
 is NO unattended auto-push in the default mode: PANOPTICON_AUTOFIX = off (no auto-create)
 | confirm (default; the seed tells the session to PREPARE the change and STOP before
@@ -312,8 +318,14 @@ func Main() {
 		code = a.RunCancel(rest)
 	case "stalled":
 		code = a.RunStalled(rest)
+	case "hold":
+		code = a.RunHold(rest)
+	case "unhold":
+		code = a.RunUnhold(rest)
+	case "holds":
+		code = a.RunHolds(rest)
 	default:
-		fmt.Fprintf(os.Stderr, "panopticon: unknown mode '%s' (expected: start | watch | poll | stop | jobs | cancel <n> | stalled | worktrees | atc)\n", mode)
+		fmt.Fprintf(os.Stderr, "panopticon: unknown mode '%s' (expected: start | watch | poll | stop | jobs | cancel <n> | stalled | hold <pr>... | unhold <pr>... | holds | worktrees | atc)\n", mode)
 		code = 1
 	}
 	os.Exit(code)

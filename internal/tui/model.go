@@ -189,9 +189,14 @@ type Model struct {
 	scroll int
 
 	// holds (auto-remediation exclusion). Explicit user holds only; a draft PR is
-	// auto-held at the eligibility check (see core.EligibleJobs). Toggled by `h` when
-	// the SELF panel is row-focused; persisted to holds.json on toggle.
+	// auto-held at the eligibility check (see core.EligibleJobs). A mirror of
+	// holds.json: `h` on a SELF row and `panopticon hold` / `unhold` change the file
+	// (core.SetHolds), and reloadHolds re-reads it each second and before each dispatch.
+	// The pointer is shared by every copy of the Model and updated in place.
 	holds *core.HoldStore
+	// holdsErr is why the last re-read of holds.json failed ("" when it did not); the
+	// last good holds stay in force meanwhile (see reloadHolds).
+	holdsErr string
 	// dropped pins merged/closed rows (dropped.json) above the sections until `c` clears
 	// them; mirrored into cached.MergedClosed (see syncDropped).
 	dropped *core.DroppedStore
@@ -681,6 +686,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// collects by folding any status artifacts the watched sessions wrote.
 		(&m).applyCancelRequests()
 		(&m).sweepArtifacts()
+		// Pick up holds set or cleared by `panopticon hold` / `unhold` (the ✋ marker, g).
+		(&m).reloadHolds()
 		// Keep the board current while it is on screen.
 		var board tea.Cmd
 		if m.atcTick++; m.activeTab == tabATC {
@@ -751,6 +758,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Fold any status artifacts the watched sessions wrote, then auto-create
 			// background sessions for the newly-eligible intents (queue + badge).
 			(&m).sweepArtifacts()
+			// Holds another process changed since the last second's re-read count now,
+			// before anything is dispatched or queued.
+			(&m).reloadHolds()
 			cmds = append(cmds, (&m).dispatchJobs()...)
 			// Send approved, unblocked base-branch PRs to the merge queue.
 			cmds = append(cmds, (&m).autoEnqueue()...)

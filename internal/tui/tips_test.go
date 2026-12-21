@@ -91,7 +91,7 @@ func tipFixtures() []tipFixture {
 			want:  []string{"↑/↓ row", "←/esc back", "enter/n open PR", "space flag beg", "g start job", "h hold", "? help"},
 			not:   []string{"G force start", "unhold", "p push", "x clear job", "↑/↓ section", "→/enter"}},
 		{name: "held SELF row", ctx: ctxSelfRow,
-			build: func(t *testing.T) Model { m := trackerAt(t, secSelf); m.holds.Toggle(41); return m },
+			build: func(t *testing.T) Model { m := trackerAt(t, secSelf); holdOnDisk(t, &m, 41); return m },
 			want:  []string{"G force start", "h unhold"},
 			not:   []string{"g start job"}},
 		{name: "flagged SELF row", ctx: ctxSelfRow,

@@ -14,11 +14,13 @@ import (
 )
 
 // DirLock is the single-writer guard for PANOPTICON_DIR. watch, poll and start each
-// read-modify-write state.json / jobs.json / beg.json / holds.json / dropped.json, and
-// watch keeps its own in-memory copies it rewrites wholesale — so two writers at once
+// read-modify-write state.json / jobs.json / beg.json / dropped.json, and watch keeps
+// its own in-memory copies it rewrites wholesale — so two writers at once
 // lose updates, double-fire notifications, and (two watches) double-dispatch job
 // sessions. The lock is an flock(2) on panopticon.lock: the kernel drops it when the
 // holding process exits, however it exits, so there is no stale-lock cleanup.
+// holds.json is the exception: it has writers outside the lock holder, and its own lock
+// (holds.lock, see SetHolds).
 type DirLock struct {
 	f *os.File
 }

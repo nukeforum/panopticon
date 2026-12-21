@@ -24,15 +24,26 @@ which never changes its branch. A session is created only on such an event
 (never per tick).
 
 **Held / draft PRs are skipped.** A PR that is **held** (press **`h`** on the
-focused SELF row) or a **draft** takes **no** automated remediation — it is
+focused SELF row, or run `panopticon hold <pr>...`) or a **draft** takes **no** automated remediation — it is
 excluded from `EligibleJobs` for every kind regardless of how it changes. The
 effective predicate is `explicitlyHeld(pr) || pr.Draft`. Holding is scoped to
 remediation dispatch and the [merge queue](mergequeue.md): **beg and
 notifications are unaffected**. Explicit
-holds persist in `$PANOPTICON_DIR/holds.json` (atomic write, mirroring
-`beg.json`); drafts are auto-held from the render model without an entry.
-Both `watch` (live store) and `poll` (loads `holds.json` from disk) honor the
-hold. A held or draft SELF row is marked **✋**.
+holds persist in `$PANOPTICON_DIR/holds.json`; drafts are auto-held from the
+render model without an entry. A held or draft SELF row is marked **✋**.
+
+`holds.json` has two kinds of writer: a running `watch` (`h`) and
+`panopticon hold` / `unhold`, which need no running watch and take no
+directory lock. Neither saves a whole in-memory copy: each change goes through
+`SetHolds`, which re-reads the file and changes only the PRs it was given,
+under its own `flock` on `holds.lock`, then replaces the file atomically. So
+`h` on one PR keeps a hold the CLI set on another, and two writers lose
+nothing. `watch` re-reads `holds.json` every second (the ✋ marker, `g`) and on
+each collect just before `dispatchJobs` and `autoEnqueue`, so a hold set from
+the CLI takes effect on the next collect at the latest. If the file turns
+unreadable mid-run, `watch` keeps the last holds it read and says so, and `h`
+refuses rather than overwrite it. `panopticon holds` lists the explicit holds
+(drafts are not listed).
 
 **An active job keeps its PR out of the merge queue.** While a PR has a job
 that is not terminal (`IsActive`, including `needs_input` and `ready_review`),

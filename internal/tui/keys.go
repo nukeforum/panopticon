@@ -235,19 +235,26 @@ func (m *Model) rowJobKey(key string, num int, noJob string) {
 // toggleHoldFocused flips the hold on the SELF PR at rowCursor and persists it. A
 // held PR is excluded from all auto-remediation (see core.EligibleJobs) and from the
 // merge queue (core.EligibleEnqueue); beg and notifications are unaffected. Reached
-// via `h` when the SELF panel is row-focused (see handleKey). `m.holds` is a pointer,
-// so the value-receiver copy shares the same store (mirrors the beg pattern).
+// via `h` when the SELF panel is row-focused (see handleKey). The flip is of what the
+// row shows, written with core.SetHolds, which changes only this PR's entry on disk:
+// a hold another process (panopticon hold) set on another PR is kept.
 func (m Model) toggleHoldFocused() (tea.Model, tea.Cmd) {
 	rows := m.cached.Table1
 	if m.rowCursor < 0 || m.rowCursor >= len(rows) {
 		return m, nil
 	}
 	r := rows[m.rowCursor]
-	if m.holds.Toggle(r.Number) {
-		_ = m.app.SaveHolds(m.holds)
+	hold := !m.holds.IsHeld(r.Number)
+	_, now, err := m.app.SetHolds([]int{r.Number}, hold)
+	if err != nil {
+		(&m).setTransient(fmt.Sprintf("#%d: hold not changed — %s", r.Number, core.Asciiize(err.Error())))
+		return m, nil
+	}
+	*m.holds = *now
+	m.holdsErr = ""
+	if hold {
 		(&m).setTransient(fmt.Sprintf("held #%d — no auto-remediation", r.Number))
 	} else {
-		_ = m.app.SaveHolds(m.holds)
 		(&m).setTransient(fmt.Sprintf("unheld #%d — auto-remediation resumed", r.Number))
 	}
 	return m, nil

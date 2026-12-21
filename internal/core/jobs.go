@@ -416,7 +416,7 @@ func ciEligible(j Job, exists bool, sig string) bool {
 // A PR that is HELD is excluded from every kind — panopticon takes NO automated
 // remediation for it regardless of updates. The effective hold predicate is
 // explicitlyHeld(pr) || pr.Draft: `held` is the caller-passed explicit user-hold
-// set (watch passes the loaded holds; poll loads them from disk), and drafts are
+// set (watch passes holds.json as it last re-read it), and drafts are
 // derived here from rm.Table1 (a draft is always auto-held). Holding also keeps a PR
 // out of the merge queue (EligibleEnqueue); beg and notifications are unaffected.
 //

@@ -70,7 +70,7 @@ func TestDispatchSkipsHeldDraftAndOff(t *testing.T) {
 	m := NewModel(a, 0, 600)
 	m.width, m.height = 120, 40
 	m.cached = core.RenderModel{DirtySelf: []int{37}, Table1: []core.Row{{Number: 37}}}
-	m.holds.Toggle(37)
+	holdOnDisk(t, &m, 37)
 	(&m).dispatchJobs()
 	if len(m.muxSessions) != 0 {
 		t.Errorf("a held PR must not auto-create a session, got %d", len(m.muxSessions))
@@ -279,7 +279,7 @@ func TestManualStartHeldRefusedForcedByG(t *testing.T) {
 	m := NewModel(a, 0, 600)
 	m.width, m.height = 120, 40
 	m.cached = core.RenderModel{Table1: []core.Row{{Number: 55, Title: "t", URL: "u"}}}
-	m.holds.Toggle(55) // held
+	holdOnDisk(t, &m, 55) // held
 	nm, _ := m.expandSection(secSelf)
 	m = nm.(Model)
 

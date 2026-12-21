@@ -54,7 +54,8 @@ lists the same keys. They all come from one key table, described in
 
 For hands-off logging instead of the dashboard, `start` prints a crontab line
 that runs `panopticon poll`. Use cron *or* `watch`, not both. Only one
-panopticon writer runs at a time.
+panopticon writer runs at a time (`hold` and `unhold` excepted: they work
+alongside a running `watch`).
 
 ## Commands
 
@@ -66,6 +67,7 @@ panopticon stop
 panopticon jobs
 panopticon cancel <n>
 panopticon stalled [--json]
+panopticon hold <pr>... | unhold <pr>... | holds
 panopticon worktrees [--repo PATH]... [--state STATE]... [--json] [--no-gh]
 panopticon worktrees --gc [--gc-states merged,dead,dangling] [--apply] [--progress]
 panopticon atc [status | emulators | disk | cleanup [--apply] | serve | ...]
@@ -78,6 +80,7 @@ panopticon atc [status | emulators | disk | cleanup [--apply] | serve | ...]
 | `poll` | Gathers once, prints markdown tables to stdout, and notifies. For cron. |
 | `stop` | Removes the cron entry. |
 | `jobs` / `cancel <n>` | Lists remediation jobs, or cancels one (through a running `watch` if there is one). |
+| `hold <pr>...` / `unhold <pr>...` / `holds` | Holds PRs (no jobs, no merge-queue adds), clears those holds, or lists them. Works with or without a running `watch`, which applies a change before its next dispatch. |
 | `stalled` | Lists your stalled PRs and why, from the last gather. Read-only. `--json` for scripts. |
 | `worktrees` | Sorts every git worktree into a state and cleans up the finished ones. |
 | `atc` | Air traffic control for the Claude Code sessions on this machine. `panopticon atc help` lists its commands. |
@@ -101,7 +104,11 @@ corrupt-file rules, is in [internal/core/README.md](internal/core/README.md#comm
 | ATC | Keeps concurrent Claude Code sessions out of each other's way: one session per worktree and per emulator, a limit on concurrent Gradle builds, emulator recycling, removal of merged PRs' worktrees, and a hold on builds when the disk is nearly full. [Plugins](#plugins) teach it about your own tools | [internal/atc](internal/atc/README.md) |
 
 You can pause the automated parts. Press `h` on a PR to hold it, which
-stops jobs and merge-queue adds for that PR. Drafts are held automatically.
+stops jobs and merge-queue adds for that PR. From a shell, or from another
+agent, `panopticon hold <pr>...` does the same, `panopticon unhold <pr>...`
+clears it and `panopticon holds` lists the held PRs; a running `watch` picks
+the change up within a second, and always before it next starts a job or
+queues a merge. Drafts are held automatically.
 Re-review, the merge queue and remediation (`autofix off`) can each be
 turned off in the settings screen (`s` in `watch`), and the stall tickets
 turned on there.

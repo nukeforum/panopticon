@@ -163,7 +163,7 @@ func TestCollectEnqueueFailureLoggedAndBackedOff(t *testing.T) {
 func TestCollectEnqueueSkipsHeldAndOff(t *testing.T) {
 	enqueued := enqueueGh(t, false)
 	m := queueModel(t)
-	m.holds.Toggle(42)
+	holdOnDisk(t, &m, 42)
 	m, cmd := tick(t, m, queueRM(core.QueueCandidate{Number: 42, NodeID: "PR_42", HeadOid: "aaa", Base: core.DefaultBaseBranch}))
 	drainBatch(t, &m, cmd)
 

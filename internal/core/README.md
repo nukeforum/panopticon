@@ -38,6 +38,9 @@ panopticon stop
 panopticon jobs
 panopticon cancel <n>
 panopticon stalled [--json]
+panopticon hold <pr>...
+panopticon unhold <pr>...
+panopticon holds
 panopticon worktrees [--repo PATH]... [--state STATE]... [--json] [--no-gh]
 panopticon worktrees --gc [--gc-states merged,dead,dangling] [--apply]
 panopticon --help
@@ -92,6 +95,16 @@ panopticon --help
   up to 30s for the lock.
 - **`stalled [--json]`** — the stalled SELF PRs and their reasons from the
   last gather's `stalled.json`; read-only, no lock. See [stalled.md](stalled.md).
+- **`hold <pr>...` / `unhold <pr>...`** — hold PRs (no remediation job, no
+  merge-queue add) or clear their holds in `holds.json`, the same holds `h`
+  sets in `watch`. Each argument is a PR number (`123` or `#123`); a bad one
+  rejects the whole command (exit 1, nothing written). A PR already in that
+  state is a no-op, reported as such (exit 0). Works with or without a
+  running `watch`, which re-reads `holds.json` every second and before each
+  dispatch and enqueue; see [jobs.md](jobs.md). Only the PR number is checked:
+  holding a number that is not one of your open PRs is harmless.
+- **`holds`** — list the explicitly-held PRs; drafts, auto-held without an
+  entry, are not listed.
 - **`worktrees`** — classify every git worktree and optionally clean up the
   finished ones; see [../wtstatus](../wtstatus/README.md). It needs none of
   the PR-watcher setup: no pinned repo, no lock, and `gh` only for PR lookups
@@ -103,11 +116,14 @@ process exits, however it exits). A second one refuses to run and names the
 holder (`another panopticon is running (watch, pid N)`), so two writers can't
 clobber `state.json` / `jobs.json`, double-fire notifications, or (two
 watches) double-dispatch job sessions. `jobs` and `stalled` are read-only and take no lock.
+`hold` / `unhold` take no directory lock either: `holds.json` has its own
+(`holds.lock`, see [jobs.md](jobs.md)), so they work while a `watch` runs.
 
 **Corrupt files stop the run.** A missing `state.json` / `config.json` /
 `jobs.json` / `beg.json` / `holds.json` / `dropped.json` /
 `queue.json` / `tickets-pending.json` is a first run and reads as empty. One that is *present but
-unparseable* makes `start`, `poll`, `watch`, `jobs` and `cancel` refuse to run,
+unparseable* makes `start`, `poll`, `watch`, `jobs` and `cancel` refuse to run
+(and `hold` / `unhold` / `holds`, over a corrupt `holds.json`),
 naming the file. Read as empty, a corrupt `state.json` would make every PR look
 new (a notification flood) and lose merged/closed tracking, and the next save
 would destroy the evidence. Repair the file, or `mv` it aside to start that file
@@ -530,14 +546,14 @@ diag.go         last-error + debug-log helpers
 derive.go       facts -> render + persistence model (+ DirtySelf/CIFailures/FeedbackSelf/QueueReady)
 notify.go       pluggable notification channels (Notifier: rex OSC 777, terminal-notifier, osascript, none) + firing
 state.go        atomic state/config IO, merged/closed disposition
-lock.go         single-writer flock on PANOPTICON_DIR + cancel-request handoff to a running watch
+lock.go         single-writer flock on PANOPTICON_DIR (holds.json excepted) + cancel-request handoff to a running watch
 stores.go       CheckStores: refuse to run over a present-but-corrupt persisted file
 render.go       poll stdout render + key block + link/green
 text.go         asciiize / trunc / wrap / display-width helpers
 util.go         itoa helper
 commands.go     start / poll / stop / cron hint / poll beg-eligibility report
 jobs.go         Job model (incl. beg fields) + JobStore + dispatch eligibility (skips held/draft PRs) + checked-off auto-clear memo (ClearCheckedOff)
-holds.go        auto-remediation holds: holds.json store (atomic), Toggle/IsHeld/HeldSet
+holds.go        auto-remediation holds: holds.json store, SetHolds (read-modify-write under holds.lock), ReadHolds/IsHeld/HeldSet, the hold/unhold/holds commands
 dropped.go      pinned merged/closed rows: dropped.json store (atomic), Add/Clear/List
 rebase.go       job session prompts (SeedFor: the task; SystemPromptFor: the panopticon contract), NormalizeStatus, readJobStatus/ApplyReportedStatus (artifact sweep), workDir; no git
 mux.go          interactive muxed-session command builders (MuxCommandNew / MuxCommandResume via `worktree -r <PR URL>` when available, MuxShellCommand) + NewSessionID

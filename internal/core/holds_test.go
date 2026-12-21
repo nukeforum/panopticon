@@ -1,51 +1,203 @@
 package core
 
 import (
+	"bytes"
+	"errors"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-// TestHoldStoreRoundTrip exercises the holds.json store: toggle on/off, IsHeld,
-// HeldSet, and an atomic persist/reload round-trip against a scratch dir.
-func TestHoldStoreRoundTrip(t *testing.T) {
+// TestSetHoldsRoundTrip exercises the holds.json store: set on/off, IsHeld, HeldSet,
+// and a persist/reload round-trip against a scratch dir.
+func TestSetHoldsRoundTrip(t *testing.T) {
 	a := newTestApp(t.TempDir())
 
-	h := a.LoadHolds()
-	if h.IsHeld(7) {
+	if a.LoadHolds().IsHeld(7) {
 		t.Fatalf("fresh store should hold nothing")
 	}
-	if now := h.Toggle(7); !now {
-		t.Fatalf("Toggle(7) should report now-held")
+	changed, now, err := a.SetHolds([]int{7}, true)
+	if err != nil || len(changed) != 1 || changed[0] != 7 {
+		t.Fatalf("SetHolds(7, true) = %v, %v; want [7]", changed, err)
 	}
-	if !h.IsHeld(7) {
-		t.Fatalf("7 should be held after toggle-on")
+	if !now.IsHeld(7) {
+		t.Fatalf("the returned store should hold #7")
 	}
-	if set := h.HeldSet(); !set[7] || len(set) != 1 {
-		t.Fatalf("HeldSet wrong after toggle-on: %+v", set)
-	}
-	if err := a.SaveHolds(h); err != nil {
-		t.Fatalf("SaveHolds: %v", err)
+	if set := a.LoadHolds().HeldSet(); !set[7] || len(set) != 1 {
+		t.Fatalf("HeldSet after reload: %+v", set)
 	}
 
-	// Reload from disk: the hold survives.
-	h2 := a.LoadHolds()
-	if !h2.IsHeld(7) {
-		t.Fatalf("hold #7 did not survive a reload")
+	// Clearing deletes the key (compact store) and persists.
+	if changed, _, err := a.SetHolds([]int{7}, false); err != nil || len(changed) != 1 {
+		t.Fatalf("SetHolds(7, false) = %v, %v; want [7]", changed, err)
+	}
+	h := a.LoadHolds()
+	if _, present := h.Held["7"]; present {
+		t.Fatalf("cleared hold should be deleted, not left false: %+v", h.Held)
+	}
+}
+
+// TestSetHoldsIdempotentAndPreservesOthers: setting a PR to the state it is already in
+// changes nothing (and reports nothing), a repeated number is reported once, and
+// changing one PR keeps every other entry that is on disk, including one another writer
+// added after this App last read the file.
+func TestSetHoldsIdempotentAndPreservesOthers(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	if _, _, err := a.SetHolds([]int{5}, true); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _, err := a.SetHolds([]int{5}, true); err != nil || len(changed) != 0 {
+		t.Errorf("holding a held PR must be a no-op, got changed=%v err=%v", changed, err)
+	}
+	if changed, _, err := a.SetHolds([]int{6}, false); err != nil || len(changed) != 0 {
+		t.Errorf("unholding an unheld PR must be a no-op, got changed=%v err=%v", changed, err)
+	}
+	if changed, _, _ := a.SetHolds([]int{8, 8}, true); len(changed) != 1 || changed[0] != 8 {
+		t.Errorf("a repeated PR must be changed once, got %v", changed)
 	}
 
-	// Toggle-off deletes the key (compact store) and persists.
-	if now := h2.Toggle(7); now {
-		t.Fatalf("Toggle(7) again should report now-UNheld")
+	// A second writer (another process) holds #9; this App then unholds #5.
+	other := newTestApp(a.Dir)
+	if _, _, err := other.SetHolds([]int{9}, true); err != nil {
+		t.Fatal(err)
 	}
-	if _, present := h2.Held["7"]; present {
-		t.Fatalf("cleared hold should be deleted, not left false: %+v", h2.Held)
+	_, now, err := a.SetHolds([]int{5}, false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := a.SaveHolds(h2); err != nil {
-		t.Fatalf("SaveHolds: %v", err)
+	if got := now.Numbers(); len(got) != 2 || got[0] != 8 || got[1] != 9 {
+		t.Errorf("unholding #5 must keep #8 and the other writer's #9, got %v", got)
 	}
-	if a.LoadHolds().IsHeld(7) {
-		t.Fatalf("hold #7 should be gone after toggle-off + reload")
+}
+
+// TestSetHoldsConcurrentWritersLoseNothing: many writers at once, each holding its own
+// PR, all land (holds.lock serializes the read-modify-writes).
+func TestSetHoldsConcurrentWritersLoseNothing(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	const n = 40
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 1; i <= n; i++ {
+		wg.Add(1)
+		go func(pr int) {
+			defer wg.Done()
+			if _, _, err := newTestApp(a.Dir).SetHolds([]int{pr}, true); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if got := len(a.LoadHolds().Numbers()); got != n {
+		t.Errorf("want %d holds after %d concurrent writers, got %d", n, n, got)
+	}
+}
+
+// TestSetHoldsRefusesCorruptFile: a corrupt holds.json is reported, not overwritten.
+func TestSetHoldsRefusesCorruptFile(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	if err := os.WriteFile(a.HoldsPath, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var ce *CorruptStoreError
+	if _, _, err := a.SetHolds([]int{1}, true); !errors.As(err, &ce) {
+		t.Fatalf("want a CorruptStoreError, got %v", err)
+	}
+	if _, err := a.ReadHolds(); !errors.As(err, &ce) {
+		t.Fatalf("ReadHolds: want a CorruptStoreError, got %v", err)
+	}
+	if b, _ := os.ReadFile(a.HoldsPath); string(b) != "{not json" {
+		t.Errorf("a corrupt holds.json must be left as it was, got %q", b)
+	}
+}
+
+func holdsCLI(t *testing.T, a *App, run func([]string) int, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	a.Out, a.Err = &out, &errb
+	code := run(args)
+	return code, out.String(), errb.String()
+}
+
+// TestHoldCLI covers `hold`, `unhold` and `holds`: success, the already-in-that-state
+// no-op, several PRs at once (#-prefixed too), and the listing.
+func TestHoldCLI(t *testing.T) {
+	a := newTestApp(t.TempDir())
+
+	code, out, _ := holdsCLI(t, a, a.RunHolds)
+	if code != 0 || !strings.Contains(out, "No held PRs") {
+		t.Errorf("empty holds: code %d, out %q", code, out)
+	}
+
+	code, out, errOut := holdsCLI(t, a, a.RunHold, "12", "#34")
+	if code != 0 || !strings.Contains(out, "held #12") || !strings.Contains(out, "held #34") || errOut != "" {
+		t.Errorf("hold 12 #34: code %d, out %q, err %q", code, out, errOut)
+	}
+	if got := a.LoadHolds().Numbers(); len(got) != 2 || got[0] != 12 || got[1] != 34 {
+		t.Errorf("holds.json should hold 12 and 34, got %v", got)
+	}
+
+	code, out, _ = holdsCLI(t, a, a.RunHold, "12")
+	if code != 0 || !strings.Contains(out, "#12 is already held") {
+		t.Errorf("re-hold 12: code %d, out %q", code, out)
+	}
+
+	code, out, _ = holdsCLI(t, a, a.RunHolds)
+	if code != 0 || !strings.Contains(out, "Held PRs (2): #12 #34") {
+		t.Errorf("holds: code %d, out %q", code, out)
+	}
+
+	code, out, _ = holdsCLI(t, a, a.RunUnhold, "12", "56")
+	if code != 0 || !strings.Contains(out, "unheld #12") || !strings.Contains(out, "#56 is not held") {
+		t.Errorf("unhold 12 56: code %d, out %q", code, out)
+	}
+	if got := a.LoadHolds().Numbers(); len(got) != 1 || got[0] != 34 {
+		t.Errorf("after unhold only 34 should be held, got %v", got)
+	}
+}
+
+// TestHoldCLIRejectsBadInput: a missing or bad PR number fails with exit 1 and changes
+// nothing, even when the other arguments are good; holds takes no arguments.
+func TestHoldCLIRejectsBadInput(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	for _, args := range [][]string{{}, {"abc"}, {"0"}, {"-3"}, {"+4"}, {"#"}, {"12", "x"}, {"1.5"}} {
+		for _, c := range []struct {
+			name string
+			run  func([]string) int
+		}{{"hold", a.RunHold}, {"unhold", a.RunUnhold}} {
+			code, out, errOut := holdsCLI(t, a, c.run, args...)
+			if code != 1 || out != "" || !strings.Contains(errOut, "panopticon "+c.name+": ") {
+				t.Errorf("%s %q: want exit 1 with an error, got %d, out %q, err %q", c.name, args, code, out, errOut)
+			}
+		}
+	}
+	if _, err := os.Stat(a.HoldsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("bad input must write nothing, holds.json: %v", err)
+	}
+	if code, _, errOut := holdsCLI(t, a, a.RunHolds, "--json"); code != 1 || errOut == "" {
+		t.Errorf("holds with an argument: want exit 1, got %d (%q)", code, errOut)
+	}
+}
+
+// TestHoldCLICorruptFile: every hold command reports a corrupt holds.json and exits 1.
+func TestHoldCLICorruptFile(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	if err := os.WriteFile(a.HoldsPath, []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func([]string) int{"hold": a.RunHold, "unhold": a.RunUnhold, "holds": a.RunHolds} {
+		args := []string{"7"}
+		if name == "holds" {
+			args = nil
+		}
+		if code, _, errOut := holdsCLI(t, a, run, args...); code != 1 || !strings.Contains(errOut, "corrupt") {
+			t.Errorf("%s on a corrupt file: want exit 1 naming it, got %d (%q)", name, code, errOut)
+		}
 	}
 }
 
@@ -98,10 +250,8 @@ func TestEligibleJobsHeldAndDraftExcluded(t *testing.T) {
 func TestHoldsPathScoped(t *testing.T) {
 	dir := t.TempDir()
 	a := newTestApp(dir)
-	h := a.LoadHolds()
-	h.Toggle(3)
-	if err := a.SaveHolds(h); err != nil {
-		t.Fatalf("SaveHolds: %v", err)
+	if _, _, err := a.SetHolds([]int{3}, true); err != nil {
+		t.Fatalf("SetHolds: %v", err)
 	}
 	if _, err := os.Stat(dir + "/holds.json"); err != nil {
 		t.Fatalf("holds.json should be written under the scratch dir: %v", err)
