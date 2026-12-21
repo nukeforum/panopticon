@@ -48,7 +48,7 @@ type App struct {
 	StalledPath     string // $PANOPTICON_DIR/stalled.json (the last gather's stall verdicts; see stalled.go)
 	// StallBodies and StallRules read what the stalled PRs' blockers need (stallbodies.go);
 	// nil means FetchStallBodies and FetchStallRules. Tests replace them.
-	StallBodies func(numbers []int) (map[int]StallBodies, error)
+	StallBodies func(prs []StallPR) (map[int]StallBodies, error)
 	StallRules  func(branch string) (StallRules, error)
 	Padding     int // outer TUI gutter (>=0; 0 disables). Default 2; PANOPTICON_PADDING / config.
 

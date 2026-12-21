@@ -1,6 +1,8 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -65,6 +67,7 @@ type StallTicketStore interface {
 type StallTicket struct {
 	ID         int64
 	Title      string
+	Body       string    // as filed
 	Open       bool      // not closed
 	Closed     time.Time // when it closed; zero while open
 	ClosedBy   string
@@ -125,7 +128,7 @@ type StallSyncOptions struct {
 
 // StallAction is one thing a run did (or, in a dry run, would do).
 type StallAction struct {
-	Kind   string // file, restall, resumed, label, close, closed-episode, full
+	Kind   string // file, restall, resumed, label, blockers, close, closed-episode, full
 	PR     int
 	Ticket int64 // 0 for a dry-run filing
 	Text   string
@@ -153,6 +156,9 @@ func (r StallSyncReport) count(kind string) int {
 func (r StallSyncReport) Summary() string {
 	s := fmt.Sprintf("%d open, %d stalled (%d held only by scripts or bots): filed %d, re-stalled %d, resumed %d, closed %d",
 		r.Open, r.Stalled, r.Automated, r.count("file"), r.count("restall"), r.count("resumed"), r.count("close"))
+	if n := r.count("blockers"); n > 0 {
+		s += fmt.Sprintf(", blockers updated %d", n)
+	}
 	if n := r.count("full"); n > 0 {
 		s += fmt.Sprintf(", not filed (ticket store full) %d", n)
 	}
@@ -296,6 +302,12 @@ func SyncStallTickets(store StallTicketStore, entries []StallEntry, open map[int
 			}
 			file = append(file, filing{e})
 		}
+		// Re-analysis: post the blockers again when they changed materially since the
+		// ticket last carried them (after a "stalled again" note, so it reads in order).
+		// Without blockers (their read failed) there is nothing to compare.
+		if has && v.Stalled && len(v.Blockers) > 0 && stallBlockersChanged(t, service, v) {
+			actions = append(actions, StallAction{Kind: "blockers", PR: pr.Number, Ticket: t.ID, Text: stallBlockersComment(v)})
+		}
 	}
 	// File (and announce) PRs held only by scripts and review bots first: an agent can
 	// clear those without waiting on a person. Then the most recently active.
@@ -344,6 +356,8 @@ func applyStallAction(store StallTicketStore, a StallAction, repo string) error 
 		return store.Close(a.Ticket, a.Text)
 	case "label":
 		return store.Label(a.Ticket, a.Labels)
+	case "blockers":
+		return store.Comment(a.Ticket, a.Text)
 	case "restall":
 		if err := store.Comment(a.Ticket, a.Text); err != nil {
 			return err
@@ -404,40 +418,127 @@ func StallTicketBody(repo string, stall time.Duration, e StallEntry) string {
 	return stallClip(s.String()) // the title line and URL come first, so they survive
 }
 
-// stallBlockersSection writes v's blockers into a ticket body: who must do what, since
-// when, which threads and reviews, and whether an agent session can act.
+// stallBlockersSection writes v's blockers into a ticket body or comment: their key
+// (StallBlockersKey), then who must do what, since when, which threads and reviews, and
+// whether an agent session can act.
 func stallBlockersSection(s *strings.Builder, v StallVerdict) {
 	if len(v.Blockers) == 0 {
 		return
 	}
+	fmt.Fprintf(s, "%s%s\n", stallKeyPrefix, StallBlockersKey(v))
 	if v.Actionable() {
 		fmt.Fprintln(s, "Blockers (an agent session can act on those marked [agent]; [draft] = it drafts a post for the user's OK):")
 	} else {
 		fmt.Fprintln(s, "Blockers (all wait on people: nothing for an agent session to do):")
 	}
 	for _, g := range StallBlockerGroups(v) {
-		fmt.Fprintf(s, "- %s", g.Short())
-		var at []string
-		if !g.Since.IsZero() {
-			at = append(at, "since "+g.Since.Local().Format("2006-01-02 15:04 MST"))
-		}
-		if len(g.Threads) > 0 {
-			at = append(at, "thread "+strings.Join(g.Threads, " "))
-		}
-		if g.Review != "" {
-			at = append(at, "review "+g.Review)
-		}
-		if len(at) > 0 {
-			fmt.Fprintf(s, " (%s)", strings.Join(at, "; "))
-		}
-		switch {
-		case g.Draft:
-			fmt.Fprint(s, " [agent][draft]")
-		case g.Actionable:
-			fmt.Fprint(s, " [agent]")
-		}
-		fmt.Fprintln(s)
+		fmt.Fprintln(s, stallBlockerLine(g, true))
 	}
+}
+
+// stallBlockerLine is one grouped blocker as the ticket lists it, with or without its
+// since.
+func stallBlockerLine(g StallBlockerGroup, since bool) string {
+	var s strings.Builder
+	fmt.Fprintf(&s, "- %s", g.Short())
+	var at []string
+	if since && !g.Since.IsZero() {
+		at = append(at, "since "+g.Since.Local().Format("2006-01-02 15:04 MST"))
+	}
+	if len(g.Threads) > 0 {
+		at = append(at, "thread "+strings.Join(g.Threads, " "))
+	}
+	if g.Review != "" {
+		at = append(at, "review "+g.Review)
+	}
+	if len(at) > 0 {
+		fmt.Fprintf(&s, " (%s)", strings.Join(at, "; "))
+	}
+	switch {
+	case g.Draft:
+		fmt.Fprint(&s, " [agent][draft]")
+	case g.Actionable:
+		fmt.Fprint(&s, " [agent]")
+	}
+	return s.String()
+}
+
+// stallKeyPrefix starts the line that records which blockers a ticket body or comment
+// lists, so a later run (or a restarted panopticon) knows what the ticket last said.
+const stallKeyPrefix = "Blockers key: "
+
+var stallKeyRe = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(stallKeyPrefix) + `([0-9a-f]{12})\b`)
+
+// StallBlockersKey identifies v's blockers by what matters to whoever works the ticket:
+// the set of their class, code, who, thread and review ids, and whether an agent can
+// act. Their since, what text and order don't change it.
+func StallBlockersKey(v StallVerdict) string {
+	items := make([]string, 0, len(v.Blockers))
+	for _, b := range v.Blockers {
+		items = append(items, strings.Join([]string{b.Class, b.Code, b.Who, b.Thread, b.Review, strconv.FormatBool(b.Actionable)}, "\x1f"))
+	}
+	sort.Strings(items)
+	sum := sha256.Sum256([]byte(strings.Join(slices.Compact(items), "\n")))
+	return hex.EncodeToString(sum[:6])
+}
+
+// stallBlockersChanged reports whether v's blockers differ from what ticket t last
+// listed: the key of the service's newest comment that has one, else of its body. A
+// body filed before keys existed is compared line by line without the since times;
+// one with no blockers section at all differs.
+func stallBlockersChanged(t StallTicket, service string, v StallVerdict) bool {
+	key := StallBlockersKey(v)
+	for i := len(t.History) - 1; i >= 0; i-- {
+		if e := t.History[i]; e.By == service {
+			if m := stallKeyRe.FindStringSubmatch(e.Note); m != nil {
+				return m[1] != key
+			}
+		}
+	}
+	if m := stallKeyRe.FindStringSubmatch(t.Body); m != nil {
+		return m[1] != key
+	}
+	listed, ok := stallListedBlockers(t.Body)
+	if !ok {
+		return true
+	}
+	var now []string
+	for _, g := range StallBlockerGroups(v) {
+		now = append(now, stallBlockerLine(g, false))
+	}
+	return !slices.Equal(listed, now)
+}
+
+var (
+	stallSinceItemRe = regexp.MustCompile(`\(since [^;)]*(?:; )?`)
+	stallEmptyParRe  = regexp.MustCompile(` \(\)`)
+)
+
+// stallListedBlockers are the blocker lines of a body filed before keys existed, without
+// their since times; false when it has no blockers section.
+func stallListedBlockers(body string) ([]string, bool) {
+	var out []string
+	in := false
+	for _, line := range strings.Split(body, "\n") {
+		switch {
+		case strings.HasPrefix(line, "Blockers ("):
+			in = true
+		case in && strings.HasPrefix(line, "- "):
+			out = append(out, stallEmptyParRe.ReplaceAllString(stallSinceItemRe.ReplaceAllString(line, "("), ""))
+		case in:
+			return out, true
+		}
+	}
+	return out, in
+}
+
+// stallBlockersComment is the ticket comment that re-lists v's blockers after they
+// changed.
+func stallBlockersComment(v StallVerdict) string {
+	var s strings.Builder
+	fmt.Fprintln(&s, "blockers changed (panopticon's new read; it replaces the earlier list):")
+	stallBlockersSection(&s, v)
+	return stallClip(strings.TrimRight(s.String(), "\n"))
 }
 
 // stallClip keeps s within stallMaxBody bytes, cutting on a character boundary.

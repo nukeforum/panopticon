@@ -107,6 +107,7 @@ func (s *Store) call(stdin string, args ...string) ([]byte, error) {
 type ticket struct {
 	ID         int64      `json:"id"`
 	Title      string     `json:"title"`
+	Body       string     `json:"body"`
 	Status     string     `json:"status"`
 	Closed     *time.Time `json:"closed"`
 	ClosedBy   string     `json:"closed_by"`
@@ -132,7 +133,7 @@ func (s *Store) Tickets() ([]core.StallTicket, error) {
 	}
 	res := make([]core.StallTicket, 0, len(ts))
 	for _, t := range ts {
-		c := core.StallTicket{ID: t.ID, Title: t.Title, Open: !closedStatuses[t.Status], ClosedBy: t.ClosedBy,
+		c := core.StallTicket{ID: t.ID, Title: t.Title, Body: t.Body, Open: !closedStatuses[t.Status], ClosedBy: t.ClosedBy,
 			Resolution: t.Resolution, Labels: t.Labels}
 		if t.Closed != nil {
 			c.Closed = *t.Closed

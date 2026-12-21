@@ -70,7 +70,7 @@ func (f *fakeStallStore) File(n NewStallTicket) (int64, error) {
 	}
 	labels := append([]string(nil), n.Labels...)
 	sort.Strings(labels)
-	t := &fakeTicket{StallTicket: StallTicket{ID: int64(len(f.tickets) + 1), Title: title, Open: true, Labels: labels,
+	t := &fakeTicket{StallTicket: StallTicket{ID: int64(len(f.tickets) + 1), Title: title, Body: n.Body, Open: true, Labels: labels,
 		History: []StallTicketEvent{{By: fakeService}}}, filedBy: fakeService, body: n.Body, kind: n.Kind, component: n.Component}
 	f.tickets = append(f.tickets, t)
 	return t.ID, nil

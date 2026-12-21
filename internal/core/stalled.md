@@ -89,13 +89,41 @@ The blockers take a second read, after the verdicts (`ProcessStalls`,
 `stallbodies.go`), and only when some PR is stalled. Stall detection reads no
 body, so the gather's batched query fetches none; the second read gets, for
 the stalled PRs only, each review thread's opening comment (`comments(first:1)`,
-so a thread longer than 10 comments still has it), the latest opinions' bodies
-and the newest 100 PR comments with their edit times, plus the default
-branch's rulesets (one REST call, `rules/branches/<branch>`; each required
-reviewer team's slug once per process, `teams/<id>`). It keeps no body. If it
-fails, the verdicts stand without blockers: `stalled.json` is written, the
-tickets are kept, and the error is reported like an unreadable `stalled.json`
-(`watch`'s status line: `stall blockers: …`; `poll`'s stderr).
+so a thread longer than 10 comments still has it), the latest opinions' bodies,
+the newest 100 PR comments with their edit times, and each person's newest
+review (`reviews(author:<login>, last:1)`, for every reviewer the gather saw
+but the author, review bots and script reporters, the 10 most recent at most),
+plus the default branch's rulesets (one REST call, `rules/branches/<branch>`).
+It keeps no body, only what the blockers read from them.
+
+**The rulesets are read on every gather** that has a stalled PR, even when
+every stalled PR's bodies are reused (below): nothing caches them between
+gathers, so a changed approval count or required team shows on the next
+gather. Only each required reviewer team's slug (`teams/<id>`) is kept, for
+the life of the process, since a team's slug doesn't change.
+
+**A second read is reused** while nothing happened on the PR
+(`stallBodiesReusable`): when the previous gather's verdict was stalled with
+blockers, on the same head, with the same stall clock (`since`: no commit,
+comment, review or thread reply since), its read is taken from `stalled.json`
+(each record's `bodies` and `bodiesRead`) instead of GitHub. The blockers are
+still recomputed every gather from that read, the gather's fresh first-pass
+data and the fresh rulesets, so a base that moved (`BEHIND`), a new review
+decision or a changed ruleset shows at once. One exception: CodeRabbit edits
+its summary comment in place (paused, approval withheld), and an edit is no
+activity. While CodeRabbit's change request stands, the only case its summary
+decides a blocker, the read is reused for at most 15 minutes
+(`StallCodeRabbitReread`) from when it was made. Watching every comment's
+`lastEditedAt` in the first pass instead would cost bytes on every SELF PR at
+every gather (about 30 bytes per comment, up to 100 comments per PR), against
+one re-read of the few stalled PRs CodeRabbit holds every 15 minutes. Other
+in-place edits (a person adding a mention or a CodeRabbit command by editing a
+comment) aren't seen until the PR has activity.
+
+If the second read fails, the verdicts stand without blockers: `stalled.json`
+is written, the tickets are kept, and the error is reported like an
+unreadable `stalled.json` (`watch`'s status line: `stall blockers: …`;
+`poll`'s stderr). The next gather reads again.
 
 The classes follow the stalled-PR playbook. Each unresolved review thread is
 one blocker, judged in this order:
@@ -116,6 +144,24 @@ A thread you answered last is `addressed` even if your answer declined the
 finding (Go can't tell a fix from a decline): the session that verifies it at
 the head turns a decline into a decision. Only the newest 10 comments of a
 thread are read, as for the reasons.
+
+A person's review-level comment (the body of their newest review, not its
+threads) is a blocker too, under the `awaiting-reply` code, when it asks
+something and you haven't answered:
+
+| Class | Playbook | When | Who | Actionable |
+|---|---|---|---|---|
+| `needs-reply` | c | the body asks a question (a `?` ending a sentence) | user | yes, a draft: the reply needs your OK |
+| `needs-fix` | b | the body requests something (`please`, `could you`, `can you`, `would you`, `need(s) to`, `must`, `holding off`, `blocking`) | user | yes: fix or answer |
+
+It is read from a `COMMENTED` or `APPROVED` review only: a standing change
+request is already its own `human-review` blocker, and a dismissed review asks
+nothing. Quotes, code, URLs and HTML comments are left out, a body that calls
+itself non-blocking (`non-blocking`, `not blocking`) asks nothing, and only
+its first 4,000 bytes are read. It is answered once you write a PR comment, a
+review, or the last comment on a review thread after it, or once the same
+person reviews again. Bots' review bodies (CodeRabbit's summaries; any
+`Bot` account) are never blockers.
 
 Reviews and approvals:
 
@@ -156,12 +202,9 @@ blocker's code needn't be among them: a PR with `REVIEW_REQUIRED` gets the
 Which Danger report goes to which team is data, in `StallDangerRules`, and
 nothing else knows it. The second read takes bodies only down to what the
 blockers use: a thread's Danger kind and owner, an opinion's Danger kind,
-CodeRabbit's paused and withheld states, and the CodeRabbit commands and
-mentions in people's comments.
-
-Not yet read: a person's review-level comment (a `COMMENTED` review with a
-body and no thread) is no blocker, because reading the bodies of the newest
-100 reviews would cost 30-135 KB per PR.
+CodeRabbit's paused and withheld states, the CodeRabbit commands and
+mentions in people's comments, and whether a person's review body asks a
+question or requests something.
 
 ## Where it shows
 
@@ -172,7 +215,10 @@ body and no thread) is no blocker, because reading the bodies of the newest
 - `$PANOPTICON_DIR/stalled.json` holds every judged SELF PR's verdict from
   the last gather (`{generatedAt, threshold, prs: [{number, title, url,
   verdict}]}`; a verdict also records the `head` it judged, and a stalled
-  one its `blockers`, which an older file lacks). It is
+  one its `blockers`, which an older file lacks; a stalled record with
+  blockers also keeps what its second read found, `bodies` (Danger kinds,
+  comment times, marks and mentions, review notes: no body text), and
+  `bodiesRead`, for the next gather's reuse). It is
   rewritten each gather, and read first for the previous verdicts. A corrupt
   one is not a stop-the-run file: the gather reports it (stderr in `poll`,
   the status line in `watch`), judges the PRs without it and replaces it.
@@ -195,10 +241,23 @@ off the UI thread and in `poll`:
   and closes the ticket ("Filed by panopticon, …"); and a one-line post to
   `#pr-stalled`. The body also lists the blockers, grouped (who — what, since,
   thread and review ids, `[agent]` / `[draft]`), and whether an agent session
-  can act. It is written when the ticket is filed; later changes reach the
-  ticket only as labels. PRs held only
+  can act, under a `Blockers key: <12 hex>` line. PRs held only
   by scripts and review bots are filed first, then the most recently active;
-- while it stays stalled, only its labels change, silently, as its reasons do;
+- while it stays stalled, its labels change silently as its reasons do, and
+  its **blockers are re-analyzed** every run: when they change materially the
+  ticket gets a comment, `blockers changed (…)`, with the new grouped list
+  and its key (no channel post). Material means the set of each blocker's
+  class, code, who, thread and review id and `actionable` (`StallBlockersKey`,
+  a hash of that set); a since that moves, a reworded `what`, a renamed path
+  or a different order is no change. What the ticket last said is the key on
+  the service's newest comment that has one, else on the body, so nothing
+  outside the ticket is kept and a restarted panopticon doesn't post the same
+  list again. A ticket filed before keys existed is compared by its listed
+  blocker lines without their since times, and one with no blockers section
+  gets the list. A run whose blockers couldn't be read (the second read
+  failed) posts nothing. (agentbus keeps a ticket's first event and newest 19:
+  if 19 other comments push out the last keyed one, the body's key is compared,
+  which can post the current list once more.)
 - as soon as it is no longer stalled (activity, red CI, a conflict, the merge
   queue, a lost approval, mergeable) the ticket is closed as resolved with
   `no longer stalled: <why>`. When the PR merges or closes it is closed with
@@ -252,12 +311,20 @@ The blockers add to that query, per PR, no body:
   required team is named.
 
 Their bodies come from the second read, which runs each gather but only for
-the stalled PRs, in batches of 10: per PR about 102 requests (the opening
-comment under each of up to 100 threads, the opinions, the comments), about 1
-point per stalled PR, plus one REST call for the rulesets. Bodies cost bytes:
+the stalled PRs it can't reuse, in batches of 10: per PR about 102 requests
+(the opening comment under each of up to 100 threads, the opinions, the
+comments) plus one per reviewer read (at most 10), about 1 point per stalled
+PR, plus one REST call for the rulesets. Bodies cost bytes:
 measured on one live life360/android batch of 10 SELF PRs (4 of them
 stalled), the batched query was 142 KB before the blockers, 152 KB now, and
 722 KB when it carried the bodies itself; the second read of the 4 stalled
 PRs was 259 KB (about 65 KB per stalled PR, most of it CodeRabbit's summary
 comment). With 103 SELF PRs, 4 of them stalled, a gather reads about 1.8 MB
 instead of 7.4 MB.
+
+The people's newest reviews add little: measured on one live life360/android
+batch of 9 blocked SELF PRs, the second read was 520,847 bytes without them
+and 526,250 with them (about 0.6 KB per PR). Reading every author's newest
+reviews instead would have added 111 KB (`last:10`), 163 KB (`last:20`) or
+309 KB (`last:100`), nearly all of it CodeRabbit's review bodies, which
+`reviews(author:)` per person never fetches. A reused read costs nothing.

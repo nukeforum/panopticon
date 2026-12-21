@@ -20,6 +20,11 @@ type StalledRecord struct {
 	Title   string       `json:"title"`
 	URL     string       `json:"url"`
 	Verdict StallVerdict `json:"verdict"`
+	// Bodies is what the blockers' second read found (not the bodies themselves), and
+	// BodiesRead when: the next gather reuses it while nothing happened on the PR
+	// (stallBodiesReusable). Only a stalled PR with blockers has it.
+	Bodies     *StallBodies `json:"bodies,omitempty"`
+	BodiesRead time.Time    `json:"bodiesRead,omitzero"`
 }
 
 // StalledFile is stalled.json: every SELF PR the last gather judged.
@@ -49,6 +54,16 @@ func (f StalledFile) Verdicts() map[int]StallVerdict {
 	return out
 }
 
+// Records keys the file's records by PR number: the previous gather's, for the
+// blockers' reuse of their second read.
+func (f StalledFile) Records() map[int]StalledRecord {
+	out := make(map[int]StalledRecord, len(f.PRs))
+	for _, r := range f.PRs {
+		out[r.Number] = r
+	}
+	return out
+}
+
 // StallVerdicts keys entries' verdicts by PR number, for the TUI.
 func StallVerdicts(entries []StallEntry) map[int]StallVerdict {
 	out := make(map[int]StallVerdict, len(entries))
@@ -62,7 +77,8 @@ func StallVerdicts(entries []StallEntry) map[int]StallVerdict {
 func (a *App) WriteStalled(generatedAt string, entries []StallEntry) error {
 	f := StalledFile{GeneratedAt: generatedAt, Threshold: StallRound(DefaultStallThreshold), PRs: []StalledRecord{}}
 	for _, e := range entries {
-		f.PRs = append(f.PRs, StalledRecord{Number: e.PR.Number, Title: e.PR.Title, URL: e.PR.URL, Verdict: e.Verdict})
+		f.PRs = append(f.PRs, StalledRecord{Number: e.PR.Number, Title: e.PR.Title, URL: e.PR.URL, Verdict: e.Verdict,
+			Bodies: e.PR.Bodies, BodiesRead: e.PR.BodiesRead})
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -123,7 +139,7 @@ func (a *App) ProcessStalls(facts Facts, now time.Time, keepTickets bool) StallR
 	if rules == nil {
 		rules = a.FetchStallRules
 	}
-	run.BlockersErr = addStallBlockers(run.Entries, bodies, rules)
+	run.BlockersErr = addStallBlockers(run.Entries, prevFile.Records(), now, bodies, rules)
 	run.WriteErr = a.WriteStalled(facts.GeneratedAt, run.Entries)
 	if !keepTickets {
 		return run

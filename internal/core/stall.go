@@ -119,6 +119,14 @@ type StallPR struct {
 	Files         []string
 	FilesComplete bool
 	Requested     []string
+	// ReviewNotes are people's review-level bodies that ask or request something, from
+	// the second pass only (stallbodies.go); nil before it ran.
+	ReviewNotes []StallReviewNote
+	// Bodies is what the second pass read of a stalled PR, and BodiesRead when it read
+	// it (addStallBlockers): kept in stalled.json so the next gather can reuse it. nil
+	// unless the blockers were read.
+	Bodies     *StallBodies
+	BodiesRead time.Time
 	// BasePR is the open PR whose branch this one is stacked on, 0 if none is known.
 	BasePR int
 	// Prev is the previous gather's verdict on this PR (stalled.json), or the zero

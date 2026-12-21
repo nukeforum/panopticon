@@ -412,10 +412,10 @@ func newTestApp(dir string) *App {
 // testStallRules is the develop ruleset's approval count, with no required team.
 var testStallRules = StallRules{Approvals: 2}
 
-func noStallBodies(nums []int) (map[int]StallBodies, error) {
+func noStallBodies(prs []StallPR) (map[int]StallBodies, error) {
 	out := map[int]StallBodies{}
-	for _, n := range nums {
-		out[n] = StallBodies{}
+	for _, pr := range prs {
+		out[pr.Number] = StallBodies{}
 	}
 	return out, nil
 }

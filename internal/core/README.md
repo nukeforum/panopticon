@@ -129,8 +129,10 @@ new (a notification flood) and lose merged/closed tracking, and the next save
 would destroy the evidence. Repair the file, or `mv` it aside to start that file
 fresh. `stalled.json` is not one of these: every gather rewrites it whole. A
 gather reads the previous one to keep stall clocks
-([stalled.md](stalled.md#stalled)); a corrupt one is reported, the PRs are
-judged without it, and the gather replaces it. `panopticon stalled` fails on a
+([stalled.md](stalled.md#stalled)) and to reuse the blockers' second read of a
+PR nothing happened on ([stalled.md](stalled.md#blockers)); a corrupt one is
+reported, the PRs are judged without it (every stalled PR is read again), and
+the gather replaces it. `panopticon stalled` fails on a
 corrupt one.
 
 If `watch`/`poll` cannot resolve a repo they fail fast and gather nothing:
@@ -561,9 +563,9 @@ beg.go          review-beg: beg.json store, NowDate seam, weekday/once-day guard
 tickets.go      the ticketing bridge: MergedSelf, TicketPRs, the provider's Env, StartTicketing, RecordTickets and the tickets-pending.json queue (TicketQueue), poll's RecordMergedTickets, SaveTicketing, the legacy-key check
 mergequeue.go   merge queue for approved base-branch PRs: queueReady, queue.json attempt log, EligibleEnqueue, EnqueuePR (enqueuePullRequest pinned to the head commit)
 stall.go        stall detection (prstall's criteria): StallInput / StallPR, AssessStall, the reason codes, StallBadge / StallDetail
-stallbodies.go  the blockers' second read, for stalled PRs only: their comment and opinion bodies (FetchStallBodies) and the default branch's rulesets (FetchStallRules); addStallBlockers
+stallbodies.go  the blockers' second read, for stalled PRs only: their comment, opinion and people's newest review bodies (FetchStallBodies, reused from stalled.json while nothing happened: stallBodiesReusable) and the default branch's rulesets, read every gather (FetchStallRules); addStallBlockers
 stallblockers.go a stalled PR's blockers (who must do what, since when, whether an agent can act): StallBlocker, the classes, StallDangerRules, the approvals rule, Actionable, StallBlockerGroups
-stalltickets.go stall-ticket upkeep (prstall's run): StallTicketStore, SyncStallTickets, the ticket body and triage directive
+stalltickets.go stall-ticket upkeep (prstall's run): StallTicketStore, SyncStallTickets, the ticket body and triage directive, the blockers' re-analysis (StallBlockersKey, a comment when they change)
 stalled.go      stalled.json, ProcessStalls (the per-gather hook), PRState, `panopticon stalled`
 chat.go         per-job Q&A transcript store (AppendChat), used by the beg send path
 jobs_cmd.go     jobs / cancel CLI subcommands + JobGlyph

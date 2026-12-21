@@ -52,7 +52,7 @@ func newFake(replies ...reply) (*Store, *fakeRunner) {
 
 func TestTicketsParsesAgentbusJSON(t *testing.T) {
 	s, f := newFake(reply{out: `[
- {"id":1,"title":"Stalled PR android#7: x","status":"open","labels":["quiet"],"history":[{"by":"prstall","action":"filed"}],"from":"user","extra":"ignored"},
+ {"id":1,"title":"Stalled PR android#7: x","body":"Stalled PR android#7: x\nBlockers key: 0123456789ab","status":"open","labels":["quiet"],"history":[{"by":"prstall","action":"filed"}],"from":"user","extra":"ignored"},
  {"id":2,"title":"Stalled PR android#8: y","status":"resolved","closed":"2026-12-15T12:00:00Z","closed_by":"prstall","resolution":"no longer stalled: draft",
   "history":[{"by":"prstall","action":"filed"},{"by":"prstall","action":"close","note":"resolved: no longer stalled: draft"}]},
  {"id":3,"title":"t","status":"wontfix","closed":"2026-12-15T13:00:00Z","closed_by":"agentbus-support"},
@@ -65,7 +65,7 @@ func TestTicketsParsesAgentbusJSON(t *testing.T) {
 		t.Fatalf("args %q", f.calls[0].args)
 	}
 	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	if len(ts) != 4 || !ts[0].Open || ts[0].Labels[0] != "quiet" || len(ts[0].History) != 1 || ts[0].History[0].By != "prstall" ||
+	if len(ts) != 4 || !ts[0].Open || ts[0].Body != "Stalled PR android#7: x\nBlockers key: 0123456789ab" || ts[1].Body != "" || ts[0].Labels[0] != "quiet" || len(ts[0].History) != 1 || ts[0].History[0].By != "prstall" ||
 		ts[1].Open || !ts[1].Closed.Equal(at) || ts[1].ClosedBy != "prstall" || ts[1].Resolution != "no longer stalled: draft" ||
 		ts[1].History[1].Note != "resolved: no longer stalled: draft" || ts[2].Open || ts[2].ClosedBy != "agentbus-support" || !ts[3].Open {
 		t.Fatalf("tickets %+v", ts)

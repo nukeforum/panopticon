@@ -438,7 +438,7 @@ func TestAssessStallsFindsTheBasePR(t *testing.T) {
 		{Number: 8, AuthoredByMe: true, Branch: "feature-y", Base: "feature-x", RD: "APPROVED", MS: "BLOCKED", HeadOid: "headsha1", Stall: in(top)},
 	}}
 	es := AssessStalls(facts, nil, now, time.Hour)
-	if err := addStallBlockers(es, noStallBodies, func(string) (StallRules, error) { return testStallRules, nil }); err != nil {
+	if err := addStallBlockers(es, nil, now, noStallBodies, func(string) (StallRules, error) { return testStallRules, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if len(es) != 2 || es[0].PR.BasePR != 0 || es[1].PR.BasePR != 7 {

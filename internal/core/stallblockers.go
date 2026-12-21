@@ -286,6 +286,7 @@ func stallBlockers(pr StallPR, v StallVerdict, rs StallRules) []StallBlocker {
 			out = append(out, stallThreadBlocker(pr, t, inDiff))
 		}
 	}
+	out = append(out, stallReviewNoteBlockers(pr)...)
 	out = append(out, stallReviewBlockers(pr)...)
 	stacked := pr.DefaultBranch != "" && pr.Base != "" && pr.Base != pr.DefaultBranch
 	if stacked {
@@ -350,6 +351,63 @@ func stallThreadBlocker(pr StallPR, t StallThread, inDiff map[string]bool) Stall
 		b.What = "reply to " + other + " on " + file + " (draft for your OK)"
 	}
 	return b
+}
+
+// stallReviewNoteBlockers are the people's review-level comments that still wait on the
+// author: a review body that asks a question (c: a reply, drafted for the user's OK) or
+// requests something (b: fix or answer), with no later word from the author (a PR
+// comment, a review, or the last comment on a thread) and no later review from the same
+// person (it supersedes theirs).
+func stallReviewNoteBlockers(pr StallPR) []StallBlocker {
+	var out []StallBlocker
+	for _, n := range pr.ReviewNotes {
+		if stallAuthorSpokeAfter(pr, n.At) || stallReviewedAfter(pr, n.Author, n.At) {
+			continue
+		}
+		b := StallBlocker{Code: StallAwaitingReply, Who: StallUser, Since: n.At, Review: n.ID, Actionable: true}
+		if n.Kind == stallNoteQuestion {
+			b.Class, b.Draft = StallBlockNeedsReply, true
+			b.What = "reply to " + n.Author + "'s review comment (draft for your OK)"
+		} else {
+			b.Class = StallBlockNeedsFix
+			b.What = "fix or answer " + n.Author + "'s review comment"
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// stallAuthorSpokeAfter reports whether the PR author wrote a PR comment or a review, or
+// the last comment on a review thread, after at.
+func stallAuthorSpokeAfter(pr StallPR, at time.Time) bool {
+	for _, c := range pr.Comments {
+		if c.Author == pr.Author && c.At.After(at) {
+			return true
+		}
+	}
+	for _, r := range pr.Reviews {
+		if r.Author == pr.Author && r.At.After(at) {
+			return true
+		}
+	}
+	for _, t := range pr.Threads {
+		if t.LastAuthor == pr.Author && t.LastAt.After(at) {
+			return true
+		}
+	}
+	return false
+}
+
+// stallReviewedAfter reports whether who submitted a review after at.
+func stallReviewedAfter(pr StallPR, who string, at time.Time) bool {
+	for _, rs := range [][]StallReview{pr.Reviews, pr.Opinions} {
+		for _, r := range rs {
+			if r.Author == who && r.At.After(at) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // stallCodeownersAcked reports whether a person other than the PR author answered on a

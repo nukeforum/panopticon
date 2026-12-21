@@ -95,7 +95,7 @@ func TestStallTwoPassMatchesSinglePass(t *testing.T) {
 		t.Fatalf("bodies changed the verdict:\n%+v\n%+v", v, w)
 	}
 	entries := []StallEntry{{PR: first, Verdict: v}}
-	if err := addStallBlockers(entries, func([]int) (map[int]StallBodies, error) { return map[int]StallBodies{1: bodies}, nil },
+	if err := addStallBlockers(entries, nil, now, func([]StallPR) (map[int]StallBodies, error) { return map[int]StallBodies{1: bodies}, nil },
 		func(string) (StallRules, error) { return testStallRules, nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -114,9 +114,9 @@ func TestProcessStallsReadsBodiesOnlyForStalledPRs(t *testing.T) {
 	a := newTestApp(t.TempDir())
 	var bodyCalls [][]int
 	var ruleCalls []string
-	a.StallBodies = func(nums []int) (map[int]StallBodies, error) {
-		bodyCalls = append(bodyCalls, nums)
-		return noStallBodies(nums)
+	a.StallBodies = func(prs []StallPR) (map[int]StallBodies, error) {
+		bodyCalls = append(bodyCalls, stallNumbers(prs))
+		return noStallBodies(prs)
 	}
 	a.StallRules = func(branch string) (StallRules, error) {
 		ruleCalls = append(ruleCalls, branch)
@@ -145,11 +145,11 @@ func TestProcessStallsKeepsVerdictsWhenBlockersFail(t *testing.T) {
 	now := stallT0.Add(2 * time.Hour)
 	for _, c := range []struct {
 		name   string
-		bodies func([]int) (map[int]StallBodies, error)
+		bodies func([]StallPR) (map[int]StallBodies, error)
 		rules  func(string) (StallRules, error)
 	}{
-		{"bodies", func([]int) (map[int]StallBodies, error) { return nil, errors.New("gh: rate limited") }, nil},
-		{"bodies missing a PR", func([]int) (map[int]StallBodies, error) { return map[int]StallBodies{}, nil }, nil},
+		{"bodies", func([]StallPR) (map[int]StallBodies, error) { return nil, errors.New("gh: rate limited") }, nil},
+		{"bodies missing a PR", func([]StallPR) (map[int]StallBodies, error) { return map[int]StallBodies{}, nil }, nil},
 		{"rules", nil, func(string) (StallRules, error) { return StallRules{}, errors.New("gh: 404") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -216,11 +216,11 @@ esac
 		b, _ := os.ReadFile(log)
 		return strings.Split(strings.TrimSpace(string(b)), "\n")
 	}
-	got, err := a.FetchStallBodies(seq(1, 12))
+	got, err := a.FetchStallBodies(stallPRs(seq(1, 12)...))
 	if err != nil || len(got) != 12 || len(calls()) != 2 {
 		t.Fatalf("12 stalled PRs: %d read, err %v, calls %v", len(got), err, calls())
 	}
-	if _, err := a.FetchStallBodies([]int{5, 999}); err == nil || !strings.Contains(err.Error(), "no data for PR #999") {
+	if _, err := a.FetchStallBodies(stallPRs(5, 999)); err == nil || !strings.Contains(err.Error(), "no data for PR #999") {
 		t.Fatalf("a missing PR: %v", err)
 	}
 	stallTeamSlugs.Lock()
@@ -245,4 +245,21 @@ esac
 	if _, err := a.FetchStallRules("main"); err == nil {
 		t.Fatal("a failed rules read is an error")
 	}
+}
+
+// stallPRs are bare stalled PRs numbered nums, for the second pass's fetch.
+func stallPRs(nums ...int) []StallPR {
+	out := make([]StallPR, len(nums))
+	for i, n := range nums {
+		out[i] = StallPR{Number: n}
+	}
+	return out
+}
+
+func stallNumbers(prs []StallPR) []int {
+	out := make([]int, len(prs))
+	for i, pr := range prs {
+		out[i] = pr.Number
+	}
+	return out
 }
