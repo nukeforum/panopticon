@@ -92,11 +92,21 @@ type StallEntry struct {
 
 // AssessStalls judges every SELF PR the gather carried stall input for, in fact order.
 // prev is the previous gather's verdicts by PR number (StalledFile.Verdicts), nil if none.
+// A stacked PR's BasePR is the gathered PR whose branch it merges into.
 func AssessStalls(facts Facts, prev map[int]StallVerdict, now time.Time, stall time.Duration) []StallEntry {
 	var out []StallEntry
+	byBranch := map[string]int{}
+	for _, f := range facts.PRs {
+		if f.Branch != "" {
+			byBranch[f.Branch] = f.Number
+		}
+	}
 	for _, f := range facts.PRs {
 		if pr, ok := StallPRFor(f); ok {
 			pr.Prev = prev[pr.Number]
+			if pr.Base != pr.DefaultBranch {
+				pr.BasePR = byBranch[pr.Base]
+			}
 			out = append(out, StallEntry{PR: pr, Verdict: AssessStall(pr, now, stall)})
 		}
 	}
@@ -388,9 +398,46 @@ func StallTicketBody(repo string, stall time.Duration, e StallEntry) string {
 	for _, r := range v.Reasons {
 		fmt.Fprintf(&s, "- %s\n", r.Text)
 	}
+	stallBlockersSection(&s, v)
 	fmt.Fprintln(&s, "To help it move: handle the points above (reply, fix, re-trigger a review bot). Don't approve, merge or dismiss reviews without the user's OK.")
 	fmt.Fprint(&s, "Filed by panopticon, which closes this ticket as soon as the PR is no longer stalled, or merges or closes.")
 	return stallClip(s.String()) // the title line and URL come first, so they survive
+}
+
+// stallBlockersSection writes v's blockers into a ticket body: who must do what, since
+// when, which threads and reviews, and whether an agent session can act.
+func stallBlockersSection(s *strings.Builder, v StallVerdict) {
+	if len(v.Blockers) == 0 {
+		return
+	}
+	if v.Actionable() {
+		fmt.Fprintln(s, "Blockers (an agent session can act on those marked [agent]; [draft] = it drafts a post for the user's OK):")
+	} else {
+		fmt.Fprintln(s, "Blockers (all wait on people: nothing for an agent session to do):")
+	}
+	for _, g := range StallBlockerGroups(v) {
+		fmt.Fprintf(s, "- %s", g.Short())
+		var at []string
+		if !g.Since.IsZero() {
+			at = append(at, "since "+g.Since.Local().Format("2006-01-02 15:04 MST"))
+		}
+		if len(g.Threads) > 0 {
+			at = append(at, "thread "+strings.Join(g.Threads, " "))
+		}
+		if g.Review != "" {
+			at = append(at, "review "+g.Review)
+		}
+		if len(at) > 0 {
+			fmt.Fprintf(s, " (%s)", strings.Join(at, "; "))
+		}
+		switch {
+		case g.Draft:
+			fmt.Fprint(s, " [agent][draft]")
+		case g.Actionable:
+			fmt.Fprint(s, " [agent]")
+		}
+		fmt.Fprintln(s)
+	}
 }
 
 // stallClip keeps s within stallMaxBody bytes, cutting on a character boundary.

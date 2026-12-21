@@ -12,7 +12,7 @@ import (
 
 // stallLegend is the help overlay's legend line for the indicator.
 const stallLegend = "stall   ⌛ stalled <idle> = green, approved, still unmergeable and quiet ≥1h; " +
-	"the row's amber line says why ('panopticon stalled' lists them)"
+	"the row's amber line says who must do what, and whether an agent can act ('panopticon stalled' lists them)"
 
 // stallBadge is the suffix a SELF row's status cluster gets for a stalled PR: two
 // spaces and core.StallBadge, or "" when the PR isn't stalled or has no verdict.

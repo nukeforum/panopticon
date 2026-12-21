@@ -57,6 +57,30 @@ func TestSelfRowShowsStallIndicatorAndReasons(t *testing.T) {
 	}
 }
 
+// A stalled PR with blockers shows them as "who - what" (ASCII), grouped, after whether
+// an agent can act.
+func TestSelfRowShowsStallBlockers(t *testing.T) {
+	m := queueModel(t)
+	m.width = 220
+	run := stalledRun()
+	run.Entries[0].Verdict.Blockers = []core.StallBlocker{
+		{Class: core.StallBlockCodeowners, Who: "aadams_life360", What: "answer your CODEOWNERS ask (ownership change)", Thread: "A"},
+		{Class: core.StallBlockNeedsFix, Who: core.StallUser, What: "fix or answer coderabbitai's finding on B.kt", Actionable: true},
+		{Class: core.StallBlockCodeowners, Who: "aadams_life360", What: "answer your CODEOWNERS ask (ownership change)", Thread: "B"},
+	}
+	m = stallTick(t, m, run)
+	out := m.render()
+	want := "stalled [agent can act]: aadams_life360 - answer your CODEOWNERS ask (ownership change) (x2); user - fix or answer coderabbitai's finding on B.kt"
+	if strings.Count(out, "stalled [") != 1 || !strings.Contains(out, want) {
+		t.Fatalf("blockers line missing (want %q):\n%s", want, out)
+	}
+	run.Entries[0].Verdict.Blockers = run.Entries[0].Verdict.Blockers[:1]
+	m = stallTick(t, m, run)
+	if out := m.render(); !strings.Contains(out, "stalled [waiting on people]: aadams_life360 - answer your CODEOWNERS ask") {
+		t.Fatalf("waiting line missing:\n%s", out)
+	}
+}
+
 // A failed gather keeps the last verdicts (like the rest of the table).
 func TestStallVerdictsSurviveAFailedGather(t *testing.T) {
 	m := queueModel(t)

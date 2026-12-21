@@ -488,16 +488,24 @@ func TestStallBadgeAndDetail(t *testing.T) {
 	if got := StallBadge(stalled, true); got != "⌛ stalled 2h5m" {
 		t.Fatalf("badge %q", got)
 	}
-	if got := StallDetail(stalled, true); got != "stalled: green, approved and quiet, but GitHub won't merge it (BLOCKED): check branch protection" {
+	if got := StallDetail(stalled, true); got != "stalled [waiting on people]: reviewers — approve: 1 of 2 people approved (stale approvals count)" {
 		t.Fatalf("detail %q", got)
 	}
 	bots := greenPR(1)
 	bots.Reviews = append(bots.Reviews, StallReview{Author: "coderabbitai", State: "COMMENTED", CommitOID: "old", At: stallT0.Add(-time.Hour)},
-		StallReview{Author: "claude", State: "COMMENTED", CommitOID: "old", At: stallT0.Add(-time.Hour)})
+		StallReview{Author: "claude", State: "CHANGES_REQUESTED", CommitOID: "old", At: stallT0.Add(-time.Hour)},
+		StallReview{Author: "bob", State: "APPROVED", CommitOID: "old", At: stallT0.Add(-time.Hour)})
+	bots.Threads = []StallThread{{ID: "T1", Path: "a/B.kt", Opener: "coderabbitai", LastAuthor: "coderabbitai", LastAt: stallT0.Add(-time.Hour), Voices: []string{"coderabbitai"}}}
 	v := AssessStall(bots, stallT0.Add(2*time.Hour), time.Hour)
-	if got := StallDetail(v, true); !strings.HasPrefix(got, "stalled: claude last reviewed old, not the head headsha: re-trigger it; coderabbitai last reviewed") ||
-		!strings.HasSuffix(got, "(held only by scripts and review bots)") {
+	if got := StallDetail(v, true); got != "stalled [agent can act]: user — fix or answer coderabbitai's finding on B.kt; user — decide whether to re-trigger claude (never automatic)" {
 		t.Fatalf("detail %q", got)
+	}
+	// A verdict from before blockers existed (an old stalled.json) lists its reasons.
+	v.Blockers = nil
+	if got := StallDetail(v, true); !strings.HasPrefix(got, "stalled: 1 review-bot or script thread waiting on your reply") ||
+		!strings.Contains(got, "claude's last review on") && !strings.Contains(got, "claude last reviewed") ||
+		!strings.HasSuffix(got, "(held only by scripts and review bots)") {
+		t.Fatalf("legacy detail %q", got)
 	}
 	active := AssessStall(greenPR(1), stallT0.Add(10*time.Minute), time.Hour)
 	for _, c := range []struct {

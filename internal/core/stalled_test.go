@@ -189,7 +189,8 @@ func TestRunStalled(t *testing.T) {
 	out.Reset()
 	if code := a.RunStalled(nil); code != 0 || !strings.Contains(out.String(), "1 stalled PR(s)") || !strings.Contains(out.String(), "#7 seven") ||
 		!strings.Contains(out.String(), "quiet 2h since") || !strings.Contains(out.String(), "[quiet]") ||
-		!strings.Contains(out.String(), "- green, approved and quiet") || strings.Contains(out.String(), "#8") {
+		!strings.Contains(out.String(), "- green, approved and quiet") || strings.Contains(out.String(), "#8") ||
+		!strings.Contains(out.String(), "  > reviewers — approve: 1 of 2 people approved (stale approvals count)\n") {
 		t.Fatalf("one stalled: %d %q", code, out.String())
 	}
 	out.Reset()

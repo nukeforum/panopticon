@@ -110,9 +110,15 @@ worktrees takes seconds, and the PR refresh shouldn't wait for it.
 A SELF PR the last gather found **stalled** (green, approved, still not
 mergeable and quiet for 1h; see [../core/stalled.md](../core/stalled.md)) gets
 `⌛ stalled <idle>` at the end of its status cluster and a **third, amber
-line** under the worktree line: `stalled: <reason>; <reason>…`, with `(held
-only by scripts and review bots)` when nothing waits on a person, truncated to
-the panel width. A PR that isn't stalled has neither. Both come from
+line** under the worktree line listing its blockers as `who - what`:
+`stalled [agent can act]: user - fix or answer coderabbitai's finding on
+B.kt; aadams_life360 - answer your CODEOWNERS ask (ownership change) (x8)`,
+or `stalled [waiting on people]: …` when every blocker waits on a person or
+on the user's own decision. The tag comes first so a truncated line keeps it;
+blockers that read the same are shown once with `(xN)`. A verdict without
+blockers (one from before they existed) shows its reasons instead:
+`stalled: <reason>; <reason>…`, with `(held only by scripts and review bots)`
+when nothing waits on a person. The line is truncated to the panel width. A PR that isn't stalled has neither. Both come from
 `core.StallBadge` / `core.StallDetail` (the decision lives in core; this
 package only places them, in `stall.go`). The verdicts are computed with the
 gather, off the UI thread, together with the stall-ticket upkeep when that

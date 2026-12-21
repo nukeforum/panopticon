@@ -80,6 +80,13 @@ type StallInput struct {
 	Opinions       []StallReview `json:"opinions,omitempty"`
 	Threads        []StallThread `json:"threads,omitempty"`
 	Comments       []StallEvent  `json:"comments,omitempty"`
+	// Files are the paths the PR changes (its diff against the base), for moot threads;
+	// FilesComplete is false when it changes more than were fetched.
+	Files         []string `json:"files,omitempty"`
+	FilesComplete bool     `json:"filesComplete,omitempty"`
+	// Requested are the reviewers asked and not yet heard from: logins and teams
+	// ("org/slug").
+	Requested []string `json:"requested,omitempty"`
 }
 
 // StallPR is everything AssessStall reads about one PR.
@@ -108,6 +115,12 @@ type StallPR struct {
 	Opinions []StallReview
 	Threads  []StallThread
 	Comments []StallEvent
+	// Files, FilesComplete and Requested are StallInput's (for the blockers).
+	Files         []string
+	FilesComplete bool
+	Requested     []string
+	// BasePR is the open PR whose branch this one is stacked on, 0 if none is known.
+	BasePR int
 	// Prev is the previous gather's verdict on this PR (stalled.json), or the zero
 	// verdict when it has none. AssessStall reads only its HeadOID and CIDone: while the
 	// head is unchanged and CI has stayed green, CI went green when Prev says it did, so
@@ -130,23 +143,39 @@ type StallReview struct {
 	State     string    `json:"state"`
 	CommitOID string    `json:"commit,omitempty"`
 	At        time.Time `json:"at"`
+	// ID and Report are read only for Opinions: the review's node id, and for a script
+	// reporter's the StallDangerRules kind its body matches ("" if none).
+	ID     string `json:"id,omitempty"`
+	Report string `json:"report,omitempty"`
 }
 
 // StallThread is a review thread. Opener wrote its first comment; Last* describe its
 // newest. Replied is whether anyone besides the opener wrote one of the comments
-// fetched (the newest 10): a longer thread's middle goes unseen.
+// fetched (the newest 10): a longer thread's middle goes unseen. Voices are everyone who
+// wrote one of them.
 type StallThread struct {
 	Resolved   bool      `json:"resolved,omitempty"`
 	Opener     string    `json:"opener,omitempty"`
 	LastAuthor string    `json:"lastAuthor,omitempty"`
 	LastAt     time.Time `json:"lastAt"`
 	Replied    bool      `json:"replied,omitempty"`
+	ID         string    `json:"id,omitempty"`   // node id
+	Path       string    `json:"path,omitempty"` // the file it's on
+	Voices     []string  `json:"voices,omitempty"`
+	// Report is the StallDangerRules kind of a script reporter's opening comment, and
+	// Owner the code owner a CODEOWNERS report names.
+	Report string `json:"report,omitempty"`
+	Owner  string `json:"owner,omitempty"`
 }
 
-// StallEvent is a top-level PR comment.
+// StallEvent is a top-level PR comment. Marks and Mentions are what the blockers read
+// from its body (stallCommentFacts); Edited is when it was last edited.
 type StallEvent struct {
-	Author string    `json:"author"`
-	At     time.Time `json:"at"`
+	Author   string    `json:"author"`
+	At       time.Time `json:"at"`
+	Edited   time.Time `json:"edited,omitzero"`
+	Marks    []string  `json:"marks,omitempty"`
+	Mentions []string  `json:"mentions,omitempty"`
 }
 
 // StallReason is one way a PR may be held.
@@ -173,6 +202,9 @@ type StallVerdict struct {
 	// Automated is true when every reason is one only scripts and review bots cause:
 	// nothing waits on a person.
 	Automated bool `json:"automated,omitempty"`
+	// Blockers are what holds a stalled PR, who must act and whether an agent can
+	// (stallblockers.go). Verdicts written before they existed have none.
+	Blockers []StallBlocker `json:"blockers,omitempty"`
 }
 
 // stallOK are the CheckRun conclusions that count as green.
@@ -194,7 +226,7 @@ func StallPRFor(f PRFact) (StallPR, bool) {
 		HeadOID: f.HeadOid, ReviewDecision: f.RD, MergeState: f.MS, InMergeQueue: f.InMergeQueue,
 		Base: f.Base, DefaultBranch: s.DefaultBranch, CommittedAt: s.CommittedAt, Rollup: s.Rollup,
 		Checks: s.Checks, ChecksComplete: s.ChecksComplete, Reviews: s.Reviews, Opinions: s.Opinions,
-		Threads: s.Threads, Comments: s.Comments}, true
+		Threads: s.Threads, Comments: s.Comments, Files: s.Files, FilesComplete: s.FilesComplete, Requested: s.Requested}, true
 }
 
 // AssessStall decides whether pr is stalled at now, given the stall threshold.
@@ -270,6 +302,7 @@ func AssessStall(pr StallPR, now time.Time, stall time.Duration) StallVerdict {
 	}
 	v.Stalled = true
 	v.Reasons = stallReasons(pr)
+	v.Blockers = stallBlockers(pr, v)
 	v.Automated = true
 	for _, r := range v.Reasons {
 		if !stallAutomatedReasons[r.Code] {
@@ -338,20 +371,14 @@ func stallReasons(pr StallPR) []StallReason {
 		if t.Resolved {
 			continue
 		}
-		if t.Opener == pr.Author && t.LastAuthor == pr.Author && !t.Replied {
+		switch stallThreadCode(pr, t) {
+		case StallOwnThread:
 			own++
-			continue
-		}
-		other := t.Opener
-		if other == pr.Author {
-			other = t.LastAuthor
-		}
-		switch answered := t.LastAuthor == pr.Author; {
-		case answered && stallAutomated(other):
+		case StallAddressedBot:
 			addressedBot++
-		case answered:
+		case StallAddressed:
 			addressed++
-		case stallAutomated(other):
+		case StallAwaitingReplyBot:
 			awaitingBot++
 		default:
 			awaiting++
@@ -382,12 +409,7 @@ func stallReasons(pr StallPR) []StallReason {
 
 	// Reviews arrive oldest first. latest is each reviewer's newest review; verdict is
 	// what still stands (see stallVerdicts).
-	latest, verdict := map[string]StallReview{}, stallVerdicts(pr)
-	for _, r := range pr.Reviews {
-		if r.Author != pr.Author {
-			latest[r.Author] = r
-		}
-	}
+	latest, verdict := stallLatest(pr), stallVerdicts(pr)
 	var asking, scripts []string
 	for who, r := range verdict {
 		switch {
@@ -464,11 +486,24 @@ func StallBadge(v StallVerdict, ok bool) string {
 	return "⌛ stalled " + StallRound(v.Idle)
 }
 
-// StallDetail is a stalled PR's reasons as one line, for the SELF row's detail line:
-// "" unless the PR is stalled.
+// StallDetail is a stalled PR's detail line for the SELF row: "" unless the PR is
+// stalled. It lists the blockers as "who — what" (grouped, see StallBlockerGroups),
+// after whether an agent can act on any of them, so a truncated line keeps that. A
+// verdict without blockers (written before they existed) lists its reasons.
 func StallDetail(v StallVerdict, ok bool) string {
 	if !ok || !v.Stalled {
 		return ""
+	}
+	if len(v.Blockers) > 0 {
+		var items []string
+		for _, g := range StallBlockerGroups(v) {
+			items = append(items, g.Short())
+		}
+		tag := "waiting on people"
+		if v.Actionable() {
+			tag = "agent can act"
+		}
+		return "stalled [" + tag + "]: " + strings.Join(items, "; ")
 	}
 	texts := make([]string, len(v.Reasons))
 	for i, r := range v.Reasons {

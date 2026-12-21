@@ -725,3 +725,36 @@ func TestAssessStallsPassesEachPRItsOwnPreviousVerdict(t *testing.T) {
 		t.Fatalf("its own verdict was not used: %+v", got)
 	}
 }
+
+// The ticket body lists the blockers (grouped: who — what, since, threads, review, and
+// [agent] / [draft]) after the reasons, and says whether a session can act at all.
+func TestStallTicketBodyListsBlockers(t *testing.T) {
+	since := time.Date(2026, 12, 21, 17, 53, 0, 0, time.Local)
+	v := StallVerdict{Stalled: true, Reasons: []StallReason{{StallAwaitingReplyBot, "2 review-bot or script threads waiting on your reply"}},
+		Blockers: []StallBlocker{
+			{Class: StallBlockCodeowners, Code: StallAwaitingReplyBot, Who: "life360/gt-subs-android", What: "answer your CODEOWNERS ask (ownership change)", Since: since, Thread: "PRRT_a"},
+			{Class: StallBlockCodeowners, Code: StallAwaitingReplyBot, Who: "life360/gt-subs-android", What: "answer your CODEOWNERS ask (ownership change)", Since: since.Add(time.Minute), Thread: "PRRT_b"},
+			{Class: StallBlockApprovals, Code: StallNeedsReview, Who: "carol", What: "approve: 1 of 2 people approved (stale approvals count)"},
+		}}
+	body := StallTicketBody("life360/android", time.Hour, StallEntry{StallPR{Number: 9, Title: "t", URL: "u"}, v})
+	want := "Blockers (all wait on people: nothing for an agent session to do):\n" +
+		"- life360/gt-subs-android — answer your CODEOWNERS ask (ownership change) (x2) (since 2026-12-21 17:53 " + since.Format("MST") + "; thread PRRT_a PRRT_b)\n" +
+		"- carol — approve: 1 of 2 people approved (stale approvals count)\n"
+	if !strings.Contains(body, want) || strings.Index(body, want) < strings.Index(body, "Why it may be held") {
+		t.Fatalf("body lacks the blockers after the reasons, want %q:\n%s", want, body)
+	}
+	v.Blockers = append(v.Blockers, StallBlocker{Class: StallBlockReviewBot, Who: StallUser, What: "post '@coderabbitai review'", Review: "PRR_cr", Actionable: true},
+		StallBlocker{Class: StallBlockNeedsReply, Who: StallUser, What: "reply to alice on B.kt (draft for your OK)", Thread: "PRRT_c", Actionable: true, Draft: true})
+	body = StallTicketBody("life360/android", time.Hour, StallEntry{StallPR{Number: 9, Title: "t", URL: "u"}, v})
+	for _, w := range []string{"Blockers (an agent session can act on those marked [agent]; [draft] = it drafts a post for the user's OK):\n",
+		"- user — post '@coderabbitai review' (review PRR_cr) [agent]\n", "- user — reply to alice on B.kt (draft for your OK) (thread PRRT_c) [agent][draft]\n"} {
+		if !strings.Contains(body, w) {
+			t.Fatalf("body lacks %q:\n%s", w, body)
+		}
+	}
+	// A verdict without blockers (an old one) gets no section.
+	v.Blockers = nil
+	if body := StallTicketBody("life360/android", time.Hour, StallEntry{StallPR{Number: 9, Title: "t", URL: "u"}, v}); strings.Contains(body, "Blockers") {
+		t.Fatalf("blockers section without blockers:\n%s", body)
+	}
+}

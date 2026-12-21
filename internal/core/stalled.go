@@ -190,6 +190,13 @@ func (a *App) RunStalled(args []string) int {
 		for _, re := range v.Reasons {
 			fmt.Fprintf(a.Out, "  - %s\n", re.Text)
 		}
+		for _, g := range StallBlockerGroups(v) {
+			mark := ""
+			if g.Actionable {
+				mark = " [agent]"
+			}
+			fmt.Fprintf(a.Out, "  > %s%s\n", g.Short(), mark)
+		}
 	}
 	return 0
 }

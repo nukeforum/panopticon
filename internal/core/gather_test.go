@@ -236,8 +236,12 @@ func TestBuildSelfGraphQL(t *testing.T) {
 	for _, want := range []string{"sf9: repository(owner:\"acme\",name:\"widgets\")", "reviewThreads(first:100)", "isResolved isOutdated", "commits(last:1)",
 		"baseRefName", "mergeStateStatus", "statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage}", "reviews(last:100){totalCount", "comments(last:100){totalCount",
 		// stall detection's fields (stall.go)
-		"comments(last:10){nodes{author{login __typename} createdAt replyTo{author{login __typename}}}}", "conclusion detailsUrl completedAt", "targetUrl createdAt",
-		"submittedAt state commit{oid}", "latestOpinionatedReviews(first:100)", "defaultBranchRef{name}"} {
+		"comments(last:10){nodes{author{login __typename} createdAt body replyTo{author{login __typename}}}}", "conclusion detailsUrl completedAt", "targetUrl createdAt",
+		"submittedAt state commit{oid}", "latestOpinionatedReviews(first:100)", "defaultBranchRef{name}",
+		// the stall blockers' fields (stallblockers.go)
+		"reviewThreads(first:100){nodes{id path isResolved", "latestOpinionatedReviews(first:100){nodes{id author{login __typename} submittedAt state commit{oid} body}}",
+		"files(first:100){pageInfo{hasNextPage} nodes{path}}", "reviewRequests(first:20){nodes{requestedReviewer{__typename ... on User{login} ... on Team{combinedSlug}}}}",
+		"comments(last:100){totalCount nodes{author{login __typename} createdAt lastEditedAt body}}"} {
 		if !contains(q, want) {
 			t.Errorf("self graphql query missing %q: %s", want, q)
 		}

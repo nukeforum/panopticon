@@ -93,8 +93,8 @@ panopticon --help
   `cancel` waits up to 5s for that, exiting non-zero if it isn't applied
   (the request stays queued). Behind a short-lived `poll`/`start` it waits
   up to 30s for the lock.
-- **`stalled [--json]`** — the stalled SELF PRs and their reasons from the
-  last gather's `stalled.json`; read-only, no lock. See [stalled.md](stalled.md).
+- **`stalled [--json]`** — the stalled SELF PRs, their reasons and blockers
+  from the last gather's `stalled.json`; read-only, no lock. See [stalled.md](stalled.md).
 - **`hold <pr>...` / `unhold <pr>...`** — hold PRs (no remediation job, no
   merge-queue add) or clear their holds in `holds.json`, the same holds `h`
   sets in `watch`. Each argument is a PR number (`123` or `#123`); a bad one
@@ -561,6 +561,7 @@ beg.go          review-beg: beg.json store, NowDate seam, weekday/once-day guard
 tickets.go      the ticketing bridge: MergedSelf, TicketPRs, the provider's Env, StartTicketing, RecordTickets and the tickets-pending.json queue (TicketQueue), poll's RecordMergedTickets, SaveTicketing, the legacy-key check
 mergequeue.go   merge queue for approved base-branch PRs: queueReady, queue.json attempt log, EligibleEnqueue, EnqueuePR (enqueuePullRequest pinned to the head commit)
 stall.go        stall detection (prstall's criteria): StallInput / StallPR, AssessStall, the reason codes, StallBadge / StallDetail
+stallblockers.go a stalled PR's blockers (who must do what, since when, whether an agent can act): StallBlocker, the classes, StallDangerRules, Actionable, StallBlockerGroups
 stalltickets.go stall-ticket upkeep (prstall's run): StallTicketStore, SyncStallTickets, the ticket body and triage directive
 stalled.go      stalled.json, ProcessStalls (the per-gather hook), PRState, `panopticon stalled`
 chat.go         per-job Q&A transcript store (AppendChat), used by the beg send path
