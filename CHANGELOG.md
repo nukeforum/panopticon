@@ -9,6 +9,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## 2026-12-21
 
 ### Added
+- Stalled jobs: a stalled PR whose blockers give an agent work (drafts
+  included) gets a `stalled` session, after rebase, ci and feedback and
+  before review, under the usual holds, drafts, leases and max jobs. Its seed
+  lists the blockers; its contract has it run `agentbus rules`, follow the
+  playbook at `$PANOPTICON_DIR/playbooks/stalled.md` (written once from a copy
+  in the binary, never over your edits), wait up to 1h for CodeRabbit and stop
+  after 3 rounds (`stallBotWait`, `stallBotRounds` in `config.json`), and
+  follow the push protocol: `panopticon hold` before unpushed commits and
+  before resolving the last open thread, unhold only once `git ls-remote`
+  shows the fix. It runs again only when the head, the newest comment or
+  review, the review states or the queue state change. It claims the PR's
+  prstall ticket with a comment and comments its outcome when it ends; a
+  ticket another agent claimed keeps the PR from a job. The status file's new
+  `waiting_on` list shows on the Jobs tab and in `panopticon jobs`
+  (35fa503, b4ffbdb, fd156b7).
 - ATC: Xcode builds and simulators. A build run through `xcodebuild`
   (also `tuist build|test|cache`, `swift build|test|run`, `fastlane <lane>`,
   however launched) takes a build slot and leases its worktree, sharing the
