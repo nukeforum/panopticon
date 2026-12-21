@@ -51,8 +51,17 @@ for a ticket that is in no line (`stale waiter: …`).
 ### What counts as a write in a worktree
 
 An `Edit`, `Write` or `NotebookEdit` of a file in it; a Gradle build run there;
-and a git command that changes the checkout (`commit`, `rebase`, `reset` and
-the like). Everything else is a read.
+and a git command that changes the checkout or its branch: `commit`,
+`checkout`, `switch`, `rebase`, `merge`, `reset`, `stash`, `pull`, `push`,
+`cherry-pick`, `add`, `rm`, `mv`, `restore`, `clean`, `apply`, `am`, `revert`,
+`worktree remove` and `worktree move`, with or without `-C <dir>`, `-c
+<key=value>` or `--<option>` before the verb. `push` counts because it
+publishes the branch the holder may be rebasing or committing on. Everything
+else is a read: `status`, `log`, `diff`, `show`, `fetch`, `merge-base`,
+`ls-remote`, `worktree list`. So are `tag` and `branch`, which change refs every
+worktree shares rather than this one's checkout (git refuses to force-move or
+delete a branch checked out anywhere), and a `fetch` into a checked-out branch,
+which git refuses too.
 
 A Bash command is in the worktree it names by path, absolute or from the home
 folder (`~/…`, `$HOME/…`, `${HOME}/…`), or else the one it is run in. A

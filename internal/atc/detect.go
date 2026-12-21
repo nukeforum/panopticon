@@ -22,8 +22,13 @@ var (
 	bareTaskRE         = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 	redirectionRE      = regexp.MustCompile(`^\d*[<>]`)
 	wrapperJarRE       = regexp.MustCompile(`-jar (\S+)/gradle/wrapper/gradle-wrapper\.jar`)
-	gitWriteRE         = regexp.MustCompile(`\bgit\s+(?:-C\s+\S+\s+|-c\s+\S+\s+)*` +
-		`(commit|checkout|switch|rebase|merge|reset|stash|pull|cherry-pick|add|rm|mv|restore|clean|apply|am|revert)\b`)
+	// git commands that change a worktree's checkout, or the branch it has checked out:
+	// `push` publishes that branch, so a push by anyone but the holder collides with the
+	// holder's rebase or commits; `worktree remove|move` takes the worktree away. The verb
+	// must end there, so `merge-base`, `add-…` and the like are reads (or not git's).
+	gitWriteRE = regexp.MustCompile(`\bgit\s+(?:-C\s+\S+\s+|-c\s+\S+\s+|--[\w-]+(?:=\S+)?\s+)*` +
+		`(commit|checkout|switch|rebase|merge|reset|stash|pull|push|cherry-pick|add|rm|mv|restore|clean|apply|am|revert` +
+		`|worktree\s+(?:remove|move))(?:$|[\s;&|)<>])`)
 	serialRE     = regexp.MustCompile(`\b(emulator-\d{4})\b`)
 	serialFullRE = regexp.MustCompile(`^emulator-\d{4}$`)
 	adbRE        = regexp.MustCompile(`\badb\s+(?:-s\s+\S+\s+)?([^;&|\n]*)`)

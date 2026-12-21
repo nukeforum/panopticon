@@ -1253,6 +1253,30 @@ func TestSessionStartsItsNextBuildWithoutWaitingOutTheGap(t *testing.T) {
 	}
 }
 
+func TestWhichGitCommandsChangeAWorktree(t *testing.T) {
+	writes := []string{
+		"git commit -m x", "git -C /w/alpha push origin HEAD", "git push", "git push --force-with-lease",
+		"cd /w/alpha && git push -q origin HEAD 2>&1 | tail -2", "git -c core.editor=true rebase --continue",
+		"git --no-pager -C /w/alpha merge origin/develop", "git worktree remove /w/alpha", "git worktree move /w/alpha /w/b",
+		"git stash", "git add -A\ngit commit -q -F msg", "(git pull)", "git push>out",
+	}
+	for _, command := range writes {
+		if !gitWriteRE.MatchString(command) {
+			t.Errorf("%q changes the worktree or its branch", command)
+		}
+	}
+	reads := []string{
+		"git status", "git log --oneline -3", "git diff origin/develop...HEAD", "git show --stat HEAD", "git fetch -q origin x",
+		"git merge-base --is-ancestor fa72714 FETCH_HEAD", "git -C /w/alpha log -1", "git worktree list --porcelain",
+		"git ls-remote origin refs/heads/x", "git --no-pager log", "git rev-parse HEAD", "git add-on", "git pushy",
+	}
+	for _, command := range reads {
+		if gitWriteRE.MatchString(command) {
+			t.Errorf("%q changes nothing", command)
+		}
+	}
+}
+
 func TestWorktreeNamedFromTheHomeFolder(t *testing.T) {
 	e, _ := fixture(t)
 	alpha := worktree(e, "alpha")
@@ -1270,5 +1294,26 @@ func TestWorktreeNamedFromTheHomeFolder(t *testing.T) {
 		if found := e.worktreeKeys(text); !found.empty() {
 			t.Errorf("%q names no worktree: %v", text, found.keys)
 		}
+	}
+}
+
+func TestPushInAWorktreeSomeoneElseHoldsIsRefused(t *testing.T) {
+	e, _ := fixture(t)
+	alpha := worktree(e, "alpha")
+	if reason := bash(t, e, "sess-1", "git rebase origin/develop", alpha); reason != "" {
+		t.Fatalf("setup: %s", reason)
+	}
+	pushes := map[string]string{ // command: the folder it is run in
+		"git push origin HEAD":                                   alpha,
+		"git -C " + alpha + " push origin HEAD":                  e.Home,
+		"git -C ~" + strings.TrimPrefix(alpha, e.Home) + " push": e.Home,
+	}
+	for push, cwd := range pushes {
+		if reason := bash(t, e, "sess-2", push, cwd); !strings.Contains(reason, "held by 's1'") {
+			t.Errorf("%q in a worktree another session holds is refused: %q", push, reason)
+		}
+	}
+	if reason := bash(t, e, "sess-2", "git merge-base --is-ancestor a b && git log -1", alpha); reason != "" {
+		t.Errorf("reads are never restricted: %s", reason)
 	}
 }
