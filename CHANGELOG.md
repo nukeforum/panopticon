@@ -40,6 +40,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of 7.4 MB at 103 PRs with 4 stalled); if that read fails, the verdicts stand
   without blockers and the error shows on the status line. (`8c54a0b`,
   `af6a5f0`)
+- Stall blockers stay current on the ticket: each upkeep run re-analyzes an
+  open stall ticket's blockers and, when their set changes (class, code, who,
+  thread or review, actionable), comments the new grouped list on the ticket.
+  A moved since or a reworded line is no change, and an unchanged list is
+  never posted, not even after a restart: the body and each comment carry a
+  `Blockers key` line, so the ticket itself says what it last listed. People's
+  review-level comments are now blockers too: a question in a reviewer's
+  newest review body waits on your reply (drafted for your OK), a request on
+  a fix or answer, until you write after it or they review again; bots' bodies
+  stay out. They are read one review per person, about 0.6 KB per stalled PR.
+  A stalled PR nothing happened on (same head, same stall clock) reuses its
+  previous read from `stalled.json` instead of reading GitHub again, except
+  every 15 minutes while CodeRabbit's change request stands, since CodeRabbit
+  edits its summary in place; the blockers are still recomputed, and the
+  default branch's rulesets read, on every gather. (`b36963c`)
 - Holds from the command line: `panopticon hold <pr>...` and
   `panopticon unhold <pr>...` set and clear the same holds as `h`, and
   `panopticon holds` lists them, so an agent can keep a PR out of jobs and
