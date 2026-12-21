@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -615,7 +614,7 @@ func (m Model) reattachDetached(j core.Job) (tea.Model, tea.Cmd) {
 // `x`); a live row's `x` keeps its kill+drop path (killSelected).
 func (m *Model) clearDetached(j core.Job) {
 	m.host.stop(m, j) // rex: a "detached" row may still have a running block
-	delete(m.jobs.Jobs, strconv.Itoa(j.Number))
+	m.dropJob(j)
 	_ = m.app.SaveJobs(m.jobs)
 	m.clampMuxSel()
 	m.setTransient(fmt.Sprintf("cleared #%d", j.Number))
@@ -656,7 +655,7 @@ func (m *Model) killSelected() {
 	if num != 0 {
 		if j, ok := m.jobs.Get(num); ok && j.IsTerminal() {
 			m.dropSession(idx)
-			delete(m.jobs.Jobs, strconv.Itoa(num))
+			m.dropJob(j)
 			_ = m.app.SaveJobs(m.jobs)
 			m.setTransient(fmt.Sprintf("cleared #%d", num))
 			return
@@ -1013,6 +1012,24 @@ func muxArtifact(color bool, j core.Job) string {
 	return ""
 }
 
+// waitingOnMax is how many of a job's waiting-on entries the side list shows.
+const waitingOnMax = 3
+
+// waitingOnLines are the selected job's waiting-on entries (a stalled job's report of who
+// must do what), one dim "↳ who — what" line each under its row, at most waitingOnMax
+// and a "+N more" line; the panel clamps them to its width.
+func waitingOnLines(color bool, j core.Job) []string {
+	var out []string
+	for i, w := range j.WaitingOn {
+		if i == waitingOnMax {
+			out = append(out, sgr(color, "2", fmt.Sprintf("    ↳ +%d more (panopticon jobs)", len(j.WaitingOn)-waitingOnMax)))
+			break
+		}
+		out = append(out, sgr(color, "2", "    ↳ "+core.Asciiize(w.Line())))
+	}
+	return out
+}
+
 // muxSidePanel renders the left session list: the merged live-sessions ∪ detached-jobs
 // list (see mergedRows). A LIVE row carries the LIST cursor, a live ●/exited ○ glyph, an
 // unread • dot (background output), the "#<n> <kind>" title, and the folded-artifact
@@ -1048,6 +1065,9 @@ func (m Model) muxSidePanel(sideTotal int) []string {
 				row += "  " + art
 			}
 			inner = append(inner, row)
+			if i == m.muxSel {
+				inner = append(inner, waitingOnLines(color, j)...)
+			}
 			continue
 		}
 		s := r.live
@@ -1061,14 +1081,19 @@ func (m Model) muxSidePanel(sideTotal int) []string {
 		}
 		row := cursor + glyph + " " + s.title() + dot
 		// Join with the JobStore artifact (the sole status home) for a job session.
+		var waiting []string
 		if s.num != 0 {
 			if j, ok := m.jobs.Get(s.num); ok {
 				if art := muxArtifact(color, j); art != "" {
 					row += "  " + art
 				}
+				if i == m.muxSel {
+					waiting = waitingOnLines(color, j)
+				}
 			}
 		}
 		inner = append(inner, row)
+		inner = append(inner, waiting...)
 	}
 	return renderPanel(color, "Sessions", jobsTitleStyle, jobsBorderStyle, inner, innerW)
 }

@@ -26,10 +26,14 @@ func JobGlyph(j Job) string {
 	beg := j.Kind == "beg"
 	fb := j.Kind == "feedback"
 	rv := j.Kind == "review"
+	st := j.Kind == "stalled"
 	switch j.State {
 	case JobQueued, JobRunning:
 		if rv {
 			return "🔎 re-reviewing"
+		}
+		if st {
+			return "🧭 resolving stall"
 		}
 		if beg {
 			return "✍ composing"
@@ -55,6 +59,9 @@ func JobGlyph(j Job) string {
 		}
 		if fb {
 			return "📄 feedback addressed — ready to review"
+		}
+		if st {
+			return "📄 stall work ready to review"
 		}
 		return "📄 ready to review"
 	case JobRetried:
@@ -102,6 +109,9 @@ func (a *App) RunJobsList(args []string) int {
 			detail = j.Question
 		}
 		fmt.Fprintf(a.Out, "#%-6d %-18s %s\n", j.Number, JobGlyph(j), detail)
+		for _, w := range j.WaitingOn {
+			fmt.Fprintf(a.Out, "        waiting on %s\n", w.Line())
+		}
 		if j.State == JobReadyReview || j.State == JobNeedsInput {
 			fmt.Fprintf(a.Out, "        steer/push it in `panopticon watch` on the Jobs tab · cancel: panopticon cancel %d\n", j.Number)
 		}

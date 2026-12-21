@@ -102,6 +102,13 @@ func (m *Model) createJobSession(intent core.JobIntent) []tea.Cmd {
 		SessionID: core.NewSessionID(), Model: m.app.ModelFor(intent.Kind),
 	}
 	j.Branch, j.Base = m.cached.PRBranches(j.Number)
+	if j.Kind == "stalled" {
+		j.StallKey, j.Blockers, j.Ticket, j.TicketErr = intent.Stalled.Key, intent.Stalled.Blockers, intent.Stalled.Ticket, intent.Stalled.TicketErr
+		// The session reads the playbook file: put the shipped one there if there is none.
+		if err := m.app.EnsureStalledPlaybook(); err != nil {
+			m.setTransient(fmt.Sprintf("#%d stalled playbook: %s", j.Number, core.Asciiize(err.Error())))
+		}
+	}
 	// The status file is keyed by PR number: drop a prior session's report so this one
 	// is not instantly folded to that session's final state.
 	m.app.RemoveStatusFile(j.Number)
@@ -114,6 +121,9 @@ func (m *Model) createJobSession(intent core.JobIntent) []tea.Cmd {
 		return nil
 	}
 	m.jobs.Put(j)
+	if j.Kind == "stalled" && m.app.StallStore != nil {
+		cmds = append(cmds, m.stallClaimCmd(j))
+	}
 	return cmds
 }
 
@@ -130,6 +140,12 @@ func (m Model) manualIntentFor(prNum int) core.JobIntent {
 		}
 	case "feedback":
 		return core.JobIntent{Number: prNum, Kind: "feedback"}
+	case "stalled":
+		for _, c := range m.cached.StalledSelf {
+			if c.Number == prNum {
+				return core.JobIntent{Number: prNum, Kind: "stalled", Stalled: c}
+			}
+		}
 	}
 	return core.JobIntent{Number: prNum, Kind: "rebase"}
 }
@@ -225,7 +241,11 @@ func (m *Model) clearCheckedOff() bool {
 			typing = s.num
 		}
 	}
-	cleared := m.jobs.ClearCheckedOff(func(n int) bool { return n == typing })
+	// A stalled job whose outcome is not on its ticket yet waits for stallOutcomeCmds.
+	cleared := m.jobs.ClearCheckedOff(func(n int) bool {
+		j, _ := m.jobs.Get(n)
+		return n == typing || stallNotePending(j)
+	})
 	if len(cleared) == 0 {
 		return false
 	}

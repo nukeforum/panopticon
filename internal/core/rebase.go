@@ -53,6 +53,7 @@ func isDir(p string) bool {
 //   - ci:       fixed | retried | nothing_to_do | needs_input | failed | pushed  (+ related)
 //   - feedback: prepared | nothing_to_do | needs_input | failed | pushed
 //   - review:   prepared | nothing_to_do | needs_input | failed | posted (→ pushed)
+//   - stalled:  prepared | nothing_to_do | needs_input | failed | pushed  (+ waiting_on)
 //
 // Pushed is a redundant, low-ambiguity escape hatch for the "status" enum: a
 // session resumed mid-conversation (e.g. the operator typing "looks good, push
@@ -74,6 +75,9 @@ type fixStatus struct {
 	Related   bool   `json:"related"`   // CI only
 	Channel   string `json:"channel"`   // beg only: resolved target channel (#name or id)
 	Pushed    bool   `json:"pushed"`    // true once the branch has been pushed to its remote
+	// WaitingOn is who the PR waits on (stalled jobs; see WaitingOn). Stage 3's
+	// decisions list will sit beside it.
+	WaitingOn []WaitingOn `json:"waiting_on"`
 }
 
 // extractSessionID returns the session_id from a claude -p envelope, or "".
@@ -130,6 +134,8 @@ func (a *App) SeedFor(j Job) string {
 		return fmt.Sprintf("/address-pr-feedback %d", j.Number)
 	case "review":
 		return "review " + a.PRURL(j.Number)
+	case "stalled":
+		return a.stalledSeed(j)
 	case "ci":
 		return fmt.Sprintf("CI is failing on PR #%d (failing builds: %s). Work out whether this branch caused it. "+
 			"If it did, fix it. If it's infra or flaky, retry it yourself: rerun the failed job if one of your tools can, "+
@@ -183,6 +189,11 @@ func (a *App) SystemPromptFor(j Job) string {
 			`"pushed": <true once you have posted the review>}. `+
 			`Use "prepared" when your review is ready for the user to read, "posted" once it is on the PR, `+
 			`"nothing_to_do" when the new commits need no review, and "needs_input" when you are waiting on the user. `)
+		b.WriteString(needsInputRule)
+		return b.String()
+	}
+	if j.Kind == "stalled" {
+		a.stalledContract(&b, j)
 		b.WriteString(needsInputRule)
 		return b.String()
 	}
@@ -331,6 +342,8 @@ func (a *App) applyFixOutcome(j Job, st fixStatus) Job {
 	if st.Workspace != "" {
 		j.Workspace = st.Workspace
 	}
+	// Each report is the session's whole current picture: its list replaces the last.
+	j.WaitingOn = st.WaitingOn
 	switch NormalizeStatus(st) {
 	case JobReadyReview:
 		j.Summary = st.Summary

@@ -73,6 +73,10 @@ type Config struct {
 	// Workflow settings: no settings-screen row and no env var; set in config.json.
 	BaseBranch string `json:"baseBranch,omitempty"` // integration branch (default DefaultBaseBranch)
 	BegChannel string `json:"begChannel,omitempty"` // beg prompt's pre-filled channel before any target is used ("" = empty)
+	// StallBotWait (a Go duration, e.g. "1h") and StallBotRounds bound a stalled job's
+	// review-bot rounds (unset = DefaultStallBotWait / DefaultStallBotRounds).
+	StallBotWait   string `json:"stallBotWait,omitempty"`
+	StallBotRounds int    `json:"stallBotRounds,omitempty"`
 
 	// Ticketing selects and configures the ticketing provider (see tickets.go). Its
 	// provider choice has a settings-screen row; the rest is set in config.json.

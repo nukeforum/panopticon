@@ -29,8 +29,9 @@ const jobDebounce = 30 * time.Minute
 
 // Job is one remediation job. Kind is "rebase" (merge conflict), "ci" (pipeline
 // failure), "feedback" (open review feedback — CHANGES_REQUESTED / waiting
-// feedback) — all on a SELF PR — or "review" (a re-review of an OTHERS PR that got
-// commits since my last review/comment). panopticon delegates git/workspace setup to
+// feedback), "stalled" (a stalled PR whose blockers give an agent work: stalledjob.go) —
+// all on a SELF PR — or "review" (a re-review of an OTHERS PR that got commits since my
+// last review/comment). panopticon delegates git/workspace setup to
 // the session: Workspace is where the SESSION reported it worked, Diff is the
 // agent-reported change.
 // SessionID is captured from the headless `claude -p` envelope so the chat overlay
@@ -39,7 +40,7 @@ const jobDebounce = 30 * time.Minute
 // links handed to a CI session.
 type Job struct {
 	Number    int      `json:"number"`
-	Kind      string   `json:"kind"` // "rebase" | "ci" | "feedback" | "review"
+	Kind      string   `json:"kind"` // "rebase" | "ci" | "feedback" | "stalled" | "review"
 	State     JobState `json:"state"`
 	Workspace string   `json:"workspace,omitempty"` // where the SESSION set up its isolated work (agent-reported)
 	Branch    string   `json:"branch"`              // headRefName (hint for the prompt)
@@ -58,6 +59,21 @@ type Job struct {
 	FailSig   string   `json:"failSig,omitempty"`
 	Related   bool     `json:"related,omitempty"`
 	BuildURLs []string `json:"buildUrls,omitempty"`
+
+	// Stalled-job fields (Kind == "stalled"; see stalledjob.go). StallKey is the PR's
+	// stall key when the job started (StallJobKey): the job, and the memo it leaves, hold
+	// the PR off until the key changes. Blockers are stage 1's blockers the seed lists.
+	// Ticket is the PR's open prstall ticket the job claimed (0: none, or not yet);
+	// TicketErr why claiming or noting the outcome failed; TicketNoted that the job's
+	// outcome is on the ticket. WaitingOn is what the session last reported the PR waits
+	// on (the status file's waiting_on).
+	StallKey    string         `json:"stallKey,omitempty"`
+	Blockers    []StallBlocker `json:"blockers,omitempty"`
+	Ticket      int64          `json:"ticket,omitempty"`
+	TicketErr   string         `json:"ticketErr,omitempty"`
+	TicketNoted bool           `json:"ticketNoted,omitempty"`
+	WaitingOn   []WaitingOn    `json:"waitingOn,omitempty"`
+
 	// RexBlockID is the Rex block hosting this job's session (set only by a Rex-backed
 	// watch; a PTY-backed one leaves such a job alone). Non-empty means the session is believed live: it is cleared when
 	// Rex reports the program exited or panopticon closes the block, and checked against
@@ -177,11 +193,13 @@ type JobStore struct {
 	Cleared map[string]ClearedJob `json:"cleared,omitempty"`
 }
 
-// ClearedJob is the memo left behind when a checked-off job auto-clears.
+// ClearedJob is the memo left behind when a checked-off job auto-clears (and, for a
+// stalled job, whenever it is cleared: see Drop).
 type ClearedJob struct {
 	Kind      string   `json:"kind"`
 	State     JobState `json:"state"`
 	FailSig   string   `json:"failSig,omitempty"`
+	StallKey  string   `json:"stallKey,omitempty"`
 	StartedAt string   `json:"startedAt"`
 	ClearedAt string   `json:"clearedAt"`
 }
@@ -196,15 +214,31 @@ func (s *JobStore) ClearCheckedOff(keep func(int) bool) []Job {
 		if !j.IsCheckedOff() || (keep != nil && keep(j.Number)) {
 			continue
 		}
-		if s.Cleared == nil {
-			s.Cleared = map[string]ClearedJob{}
-		}
-		s.Cleared[k] = ClearedJob{Kind: j.Kind, State: j.State, FailSig: j.FailSig, StartedAt: j.StartedAt, ClearedAt: nowUTC()}
+		s.remember(j)
 		delete(s.Jobs, k)
 		out = append(out, j)
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].Number < out[b].Number })
 	return out
+}
+
+// remember leaves j's memo for its PR.
+func (s *JobStore) remember(j Job) {
+	if s.Cleared == nil {
+		s.Cleared = map[string]ClearedJob{}
+	}
+	s.Cleared[itoa(j.Number)] = ClearedJob{Kind: j.Kind, State: j.State, FailSig: j.FailSig, StallKey: j.StallKey,
+		StartedAt: j.StartedAt, ClearedAt: nowUTC()}
+}
+
+// Drop removes j's PR's job record, as `x` on the Jobs tab does. A stalled job leaves
+// its memo, whatever its state, so the PR gets no new stalled job until its stall key
+// changes; the other kinds leave none (they rely on their signal and the debounce).
+func (s *JobStore) Drop(j Job) {
+	if j.Kind == "stalled" {
+		s.remember(j)
+	}
+	delete(s.Jobs, itoa(j.Number))
 }
 
 // clearedBlocks reports whether an auto-cleared memo still holds off a new intent of the
@@ -216,7 +250,9 @@ func (s *JobStore) ClearCheckedOff(keep func(int) bool) []Job {
 //     re-runs CI, so a pushed fix may re-triage);
 //   - rebase after a noop rebase: the usual per-PR debounce from the clear;
 //   - review after a review job: only once a commit landed (commitAt) after that job
-//     started — a review the user chose not to post leaves the 🔁 signal standing.
+//     started — a review the user chose not to post leaves the 🔁 signal standing;
+//   - stalled after a stalled job, in any end state: while the PR's stall key (sig) is
+//     the one that job started under.
 //
 // A pushed rebase / ci memo never blocks — the push changed the head, so a still-dirty
 // or still-failing PR is a genuinely new problem.
@@ -231,6 +267,8 @@ func clearedBlocks(c ClearedJob, kind, sig, othersAt, commitAt string, now time.
 		return commitAt == "" || commitAt <= c.StartedAt
 	case "ci":
 		return c.State == JobNoop && c.FailSig == sig
+	case "stalled":
+		return c.StallKey == sig
 	case "rebase":
 		if c.State != JobNoop {
 			return false
@@ -313,12 +351,13 @@ func (s *JobStore) SlotsTaken(live func(Job) bool) int {
 }
 
 // ClearTerminalJobs removes every terminal job (pushed/retried/failed/cancelled)
-// from the store and returns the count removed.
+// from the store (through Drop, so a stalled job leaves its memo) and returns the
+// count removed.
 func (s *JobStore) ClearTerminalJobs() int {
 	n := 0
-	for k, j := range s.Jobs {
+	for _, j := range s.Jobs {
 		if j.IsTerminal() {
-			delete(s.Jobs, k)
+			s.Drop(j)
 			n++
 		}
 	}
@@ -379,9 +418,11 @@ func (a *App) EligibleDispatch(dirtySelf []int, s *JobStore, now time.Time) []in
 // JobIntent is a decision to (re)dispatch a job for a PR.
 type JobIntent struct {
 	Number    int
-	Kind      string // "rebase" | "ci" | "feedback" | "review"
+	Kind      string // "rebase" | "ci" | "feedback" | "stalled" | "review"
 	FailSig   string
 	BuildURLs []string
+	// Stalled is the candidate a "stalled" intent is for (its key, blockers and ticket).
+	Stalled StalledCandidate
 }
 
 // SignatureOf is the debounce signature for a CI failing-check set (sorted names).
@@ -406,7 +447,9 @@ func ciEligible(j Job, exists bool, sig string) bool {
 
 // EligibleJobs decides which jobs to (re)dispatch this cycle across all kinds.
 // Priority per PR is rebase (DIRTY) > ci (failing checks) > feedback (changes
-// requested / waiting feedback); review (an OTHERS PR with commits since my last
+// requested / waiting feedback) > stalled (a stalled PR with actionable blockers whose
+// prstall ticket no other agent claimed, held off while its stall key is the one a
+// previous stalled job started under: stalledEligible); review (an OTHERS PR with commits since my last
 // review/comment, drafts excluded in Derive; none while AutoReview is off) is
 // considered after every SELF kind; at most one intent per PR; one active job per
 // PR; global MaxJobs cap; AutoFix off disables everything. A terminal feedback (or review) job is held off re-dispatch by
@@ -511,6 +554,26 @@ func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 			continue
 		}
 		out = append(out, JobIntent{Number: n, Kind: "feedback"})
+		emitted[n] = true
+		active++
+	}
+
+	for _, sc := range rm.StalledSelf {
+		if active >= maxJobs {
+			return out
+		}
+		n := sc.Number
+		if emitted[n] || skip(n) || sc.ClaimedByOther() {
+			continue // a higher-priority kind this cycle, held, or another agent's ticket
+		}
+		j, exists := s.Get(n)
+		if exists && j.IsActive() {
+			continue
+		}
+		if !stalledEligible(j, exists, sc.Key, now) || (!exists && blocked(n, "stalled", sc.Key, "")) {
+			continue
+		}
+		out = append(out, JobIntent{Number: n, Kind: "stalled", Stalled: sc})
 		emitted[n] = true
 		active++
 	}

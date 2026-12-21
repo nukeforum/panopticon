@@ -107,6 +107,9 @@ type Model struct {
 	// stalls is the last gather's stall verdict per SELF PR (core.ProcessStalls): the
 	// SELF row's stall indicator and reasons line (stall.go).
 	stalls map[int]core.StallVerdict
+	// stallNotes are stalled-job outcome notes owed for jobs cleared before they were
+	// noted (dropJob); stallOutcomeCmds sends them.
+	stallNotes []stallNote
 	// atc is air traffic control for this machine (internal/atc); nil when it could not
 	// be opened, and in tests. atcSnap is the board as last read (atcRead: at least once;
 	// atcErr: why the last read failed) and feeds both the ATC tab and the lease check.
@@ -409,6 +412,9 @@ func (m Model) collectCmd() tea.Cmd {
 		// Stall verdicts (and, when on, the stall-ticket upkeep, which runs the agentbus
 		// CLI) belong off the UI thread too.
 		done.stall = app.ProcessStalls(facts, time.Now(), keepStallTickets)
+		// The stalled-job signal, with each candidate's prstall ticket and its claimant
+		// (one agentbus read, only when some stalled PR is actionable).
+		done.rm.StalledSelf = app.StalledCandidates(done.stall.Entries)
 		return done
 	}
 }
@@ -686,6 +692,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// collects by folding any status artifacts the watched sessions wrote.
 		(&m).applyCancelRequests()
 		(&m).sweepArtifacts()
+		notes := tea.Batch((&m).stallOutcomeCmds()...)
 		// Pick up holds set or cleared by `panopticon hold` / `unhold` (the ✋ marker, g).
 		(&m).reloadHolds()
 		// Keep the board current while it is on screen.
@@ -700,6 +707,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			board = tea.Batch(board, history)
 		}
+		board = tea.Batch(board, notes)
 		if m.collecting {
 			return m, tea.Batch(tick1s(), board)
 		}
@@ -758,6 +766,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Fold any status artifacts the watched sessions wrote, then auto-create
 			// background sessions for the newly-eligible intents (queue + badge).
 			(&m).sweepArtifacts()
+			cmds = append(cmds, (&m).stallOutcomeCmds()...)
 			// Holds another process changed since the last second's re-read count now,
 			// before anything is dispatched or queued.
 			(&m).reloadHolds()
@@ -782,6 +791,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.countdown = m.interval
 		return m, tea.Batch(cmds...)
+	case stallClaimMsg:
+		(&m).applyStallClaim(msg)
+		return m, nil
+	case stallNoteMsg:
+		(&m).applyStallNote(msg)
+		return m, nil
 	case begDraftMsg:
 		// A clock/`B` compose finished. Clear the channel's in-flight marker; on success
 		// stage (or replace) the channel's review draft and nudge the user to review.

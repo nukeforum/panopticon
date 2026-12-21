@@ -113,6 +113,7 @@ type ticket struct {
 	ClosedBy   string     `json:"closed_by"`
 	Resolution string     `json:"resolution"`
 	Labels     []string   `json:"labels"`
+	Assignee   string     `json:"assignee"`
 	History    []struct {
 		By   string `json:"by"`
 		Note string `json:"note"`
@@ -134,7 +135,7 @@ func (s *Store) Tickets() ([]core.StallTicket, error) {
 	res := make([]core.StallTicket, 0, len(ts))
 	for _, t := range ts {
 		c := core.StallTicket{ID: t.ID, Title: t.Title, Body: t.Body, Open: !closedStatuses[t.Status], ClosedBy: t.ClosedBy,
-			Resolution: t.Resolution, Labels: t.Labels}
+			Resolution: t.Resolution, Labels: t.Labels, Assignee: t.Assignee}
 		if t.Closed != nil {
 			c.Closed = *t.Closed
 		}

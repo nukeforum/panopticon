@@ -191,6 +191,11 @@ type RenderModel struct {
 	// ReviewOthers lists non-draft OTHERS PRs with a commit after my last review/comment
 	// (the 🔁 condition) — the re-review dispatch signal, desc order.
 	ReviewOthers []ReviewCandidate
+	// StalledSelf lists the stalled SELF PRs whose blockers give an agent session work
+	// (StallVerdict.Actionable), with their stall keys and prstall tickets — the stalled
+	// dispatch signal. Derive does not fill it: the stall verdicts come after it, so watch
+	// sets it from them (App.StalledCandidates).
+	StalledSelf []StalledCandidate
 }
 
 // ReviewCandidate is one OTHERS PR due a re-review. LastCommitAt is what lets a review

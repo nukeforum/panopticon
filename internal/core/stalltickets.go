@@ -74,6 +74,7 @@ type StallTicket struct {
 	Resolution string
 	Labels     []string
 	History    []StallTicketEvent // oldest first
+	Assignee   string             // who claimed it ("" if no one); stalled jobs read it
 }
 
 // StallTicketEvent is one entry in a ticket's history.

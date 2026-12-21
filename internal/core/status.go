@@ -37,6 +37,7 @@ var (
 		"rebase":   "⏳ rebase pending",
 		"ci":       "⏳ CI triage pending",
 		"feedback": "⏳ feedback job pending",
+		"stalled":  "⏳ stall job pending",
 		"review":   "⏳ re-review pending",
 	}
 	yoursTag = map[string]string{
@@ -48,7 +49,8 @@ var (
 
 // SignalKind is the job kind a SELF PR's state calls for, in EligibleJobs' priority:
 // "rebase" (DIRTY) > "ci" (failing checks) > "feedback" (changes requested or waiting
-// feedback), or "" when none.
+// feedback) > "stalled" (stalled with actionable blockers), or "" when none. A stalled
+// PR has no 👉 tag: its ⌛ line already says who must act.
 func (rm RenderModel) SignalKind(n int) string {
 	for _, d := range rm.DirtySelf {
 		if d == n {
@@ -63,6 +65,11 @@ func (rm RenderModel) SignalKind(n int) string {
 	for _, f := range rm.FeedbackSelf {
 		if f == n {
 			return "feedback"
+		}
+	}
+	for _, c := range rm.StalledSelf {
+		if c.Number == n {
+			return "stalled"
 		}
 	}
 	return ""

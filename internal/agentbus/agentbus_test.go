@@ -217,3 +217,17 @@ func TestBin(t *testing.T) {
 		t.Fatalf("env %q", Bin())
 	}
 }
+
+// TestTicketsReadAssignee: a claimed ticket's assignee reaches the stall ticket, so a
+// stalled job can leave a PR another agent claimed alone.
+func TestTicketsReadAssignee(t *testing.T) {
+	s, _ := newFake(reply{out: `[{"id":1,"title":"Stalled PR android#7: x","status":"in-progress","assignee":"ticket-worker"},
+ {"id":2,"title":"Stalled PR android#8: y","status":"open"}]`})
+	ts, err := s.Tickets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts[0].Assignee != "ticket-worker" || ts[1].Assignee != "" {
+		t.Fatalf("assignees %q %q", ts[0].Assignee, ts[1].Assignee)
+	}
+}

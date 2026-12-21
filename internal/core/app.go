@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"panopticon/ticketing"
 )
@@ -76,6 +77,13 @@ type App struct {
 	// StallStore is where stall tickets live. main sets it (agentbus's CLI); nil means
 	// none is available, and the upkeep reports that instead of running.
 	StallStore StallTicketStore
+
+	// StallBotWait and StallBotRounds bound a stalled job's review-bot verification: how
+	// long the session waits for CodeRabbit's reply after asking it, and how many rounds it
+	// runs before handing the finding back (config.json stallBotWait / stallBotRounds;
+	// defaults DefaultStallBotWait, DefaultStallBotRounds). The contract states them.
+	StallBotWait   time.Duration
+	StallBotRounds int
 
 	Out io.Writer // stdout sink (overridable in tests)
 	Err io.Writer // stderr sink
@@ -233,6 +241,10 @@ func NewApp(isTTY, debugFlag bool) *App {
 		a.Ticketing = *cfg.Ticketing
 	}
 	a.ConfigErr = a.legacyConfigErr()
+	var err error
+	if a.StallBotWait, a.StallBotRounds, err = stallBotConfig(cfg); err != nil && a.ConfigErr == nil {
+		a.ConfigErr = err
+	}
 	return a
 }
 
