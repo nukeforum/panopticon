@@ -8,8 +8,8 @@ you which of your own PRs need a rebase, are failing CI, or have review feedback
 waiting on you, and which PRs you reviewed have since gotten new commits.
 
 It can also act on what it finds. It can start an interactive `claude` session
-per PR to rebase it, triage a failing build, address review feedback, or
-re-review someone else's PR, and you watch and steer each session from the
+per PR to rebase it, triage a failing build, address review feedback, move a
+stalled PR along, or re-review someone else's PR, and you watch and steer each session from the
 dashboard. It can also ask for reviews in Slack, hand each merged PR to a
 ticketing plugin that updates its ticket, and add approved PRs to the merge
 queue.
@@ -94,7 +94,7 @@ corrupt-file rules, is in [internal/core/README.md](internal/core/README.md#comm
 |---|---|---|
 | Dashboard | Your PRs with review, merge, CI, stale and draft state; replies waiting on you; new commits on PRs you reviewed | [internal/tui](internal/tui/README.md) |
 | Notifications | One per change, sent through Rex, `terminal-notifier` or `osascript` | [internal/core](internal/core/README.md#notifications) |
-| Remediation jobs | `claude` sessions that rebase, triage CI, or address feedback on your PRs. They push only when you say so, unless `PANOPTICON_AUTOFIX=auto` | [internal/core/jobs.md](internal/core/jobs.md) |
+| Remediation jobs | `claude` sessions that rebase, triage CI, address feedback, or resolve a stalled PR (following a playbook file, and claiming its stall ticket) on your PRs. They push only when you say so, unless `PANOPTICON_AUTOFIX=auto` | [internal/core/jobs.md](internal/core/jobs.md) |
 | Re-review | A `claude` review session when a PR you reviewed gets a new commit | [internal/core/jobs.md](internal/core/jobs.md#re-review-of-others-prs-kindreview) |
 | Review-beg | Flag PRs and Panopticon drafts a daily Slack review request. Nothing posts until you accept it | [internal/core/beg.md](internal/core/beg.md) |
 | Tickets on merge | Reports each merged PR to a ticketing provider, compiled in or side-loaded, and shows its items in the `J` panel. This repo ships none | [ticketing](ticketing/README.md) |

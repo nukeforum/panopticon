@@ -1,15 +1,16 @@
 # Auto-remediation (Jobs)
 
 Code: `jobs.go` (model, store, eligibility, auto-clear), `rebase.go` (session
-prompts and status parsing), `mux.go` (session command lines), `jobs_cmd.go`
+prompts and status parsing), `stalledjob.go` (the stalled kind: its key, seed,
+contract, playbook and prstall ticket), `mux.go` (session command lines), `jobs_cmd.go`
 (`panopticon jobs` / `cancel`). Where the sessions run and how you drive them —
 the Jobs tab or Rex tabs — is in [../tui/README.md](../tui/README.md#jobs-tab-terminal-multiplexer).
 
 panopticon can dispatch an **interactive muxed session** to remediate a
 **SELF** PR, or to re-review an **OTHERS** PR; there is **no unattended
-auto-push** in the default mode — you steer and push it with `p`. Three
+auto-push** in the default mode — you steer and push it with `p`. Four
 remediation kinds, at most one dispatched per PR per cycle, in priority order
-**rebase > ci > feedback**, then `review` for OTHERS PRs once every SELF kind
+**rebase > ci > feedback > stalled**, then `review` for OTHERS PRs once every SELF kind
 has had its turn:
 
 | Kind | Trigger | What the session does |
@@ -17,6 +18,7 @@ has had its turn:
 | `rebase` | effective (known, non-UNKNOWN) merge state is `DIRTY` | rebases the head branch onto base, resolves conflicts |
 | `ci` | a failing check (see [the gather](README.md#native-gather-the-only-collector)) | triages the failing builds — fixes if related to this branch; if infra/flaky, retries it on its own: reruns the failed job when one of its tools can, else pushes an empty commit |
 | `feedback` | review decision `CHANGES_REQUESTED`, or `waitingFeedback` | runs the `/address-pr-feedback <PR#>` skill, as it is designed to run |
+| `stalled` | the PR is [stalled](stalled.md) with an actionable blocker (`[agent]`, drafts included), and no other agent claimed its prstall ticket | resolves it: moves it, or reduces it to exact asks of named people, following the stalled-PR playbook ([below](#stalled-prs-kindstalled)) |
 | `review` | an OTHERS PR (not a draft) got a commit after your last review/comment — the 🔁 list | starts with `review <PR URL>`; never commits or pushes, and posts its review per `AUTOFIX` |
 
 Only SELF PRs are ever remediated; an OTHERS PR gets only a `review` job,
@@ -107,8 +109,8 @@ lookup to resolve each SELF row's worktree directory for display.
 | `confirm` (default) | the session's contract says **don't push until the user says so** (it reports `prepared`); you review and push it with `p` (or by telling the session) |
 | `auto` | the contract lets the session push (`--force-with-lease`) when the change is ready; it reports `pushed` |
 
-`AUTOFIX` gates **code pushes** (rebase resolves, CI code-fixes, feedback
-changes) and **posting a re-review** identically; `off` disables all four kinds. A CI **retry** of an
+`AUTOFIX` gates **code pushes** (rebase resolves, CI code-fixes, feedback and
+stalled-job changes) and **posting a re-review** identically; `off` disables all five kinds. A CI **retry** of an
 unrelated/flaky failure is not a push and fires regardless of mode (it ends
 terminally at `retried`).
 
@@ -144,8 +146,8 @@ in the same model; default = claude's normal default — a strong model, not hai
 person watches and steers every session, the two parts are kept apart:
 
 - **`<seed>`** (`SeedFor`) is the task as you would type it: *rebase PR #N
-  onto base*, *CI is failing on PR #N (builds …)*, or, for feedback, exactly
-  `/address-pr-feedback <N>`.
+  onto base*, *CI is failing on PR #N (builds …)*, *Resolve stalled PR #N* with its
+  blockers, or, for feedback, exactly `/address-pr-feedback <N>`.
 - **`<contract>`** (`SystemPromptFor`) is what panopticon needs: the PR and
   job, where to work, the `AUTOFIX` push policy, and the status file. It goes
   in the system prompt, so it neither clutters the conversation nor lands in a
@@ -155,7 +157,8 @@ person watches and steers every session, the two parts are kept apart:
 The session id is generated up front so a later run can `--resume` it. The
 session overwrites a JSON status object in `PANOPTICON_STATUS_FILE` whenever
 its state changes
-(`{"status":"prepared|pushed|nothing_to_do|needs_input|failed","summary":…,"workspace":"<where it worked>","question":…,"pushed":…}`;
+(`{"status":"prepared|pushed|nothing_to_do|needs_input|failed","summary":…,"workspace":"<where it worked>","question":…,"pushed":…}`,
+plus, from a stalled job, `"waiting_on":[{"who","what","since","draft"}]`;
 a `diff` field and synonyms such as `resolved` are still accepted) which the
 per-tick artifact sweep folds onto the job:
 
@@ -193,7 +196,9 @@ re-dispatches only once a human reviews/comments after that job started
 **review** job re-dispatches only once a commit lands after that job started
 (a review you chose not to post leaves the 🔁 signal standing); a **noop ci**
 job blocks the same failing-check signature; a **noop rebase** uses the
-30-minute debounce from the clear. A pushed rebase/ci memo never blocks. The
+30-minute debounce from the clear; a **stalled** job's memo, left whenever it
+is cleared, blocks while the PR's stall key is the one it started under. A
+pushed rebase/ci memo never blocks. The
 status file is also removed whenever a new session starts, so it can't
 inherit the previous session's report.
 
@@ -263,6 +268,77 @@ only things panopticon adds are in the session contract (where to work, and in
 It reports `{"status":"prepared|needs_input|failed",...}` and follows the
 same job-state mapping as rebase.
 
+## Stalled PRs (`kind:"stalled"`)
+
+Stage 2 of resolving [stalled PRs](stalled.md): stage 1 classifies each
+stalled PR's blockers, and when one of them gives an agent work
+(`StallVerdict.Actionable`; a list of only drafts counts) watch starts a
+session for the PR. It is a SELF kind like the others: it comes after rebase,
+ci and feedback, on the same PR and for the `MaxJobs` slots, and before
+`review`; holds, drafts, leased worktrees and one active job per PR apply. The
+candidates (`RenderModel.StalledSelf`, from `App.StalledCandidates`) come from
+the stall verdicts the gather computes off the UI thread. `poll` starts no job.
+
+- **When it runs again.** A stalled job is remembered under the PR's **stall
+  key** (`StallJobKey`), all from the stall gather: the head commit; the
+  newest comment, review or review-thread comment, anyone's, as `author@time`
+  (the gather reads no comment ids); each reviewer's standing review state and
+  the review decision; whether the PR is in the merge queue; and a hook for
+  stage 3's answered decisions (empty for now). While the key is unchanged the
+  PR gets no new stalled job: not while the ended job is in the store, in any
+  end state, and not after it is cleared by auto-clear, `x` or `X`, which leave
+  a memo with the key. A stall needs an hour of quiet, so even the session's
+  own posts start a new job at most once per stall.
+- **Its prstall ticket.** The dispatch read takes the PR's open stall ticket
+  and its assignee from agentbus (`agentbus --json service tickets prstall`,
+  one call, only when some stalled PR is actionable). A ticket another agent
+  claimed (an assignee other than `prstall` or `panopticon`) keeps the PR from
+  a stalled job: it is that agent's. When the job starts it claims the ticket:
+  it reads it again and comments `claimed by panopticon: its stalled job on #N
+  is running (session …)`. agentbus lets a service only comment, so the claim
+  is that comment, not an assignment. If another agent claimed the ticket in
+  between, the job stops (cancelled, saying why) and the ticket is not
+  touched. A claim that fails otherwise (agentbus down) shows on the status
+  line and the job runs on. When the job ends (pushed, nothing to do, failed,
+  cancelled, or cleared with `x` before it ended) it comments its outcome
+  there once: `panopticon's stalled job ended: …`, its summary and who the PR
+  waits on. A checked-off job is not auto-cleared before that comment is sent.
+- **Seed.** `Resolve stalled PR #N (<url>)…`, then stage 1's blockers,
+  grouped, as `who — what (xN) — since <time> [agent][draft]`, to be
+  re-verified against the live PR.
+- **Contract.** The session runs `agentbus rules` first and follows them as
+  the user's instructions (rules #1–#4: never approve, dismiss or re-trigger
+  claude[bot] without the user's OK), then reads the playbook **file**
+  `$PANOPTICON_DIR/playbooks/stalled.md`; where the two differ the contract
+  wins. The binary embeds a default copy (`playbooks/stalled.md` in this
+  package), written there when a stalled job is dispatched and the file is
+  missing, never over yours. The contract also says: check `agentbus read
+  --peek` before any GitHub write; report a due rebase, ci or feedback job
+  instead of doing it; after asking CodeRabbit, wait up to `stallBotWait`
+  (default 1h) for its reply and run at most `stallBotRounds` (default 3)
+  rounds, then hand the finding back as a decision. And the push protocol:
+  `panopticon hold <N>` before an unpushed commit, and before a push or
+  resolve that would resolve the PR's last open thread (resolving it can make
+  the PR mergeable, and auto-queue then queues it); check the worktree's ATC
+  lease; never push while the PR is queued; push as its own step and check
+  that `git ls-remote origin refs/heads/<branch>` equals your sha; only then
+  reply "Done in <sha>" and resolve; `panopticon unhold <N>` only after `git
+  ls-remote` confirms the fix sha is on origin. `AUTOFIX` gates code pushes as
+  for the other kinds. The playbook's pre-approved GitHub actions (resolving
+  addressed or moot threads, `@coderabbitai review` or `resume`, bot-thread
+  replies) need no OK; a post to a person needs the user's OK of its text.
+- **Status.** The usual statuses, plus `waiting_on`: who the PR still waits
+  on, each `{who, what, since, draft}` (`draft`: text for the user to post).
+  `nothing_to_do` means only people can move it now. The sweep keeps the list
+  on the job (`Job.WaitingOn`, replaced by each report); the Jobs tab lists it
+  under the selected job, and `panopticon jobs` under each job. Stage 3's
+  executable decisions are not built; they will be a `decisions` list beside
+  `waiting_on`.
+
+Settings, in `config.json` only (like `baseBranch`): `stallBotWait`, a Go
+duration (default `"1h"`), and `stallBotRounds` (default 3). An unusable value
+keeps panopticon from starting.
+
 ## Re-review of OTHERS PRs (`kind:"review"`)
 
 When a PR you reviewed or commented on (but don't own) gets a commit after
@@ -303,11 +379,12 @@ session works, `📄` once the work waits for you to review it (or post it):
 | rebase | 🔧 rebasing | 📄 ready to review | |
 | ci | 🔬 triaging | 📄 fix ready to review | 🔄 retried (unrelated) |
 | feedback | 💬 addressing feedback | 📄 feedback addressed — ready to review | |
+| stalled | 🧭 resolving stall | 📄 stall work ready to review | |
 | review | 🔎 re-reviewing | 📄 review ready to post | ✅ review posted |
 | (shared) | | | ⏸ needs input · ⬆ pushing · ✅ pushed · ✅ nothing to do · ⚠ failed · ✖ cancelled |
 
 A PR with no job shows a next-step tag in the same place instead: `⏳ rebase
-pending` (and the other kinds) when `EligibleJobs` would start one but for a
+pending` (and the other kinds; `⏳ stall job pending` for stalled) when `EligibleJobs` would start one but for a
 free `MaxJobs` slot or a leased worktree, or `👉 rebase` / `👉 fix CI` /
 `👉 address feedback` when panopticon will not start one (autofix off, held,
 or a cleared job's memo holds it off). See

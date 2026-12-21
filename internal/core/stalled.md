@@ -81,7 +81,8 @@ they must do, `since` when it has waited, the `thread` or `review` node id and
 the thread's `path`, and whether an agent session could act on it now
 (`actionable`, with `draft` when that work is a human-facing post for the
 user's OK). It is the deterministic first stage of resolving stalled PRs: it
-starts no session and writes nothing to GitHub. `StallVerdict.Actionable()` is
+starts no session and writes nothing to GitHub ([stalled jobs](#stalled-jobs)
+are the second). `StallVerdict.Actionable()` is
 true when at least one blocker is actionable; a PR whose blockers all wait on
 named people, or on the user's own decision, isn't.
 
@@ -205,6 +206,15 @@ blockers use: a thread's Danger kind and owner, an opinion's Danger kind,
 CodeRabbit's paused and withheld states, the CodeRabbit commands and
 mentions in people's comments, and whether a person's review body asks a
 question or requests something.
+
+## Stalled jobs
+
+Stage 2 acts on the blockers: a stalled PR with an actionable blocker gets a
+`stalled` job, an interactive session that follows the stalled-PR playbook
+(`$PANOPTICON_DIR/playbooks/stalled.md`), claims the PR's stall ticket while
+it runs, and comments its outcome there. A ticket another agent claimed keeps
+the PR from a job. The ticket's assignee is the only ticket field the jobs add
+to what the upkeep reads. See [jobs.md](jobs.md#stalled-prs-kindstalled).
 
 ## Where it shows
 

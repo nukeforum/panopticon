@@ -8,7 +8,7 @@ any other TUI framework, so the whole gather → derive → persist pipeline (an
 
 Feature docs in this directory:
 
-- [jobs.md](jobs.md) — auto-remediation and re-review sessions
+- [jobs.md](jobs.md) — auto-remediation (stalled-PR sessions included) and re-review sessions
 - [beg.md](beg.md) — Slack review requests
 - [../../ticketing/README.md](../../ticketing/README.md) — the ticketing provider merged PRs are reported to
 - [mergequeue.md](mergequeue.md) — adding approved PRs to the merge queue
@@ -293,9 +293,11 @@ list); `rd`/`ms`/CI/`stale` stay bot-agnostic.
 - **`state`** persisted = each record minus `title`/`url`, plus the derived
   `…SinceMyComment` booleans and effective `ms` — schema-identical to the
   bash version, so it interoperates with existing `~/.panopticon` files.
-- `DirtySelf` / `CIFailures` / `FeedbackSelf` are the three remediation
+- `DirtySelf` / `CIFailures` / `FeedbackSelf` are three remediation
   dispatch signals, `ReviewOthers` (the non-draft 🔁 PRs) is the re-review
-  signal — see [jobs.md](jobs.md) — and `QueueReady` is the merge-queue
+  signal — see [jobs.md](jobs.md) — and `StalledSelf` is the fourth, the
+  stalled-job signal: `Derive` leaves it empty, and watch fills it from the
+  stall verdicts ([jobs.md](jobs.md#stalled-prs-kindstalled)); and `QueueReady` is the merge-queue
   signal — see [mergequeue.md](mergequeue.md).
 
 ## Core concepts
@@ -360,12 +362,13 @@ merge-queue attempt log), so it cannot disagree with what panopticon does.
   | in the merge queue | any | `🚂` in the merge slot |
   | `DIRTY` / failing check / changes requested or waiting feedback, no job | autofix on, not held, a job would start but for a free slot or worktree | `⏳ rebase pending` / `⏳ CI triage pending` / `⏳ feedback job pending` |
   | the same, no job | autofix off, held, or a cleared job holds it off | `👉 rebase` / `👉 fix CI` / `👉 address feedback` |
+  | stalled with an actionable blocker, no job | autofix on, not held, its ticket not claimed by another agent, a stalled job would start but for a free slot or worktree | `⏳ stall job pending` (otherwise no tag: the ⌛ line says who must act) |
   | any of those, with a job | any | the job's tag, no next-step tag |
   | a draft | any | no next-step tag (a draft is yours in progress) |
   | anything else (awaiting review, or `BLOCKED` / `UNSTABLE` / `UNKNOWN` with nothing for a job to do) | any | no next-step tag (it waits on reviewers or GitHub) |
   | a 🔁 row, no job | auto-review on, autofix on, a re-review would start but for a free slot | `⏳ re-review pending` |
 
-  The tags follow `EligibleJobs`' priority: rebase > ci > feedback. The queue
+  The tags follow `EligibleJobs`' priority: rebase > ci > feedback > stalled. The queue
   tag is decided first, so an approved, clean PR waiting on feedback shows
   `👉 queue it` while auto-queue is off.
 
@@ -396,10 +399,13 @@ built-in default.
 | `padding` | int\* | outer TUI gutter (unset = 2) |
 | `baseBranch` | string | integration branch: the merge queue's base, also handed to the ticketing provider (unset = `main`) |
 | `begChannel` | string | channel the beg prompt is pre-filled with before any target has been used (unset = empty) |
+| `stallBotWait` | string | how long a [stalled job](jobs.md#stalled-prs-kindstalled) waits for CodeRabbit's reply after asking it, a Go duration (unset = `1h`) |
+| `stallBotRounds` | int | how many CodeRabbit rounds a stalled job runs before handing the finding back (unset = 3) |
 | `ticketing` | object | the ticketing provider: `provider`, `exec`, `options`. See [ticketing](../../ticketing/README.md#choosing-one). Its `provider` has a settings-screen row (`tickets`) |
 
-`baseBranch` and `begChannel` have no settings-screen row and no env var: set
-them by editing `config.json`. The settings screen keeps them when it writes the
+`baseBranch`, `begChannel`, `stallBotWait` and `stallBotRounds` have no
+settings-screen row and no env var: set them by editing `config.json`. An
+unusable `stallBotWait` or `stallBotRounds` stops panopticon at startup. The settings screen keeps them when it writes the
 file. Example for a git-flow repo:
 
 ```json

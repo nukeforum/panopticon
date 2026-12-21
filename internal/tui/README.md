@@ -259,7 +259,10 @@ Jobs tab — see [Hosting job sessions in Rex](#hosting-job-sessions-in-rex).)
   and the folded artifact status — `⏸ needs input` / `📄 ready — steer/push`
   / `✅` / `⚠`) — beside a right **primary panel** rendering the focused
   session, with its PR status line (`#num title review/merge/flags`) above
-  the emulator (a scratch shell shows none).
+  the emulator (a scratch shell shows none). Under the selected row, a
+  [stalled job](../core/jobs.md#stalled-prs-kindstalled) lists who its PR
+  waits on, from the session's last report (`↳ alice - approve`, at most 3
+  and `↳ +N more`; `panopticon jobs` lists them all).
 - **Detached jobs.** A **detached job** is a `jobs.json` entry whose PR
   number has **no live session** — a job whose session died, or one from a
   prior panopticon run. It renders below the live rows as a dim `◌ #1234
@@ -473,6 +476,7 @@ bindings.go   the key table (bindings), keyContext, the tip line (tips, fitTips)
 help.go       the help overlay's sections and helpPanel, KeyReference for --help, helpRow/helpPara
 keys.go       key/mouse routing, section/row navigation, hold toggle (context-sensitive h, via core.SetHolds), unseen tracking, help/error overlay keys
 dispatch.go   Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, holds re-read, checked-off clear, dropped sync
+stalledjob.go stalled jobs' prstall tickets: the claim at start (a ticket another agent claimed stops the job), the outcome note at the end, and x's memo (dropJob)
 begflow.go    beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
 tickets.go    the ticketing provider: start/switch/stop, merged-PR Record (a failed one waits in core's tickets-pending.json, retried each tick while the provider runs and on its next start), Work off the UI thread (stale-result guard), J panel (items, actions), the provider's settings rows
 queueflow.go  per-tick auto-enqueue (in-flight dedupe, attempt log prune/record, notify)
