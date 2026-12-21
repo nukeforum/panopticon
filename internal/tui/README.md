@@ -122,7 +122,8 @@ when nothing waits on a person. The line is truncated to the panel width. A PR t
 `core.StallBadge` / `core.StallDetail` (the decision lives in core; this
 package only places them, in `stall.go`). The verdicts are computed with the
 gather, off the UI thread, together with the stall-ticket upkeep when that
-setting is on; a failed upkeep, or a `stalled.json` that couldn't be written,
+setting is on; a failed upkeep, a `stalled.json` that couldn't be written, or
+blockers that couldn't be read (`stall blockers: …`; the verdicts still show),
 shows on the status line. A failed gather keeps the last verdicts, like the
 rest of the table. The help overlay's legend explains the glyph.
 

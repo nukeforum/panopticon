@@ -11,9 +11,10 @@ import (
 
 // Stall blockers: what holds a stalled PR, one entry per thing that has to happen, each
 // saying who must act, what they must do, since when, and whether an agent session could
-// do it now (Actionable). It is deterministic and reads only what the gather fetched: no
-// sessions, no GitHub writes. The classes are the stalled-PR playbook's (see stalled.md,
-// "Blockers"); each blocker also carries the stall reason code it refines, so the reason
+// do it now (Actionable). It is deterministic and reads only what the gather and the
+// second read of the stalled PRs (stallbodies.go) fetched: no sessions, no GitHub
+// writes. The classes are the stalled-PR playbook's (see stalled.md, "Blockers"); each
+// blocker also carries the stall reason code it refines, so the reason
 // list stays the summary and the blockers are its detail.
 
 // Blocker classes. The playbook's thread classes are a (addressed), a′ (moot), b (needs a
@@ -26,7 +27,7 @@ const (
 	StallBlockNeedsReply  = "needs-reply"  // c: a person answered the author back; a reply needs the user's OK
 	StallBlockCodeowners  = "codeowners"   // d: Danger asks a code owner to review an ownership change
 	StallBlockOwnThread   = "own-thread"   // the author's own note nobody else commented on
-	StallBlockApprovals   = "approvals"    // too few people approved, or a required reviewer hasn't
+	StallBlockApprovals   = "approvals"    // GitHub still requires approval, or too few are counted
 	StallBlockReviewBot   = "review-bot"   // CodeRabbit must re-review, or claude[bot] waits on the user
 	StallBlockScript      = "script"       // a Danger change request
 	StallBlockHumanReview = "human-review" // a person's standing change request
@@ -38,12 +39,6 @@ const (
 // StallUser is the Who of a blocker that is the user's (the PR author's) move: an agent
 // session may make it for them when the blocker is Actionable, else the user decides.
 const StallUser = "user"
-
-// StallRequiredApprovals is how many distinct people must approve a PR into the default
-// branch: the develop ruleset's required_approving_review_count. Stale approvals count
-// (its dismiss_stale_reviews_on_push is off). The gather doesn't read rulesets, so a
-// change to the ruleset has to be made here too.
-const StallRequiredApprovals = 2
 
 // StallBlocker is one thing holding a stalled PR.
 type StallBlocker struct {
@@ -277,9 +272,10 @@ func stallFile(p string) string {
 	return path.Base(p)
 }
 
-// stallBlockers classifies everything holding a stalled PR. v is its verdict so far
-// (Since is the stall clock's start: the "since" of blockers no single event dates).
-func stallBlockers(pr StallPR, v StallVerdict) []StallBlocker {
+// stallBlockers classifies everything holding a stalled PR. v is its verdict (Since is
+// the stall clock's start: the "since" of blockers no single event dates); rs is what
+// the default branch's rulesets require.
+func stallBlockers(pr StallPR, v StallVerdict, rs StallRules) []StallBlocker {
 	var out []StallBlocker
 	inDiff := map[string]bool{}
 	for _, f := range pr.Files {
@@ -300,7 +296,7 @@ func stallBlockers(pr StallPR, v StallVerdict) []StallBlocker {
 		out = append(out, StallBlocker{Class: StallBlockStacked, Code: StallStacked, Who: who,
 			What: "land first: this PR is stacked on " + pr.Base, Since: v.Since})
 	} else {
-		out = append(out, stallApprovalBlockers(pr, v)...)
+		out = append(out, stallApprovalBlockers(pr, v, rs)...)
 	}
 	if pr.MergeState == "BEHIND" {
 		out = append(out, StallBlocker{Class: StallBlockBehind, Code: StallBehind, Who: StallUser,
@@ -493,27 +489,65 @@ func stallDangerBlocker(pr StallPR, r StallReview) StallBlocker {
 	return b
 }
 
-func stallApprovalBlockers(pr StallPR, v StallVerdict) []StallBlocker {
-	approvers := stallApprovers(pr)
-	var asked []string
-	for _, r := range pr.Requested {
-		if !stallAutomated(r) && !containsStr(approvers, r) {
-			asked = append(asked, r)
+// stallApprovalBlockers is what a PR into the default branch still needs in approvals.
+// GitHub's review decision is authoritative: APPROVED needs nothing. GitHub may count a
+// bot's approval (coderabbitai's, with write access, counts toward the develop
+// ruleset's 2) and the gather can't tell which bots do, so every distinct approver but
+// the author is counted, stale approvals included, and the text gives the count as
+// "counted", not as people. Without a decision either way (none, or CHANGES_REQUESTED,
+// which hides it) a count below the rulesets' requirement is a blocker too. A required
+// reviewer team whose paths the PR changes is named first.
+func stallApprovalBlockers(pr StallPR, v StallVerdict, rs StallRules) []StallBlocker {
+	if pr.ReviewDecision == "APPROVED" {
+		return nil
+	}
+	counted := stallCountedApprovers(pr)
+	required := pr.ReviewDecision == "REVIEW_REQUIRED"
+	if !required && len(counted) >= rs.Approvals {
+		return nil
+	}
+	var who []string
+	if pr.FilesComplete {
+		for _, t := range rs.Teams {
+			if stallTouches(pr.Files, t.Patterns) && !containsStr(who, t.Slug) {
+				who = append(who, t.Slug)
+			}
 		}
 	}
-	who := "reviewers"
-	if len(asked) > 0 {
-		who = strings.Join(asked, ", ")
+	teams := len(who)
+	for _, r := range pr.Requested {
+		if !stallAutomated(r) && !containsStr(counted, r) && !containsStr(who, r) {
+			who = append(who, r)
+		}
 	}
-	switch n := len(approvers); {
-	case n < StallRequiredApprovals:
-		return []StallBlocker{{Class: StallBlockApprovals, Code: StallNeedsReview, Who: who, Since: v.Since,
-			What: fmt.Sprintf("approve: %d of %d people approved (stale approvals count)", n, StallRequiredApprovals)}}
-	case pr.ReviewDecision == "REVIEW_REQUIRED":
-		return []StallBlocker{{Class: StallBlockApprovals, Code: StallNeedsReview, Who: who, Since: v.Since,
-			What: "approve: GitHub still requires a review (a required reviewer or team)"}}
+	if len(who) == 0 {
+		who = []string{"reviewers"}
 	}
-	return nil
+	n := fmt.Sprintf("%d of %d counted", len(counted), rs.Approvals)
+	if len(counted) > 0 {
+		n += ": " + strings.Join(counted, ", ")
+	}
+	what := "approve: " + n
+	if required {
+		what = "approve: GitHub still requires approval (" + n + ")"
+	}
+	if teams > 0 {
+		what += "; " + strings.Join(who[:teams], ", ") + " must approve the paths it owns"
+	}
+	return []StallBlocker{{Class: StallBlockApprovals, Code: StallNeedsReview, Who: strings.Join(who, ", "), Since: v.Since, What: what}}
+}
+
+// stallCountedApprovers are everyone whose approval stands, on any commit, but the
+// author, bots included (see stallApprovalBlockers), sorted.
+func stallCountedApprovers(pr StallPR) []string {
+	var out []string
+	for who, r := range stallVerdicts(pr) {
+		if r.State == "APPROVED" {
+			out = append(out, who)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // StallBlockerGroup is blockers that read the same (Who and What), shown once.

@@ -50,6 +50,8 @@ func stallTransient(run core.StallRun) string {
 		return "stalled.json: " + core.Asciiize(run.WriteErr.Error())
 	case run.ReadErr != nil:
 		return "stalled.json: " + core.Asciiize(run.ReadErr.Error())
+	case run.BlockersErr != nil:
+		return "stall blockers: " + core.Asciiize(run.BlockersErr.Error())
 	case run.Report != nil && run.Report.Changed():
 		return "stall tickets: " + run.Report.Summary()
 	}

@@ -1,6 +1,6 @@
 # Stalled PRs and stall tickets
 
-Code: `stall.go` (detection), `stallblockers.go` (blockers), `stalltickets.go` (ticket upkeep), `stalled.go`
+Code: `stall.go` (detection), `stallblockers.go` (blockers), `stallbodies.go` (the blockers' second read), `stalltickets.go` (ticket upkeep), `stalled.go`
 (`stalled.json`, `panopticon stalled`, the per-gather hook), the agentbus store in
 `../agentbus/`; the TUI indicator is `../tui/stall.go`.
 
@@ -81,10 +81,21 @@ they must do, `since` when it has waited, the `thread` or `review` node id and
 the thread's `path`, and whether an agent session could act on it now
 (`actionable`, with `draft` when that work is a human-facing post for the
 user's OK). It is the deterministic first stage of resolving stalled PRs: it
-reads only what the gather fetched, starts no session and writes nothing to
-GitHub. `StallVerdict.Actionable()` is true when at least one blocker is
-actionable; a PR whose blockers all wait on named people, or on the user's own
-decision, isn't.
+starts no session and writes nothing to GitHub. `StallVerdict.Actionable()` is
+true when at least one blocker is actionable; a PR whose blockers all wait on
+named people, or on the user's own decision, isn't.
+
+The blockers take a second read, after the verdicts (`ProcessStalls`,
+`stallbodies.go`), and only when some PR is stalled. Stall detection reads no
+body, so the gather's batched query fetches none; the second read gets, for
+the stalled PRs only, each review thread's opening comment (`comments(first:1)`,
+so a thread longer than 10 comments still has it), the latest opinions' bodies
+and the newest 100 PR comments with their edit times, plus the default
+branch's rulesets (one REST call, `rules/branches/<branch>`; each required
+reviewer team's slug once per process, `teams/<id>`). It keeps no body. If it
+fails, the verdicts stand without blockers: `stalled.json` is written, the
+tickets are kept, and the error is reported like an unreadable `stalled.json`
+(`watch`'s status line: `stall blockers: …`; `poll`'s stderr).
 
 The classes follow the stalled-PR playbook. Each unresolved review thread is
 one blocker, judged in this order:
@@ -119,28 +130,38 @@ Reviews and approvals:
 | `review-bot` | … else it paused | user | yes: `@coderabbitai resume`, then `@coderabbitai review` |
 | `review-bot` | … else | user | yes: `@coderabbitai review` |
 | `review-bot` | claude[bot]'s standing change request | user | no: never re-triggered automatically (rule #2) |
-| `approvals` | into the default branch, fewer than `StallRequiredApprovals` (2, the develop ruleset's count) distinct people approved; stale approvals count, bots don't | the requested reviewers not yet heard from, else `reviewers` | no |
-| `approvals` | enough approvals, but the decision is still `REVIEW_REQUIRED` (a ruleset's required reviewer team) | the requested reviewers | no |
+| `approvals` | into the default branch, GitHub's decision is `REVIEW_REQUIRED` ("GitHub still requires approval (N of M counted: …)") | a required reviewer team whose paths the PR changes, then the requested reviewers not yet heard from, else `reviewers` | no |
+| `approvals` | no decision, or `CHANGES_REQUESTED` (which hides it), and fewer approvals counted than the rulesets require ("N of M counted: …") | as above | no |
 | `stacked` | its base isn't the default branch (no approvals blocker then) | the gathered PR whose branch it is (`#N`), else `base branch <name>` | no: the base PR gets its own |
 | `behind` | `BEHIND` | user | no |
 | `quiet` | nothing above | user | no: check branch protection |
 
+GitHub's review decision is authoritative: `APPROVED` means no approvals
+blocker, however few people approved. GitHub counts some bots' approvals
+(coderabbitai's counted toward the develop ruleset's 2 on android#43654), and
+which bots count isn't visible, so the count is every distinct approver but the
+author, stale approvals included, bots included, and it says "counted", not
+"people". M is the most approvals any of the default branch's `pull_request`
+rules requires. A required reviewer team is named when the PR's changed files
+(all of them fetched) match its rule's `file_patterns` (`**` crosses folders,
+`*` and `?` don't).
+
 A CodeRabbit or claude[bot] review that approves, comments, or was dismissed
 holds nothing, on any commit, like a stale approval; the `agentic-reviewer`
 reason may still list it. The reasons are prstall's and unchanged, so a
-blocker's code needn't be among them: a PR with one approval and an `APPROVED`
-decision has the `quiet` reason and an `approvals` blocker.
+blocker's code needn't be among them: a PR with `REVIEW_REQUIRED` gets the
+`needs-review` reason, but one with no decision and too few approvals has the
+`quiet` reason and an `approvals` blocker.
 
 Which Danger report goes to which team is data, in `StallDangerRules`, and
-nothing else knows it. The gather reads comment and review bodies only down to
-what the blockers use and keeps no body: a thread's Danger kind and owner, an
-opinion's Danger kind, CodeRabbit's paused and withheld states, and the
-CodeRabbit commands and mentions in people's comments.
+nothing else knows it. The second read takes bodies only down to what the
+blockers use: a thread's Danger kind and owner, an opinion's Danger kind,
+CodeRabbit's paused and withheld states, and the CodeRabbit commands and
+mentions in people's comments.
 
 Not yet read: a person's review-level comment (a `COMMENTED` review with a
 body and no thread) is no blocker, because reading the bodies of the newest
-100 reviews would cost 30-135 KB per PR; a thread longer than 10 comments may
-miss its opening comment, and with it its Danger kind.
+100 reviews would cost 30-135 KB per PR.
 
 ## Where it shows
 
@@ -221,19 +242,22 @@ The existing batch needs about 1,050 (1,000 of them for the per-thread
 comments under `reviewThreads(first:100)`), about 11 points. The added
 connection makes it about 1,060, still about 11 points.
 
-The blockers add, per PR:
+The blockers add to that query, per PR, no body:
 
-- thread `id path`, review-thread comment `body`, opinion `id body`, PR
-  comment `lastEditedAt body`: fields on connections already fetched, no
-  rate-limit cost;
+- thread `id path` and opinion `id`: fields, no rate-limit cost;
 - `files(first:100){pageInfo{hasNextPage} nodes{path}}` and
   `reviewRequests(first:20)`: two connections, 20 requests per 10-PR batch,
   about 1,080 in all, still about 11 points. A PR with more than 100 changed
-  files has no complete list, so none of its threads is judged moot.
+  files has no complete list, so none of its threads is judged moot and no
+  required team is named.
 
-The bodies cost bytes, not points: measured on four life360/android PRs, the
-thread comments' bodies are 30-75 KB per PR and the PR comments' 40-60 KB
-(CodeRabbit's summary), so a 10-PR batch grows by about 1 MB (one batch of
-four was 490 KB). Review bodies are read only for `latestOpinionatedReviews`
-(about 1-7 KB per PR); the newest 100 reviews' would add 30-135 KB per PR,
-which is why review-level comments aren't read yet.
+Their bodies come from the second read, which runs each gather but only for
+the stalled PRs, in batches of 10: per PR about 102 requests (the opening
+comment under each of up to 100 threads, the opinions, the comments), about 1
+point per stalled PR, plus one REST call for the rulesets. Bodies cost bytes:
+measured on one live life360/android batch of 10 SELF PRs (4 of them
+stalled), the batched query was 142 KB before the blockers, 152 KB now, and
+722 KB when it carried the bodies itself; the second read of the 4 stalled
+PRs was 259 KB (about 65 KB per stalled PR, most of it CodeRabbit's summary
+comment). With 103 SELF PRs, 4 of them stalled, a gather reads about 1.8 MB
+instead of 7.4 MB.

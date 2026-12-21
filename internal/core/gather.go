@@ -496,7 +496,6 @@ type ghReview struct {
 	State       string   `json:"state"`  // batched GraphQL path only (stall detection)
 	Commit      *ghOID   `json:"commit"` // batched GraphQL path only (stall detection)
 	ID          string   `json:"id"`     // latestOpinionatedReviews only (stall blockers)
-	Body        string   `json:"body"`   // latestOpinionatedReviews only (stall blockers)
 }
 
 type ghOID struct {
@@ -509,7 +508,6 @@ type ghOID struct {
 type ghThreadComment struct {
 	Author    ghAuthor `json:"author"`
 	CreatedAt string   `json:"createdAt"`
-	Body      string   `json:"body"` // SELF batched query only (stall blockers)
 	ReplyTo   *struct {
 		Author ghAuthor `json:"author"`
 	} `json:"replyTo"`
@@ -541,10 +539,8 @@ func (t ghThread) opener() (ghAuthor, bool) {
 }
 
 type ghComment struct {
-	Author       ghAuthor `json:"author"`
-	CreatedAt    string   `json:"createdAt"`
-	LastEditedAt string   `json:"lastEditedAt"` // SELF batched query only (stall blockers)
-	Body         string   `json:"body"`         // SELF batched query only (stall blockers)
+	Author    ghAuthor `json:"author"`
+	CreatedAt string   `json:"createdAt"`
 }
 
 // ghSelfPR is one SELF PR's detail in `gh pr view --json` shape.
@@ -781,10 +777,7 @@ func parseSelfDetails(raw []byte) (map[int]selfDetail, error) {
 			st.Threads = append(st.Threads, stallThread(t))
 		}
 		for _, c := range pr.Comments.Nodes {
-			who := stallLogin(c.Author)
-			marks, mentions := stallCommentFacts(who, c.Body)
-			st.Comments = append(st.Comments, StallEvent{Author: who, At: parseStallTime(c.CreatedAt),
-				Edited: parseStallTime(c.LastEditedAt), Marks: marks, Mentions: mentions})
+			st.Comments = append(st.Comments, StallEvent{Author: stallLogin(c.Author), At: parseStallTime(c.CreatedAt)})
 		}
 		// A PR with no files fetched (none, or a response without the field) has no
 		// complete list: no thread is judged moot from it.
@@ -981,13 +974,13 @@ func buildSelfGraphQL(owner, name string, numbers []int) string {
 	for _, n := range numbers {
 		sb.WriteString(fmt.Sprintf(
 			`sf%d: repository(owner:%q,name:%q){pullRequest(number:%d){number title url headRefName baseRefName isDraft reviewDecision mergeStateStatus updatedAt id headRefOid isInMergeQueue `+
-				`reviewThreads(first:100){nodes{id path isResolved isOutdated comments(last:10){nodes{author{login __typename} createdAt body replyTo{author{login __typename}}}}}} `+
+				`reviewThreads(first:100){nodes{id path isResolved isOutdated comments(last:10){nodes{author{login __typename} createdAt replyTo{author{login __typename}}}}}} `+
 				`commits(last:1){nodes{commit{committedDate statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name status conclusion detailsUrl completedAt} ... on StatusContext{context state targetUrl createdAt}}}}}}} `+
 				`reviews(last:100){totalCount nodes{author{login __typename} submittedAt state commit{oid}}} `+
-				`latestOpinionatedReviews(first:100){nodes{id author{login __typename} submittedAt state commit{oid} body}} `+
+				`latestOpinionatedReviews(first:100){nodes{id author{login __typename} submittedAt state commit{oid}}} `+
 				`files(first:100){pageInfo{hasNextPage} nodes{path}} `+
 				`reviewRequests(first:20){nodes{requestedReviewer{__typename ... on User{login} ... on Team{combinedSlug}}}} `+
-				`comments(last:100){totalCount nodes{author{login __typename} createdAt lastEditedAt body}}} defaultBranchRef{name}} `,
+				`comments(last:100){totalCount nodes{author{login __typename} createdAt}}} defaultBranchRef{name}} `,
 			n, owner, name, n))
 	}
 	sb.WriteString("}")
@@ -1054,22 +1047,15 @@ func stallReviews(rs []ghReview) []StallReview {
 		if r.Commit != nil {
 			oid = r.Commit.OID
 		}
-		who := stallLogin(r.Author)
-		sr := StallReview{Author: who, State: r.State, CommitOID: oid, At: parseStallTime(r.SubmittedAt), ID: r.ID}
-		if stallScript(who) {
-			sr.Report = stallReportKind(r.Body)
-		}
-		out = append(out, sr)
+		out = append(out, StallReview{Author: stallLogin(r.Author), State: r.State, CommitOID: oid, At: parseStallTime(r.SubmittedAt), ID: r.ID})
 	}
 	return out
 }
 
 // stallThread reads a review thread as stall detection sees it: its opener, its newest
 // comment, and whether anyone but the opener wrote one of the comments fetched.
-//
-// For the blockers it also keeps the thread's id and file, everyone who spoke, and, when
-// a script reporter opened it and its opening comment was fetched, which Danger report
-// that is and the code owner it names. Bodies aren't kept.
+// For the blockers it also keeps the thread's id and file and everyone who spoke; what a
+// Danger thread reports comes from the second pass (stallbodies.go).
 func stallThread(t ghThread) StallThread {
 	th := StallThread{Resolved: t.IsResolved, ID: t.ID, Path: t.Path}
 	op, ok := t.opener()
@@ -1085,12 +1071,6 @@ func stallThread(t ghThread) StallThread {
 		th.Replied = th.Replied || who != th.Opener
 		if !containsStr(th.Voices, who) {
 			th.Voices = append(th.Voices, who)
-		}
-	}
-	if first := cs[0]; first.ReplyTo == nil && stallScript(th.Opener) {
-		th.Report = stallReportKind(first.Body)
-		if th.Report == StallDangerCodeowners {
-			th.Owner = stallCodeOwner(first.Body)
 		}
 	}
 	return th

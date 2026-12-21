@@ -402,5 +402,20 @@ func newTestApp(dir string) *App {
 		AutoReview:      true, // production default
 		Out:             &bytes.Buffer{},
 		Err:             &bytes.Buffer{},
+		// The stall blockers' second pass reads nothing from GitHub in tests: every
+		// stalled PR has no bodies, and the default branch needs 2 approvals.
+		StallBodies: noStallBodies,
+		StallRules:  func(string) (StallRules, error) { return testStallRules, nil },
 	}
+}
+
+// testStallRules is the develop ruleset's approval count, with no required team.
+var testStallRules = StallRules{Approvals: 2}
+
+func noStallBodies(nums []int) (map[int]StallBodies, error) {
+	out := map[int]StallBodies{}
+	for _, n := range nums {
+		out[n] = StallBodies{}
+	}
+	return out, nil
 }

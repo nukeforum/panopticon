@@ -10,10 +10,10 @@ import (
 // batched shape): a null author is "ghost", StatusContexts and CheckRuns are both
 // checks, a rollup with more contexts than fetched is incomplete, opinions are read,
 // and a thread's opener comes from replyTo when its first comment wasn't fetched. For
-// the blockers: thread ids, files and voices; a Danger report's kind and code owner,
-// from a thread's opening comment and from an opinion's body; the changed files; the
-// requested reviewers, teams by their combined slug; CodeRabbit's state, the author's
-// commands and mentions, and edit times, from top-level comments.
+// the blockers: thread and opinion ids, thread files and voices, the changed files, and
+// the requested reviewers, teams by their combined slug. Bodies are the second pass's
+// (stallbodies.go): pass 1 doesn't ask for them, and ignores them if a response has
+// some, so nothing read from a body reaches stall detection.
 func TestParseSelfDetailsStallInput(t *testing.T) {
 	raw := []byte(`{"data":{"sf7":{"defaultBranchRef":{"name":"develop"},"pullRequest":{"number":7,"headRefOid":"abc","baseRefName":"feature-x",
   "commits":{"nodes":[{"commit":{"committedDate":"2026-12-15T10:00:00Z",
@@ -48,14 +48,14 @@ func TestParseSelfDetailsStallInput(t *testing.T) {
 		p.Checks[1] != (StallCheck{"buildkite", "", "SUCCESS", at("2026-12-15T11:30:00Z")}) ||
 		len(p.Reviews) != 1 || p.Reviews[0] != (StallReview{Author: "ghost", State: "APPROVED", CommitOID: "old", At: at("2026-12-15T09:00:00Z")}) ||
 		len(p.Opinions) != 1 || p.Opinions[0] != (StallReview{Author: "life360-danger-bot_life360", State: "CHANGES_REQUESTED", CommitOID: "ef53",
-		At: at("2026-12-05T01:54:11Z"), ID: "PRR_d", Report: StallDangerFUE2}) ||
+		At: at("2026-12-05T01:54:11Z"), ID: "PRR_d"}) ||
 		len(p.Comments) != 3 || p.Comments[0].Author != "bob" || len(p.Threads) != 5 {
 		t.Fatalf("PR 7 stall input %+v", p)
 	}
 	for i, want := range []StallThread{
 		{ID: "T1", Path: "a/B.kt", Opener: "coderabbitai", LastAuthor: "me", LastAt: at("2026-12-15T09:30:00Z"), Replied: true, Voices: []string{"coderabbitai", "me"}},
 		{ID: "T5", Path: ".github/CODEOWNERS", Opener: "life360-danger-bot_life360", LastAuthor: "life360-danger-bot_life360", LastAt: at("2026-12-15T09:00:00Z"),
-			Voices: []string{"life360-danger-bot_life360"}, Report: StallDangerCodeowners, Owner: "life360/gt-subs-android"},
+			Voices: []string{"life360-danger-bot_life360"}},
 		{Opener: "alice", LastAuthor: "me", LastAt: at("2026-12-15T09:40:00Z"), Replied: true, Voices: []string{"me"}}, // first comment not fetched: opener from replyTo
 		{Resolved: true},
 		{Opener: "me", LastAuthor: "me", LastAt: at("2026-12-15T09:10:00Z"), Voices: []string{"me"}},
@@ -68,12 +68,10 @@ func TestParseSelfDetailsStallInput(t *testing.T) {
 		!reflect.DeepEqual(p.Requested, []string{"carol", "life360/gt-subs-android"}) {
 		t.Errorf("files %v (complete %v), requested %v", p.Files, p.FilesComplete, p.Requested)
 	}
-	if c := p.Comments[1]; !c.Edited.Equal(at("2026-12-15T11:00:00Z")) || !reflect.DeepEqual(c.Marks, []string{stallMarkPaused, stallMarkWithheld}) || c.Mentions != nil {
-		t.Errorf("CodeRabbit's comment %+v", c)
-	}
-	if c := p.Comments[2]; !reflect.DeepEqual(c.Marks, []string{"cmd:full review"}) ||
-		!reflect.DeepEqual(c.Mentions, []string{"life360/gt-onboarding-android", "sma_life360", "coderabbitai"}) {
-		t.Errorf("the author's comment %+v", c)
+	for _, c := range p.Comments {
+		if !c.Edited.IsZero() || c.Marks != nil || c.Mentions != nil {
+			t.Errorf("pass 1 read a comment's body or edit time: %+v", c)
+		}
 	}
 	q := d[8].stall
 	if q == nil || q.Rollup != "" || !q.ChecksComplete || q.DefaultBranch != "" || q.Opinions != nil || q.Threads != nil ||

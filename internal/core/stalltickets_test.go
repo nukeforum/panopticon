@@ -734,12 +734,12 @@ func TestStallTicketBodyListsBlockers(t *testing.T) {
 		Blockers: []StallBlocker{
 			{Class: StallBlockCodeowners, Code: StallAwaitingReplyBot, Who: "life360/gt-subs-android", What: "answer your CODEOWNERS ask (ownership change)", Since: since, Thread: "PRRT_a"},
 			{Class: StallBlockCodeowners, Code: StallAwaitingReplyBot, Who: "life360/gt-subs-android", What: "answer your CODEOWNERS ask (ownership change)", Since: since.Add(time.Minute), Thread: "PRRT_b"},
-			{Class: StallBlockApprovals, Code: StallNeedsReview, Who: "carol", What: "approve: 1 of 2 people approved (stale approvals count)"},
+			{Class: StallBlockApprovals, Code: StallNeedsReview, Who: "carol", What: "approve: GitHub still requires approval (1 of 2 counted: alice)"},
 		}}
 	body := StallTicketBody("life360/android", time.Hour, StallEntry{StallPR{Number: 9, Title: "t", URL: "u"}, v})
 	want := "Blockers (all wait on people: nothing for an agent session to do):\n" +
 		"- life360/gt-subs-android — answer your CODEOWNERS ask (ownership change) (x2) (since 2026-12-21 17:53 " + since.Format("MST") + "; thread PRRT_a PRRT_b)\n" +
-		"- carol — approve: 1 of 2 people approved (stale approvals count)\n"
+		"- carol — approve: GitHub still requires approval (1 of 2 counted: alice)\n"
 	if !strings.Contains(body, want) || strings.Index(body, want) < strings.Index(body, "Why it may be held") {
 		t.Fatalf("body lacks the blockers after the reasons, want %q:\n%s", want, body)
 	}

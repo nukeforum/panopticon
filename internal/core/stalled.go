@@ -97,9 +97,12 @@ type StallRun struct {
 	Report *StallSyncReport
 	// ReadErr is why the previous verdicts could not be read (not their absence): the PRs
 	// were judged without them, so a re-completed check may have restarted a stall clock.
-	ReadErr  error
-	WriteErr error // stalled.json could not be written
-	SyncErr  error // the ticket upkeep failed (it writes nothing once a read fails)
+	ReadErr error
+	// BlockersErr is why the stalled PRs' blockers could not be read (the second pass:
+	// their bodies, or the default branch's rules). The verdicts stand without blockers.
+	BlockersErr error
+	WriteErr    error // stalled.json could not be written
+	SyncErr     error // the ticket upkeep failed (it writes nothing once a read fails)
 }
 
 // ProcessStalls judges a successful gather's SELF PRs at now, against the previous
@@ -113,6 +116,14 @@ func (a *App) ProcessStalls(facts Facts, now time.Time, keepTickets bool) StallR
 		run.ReadErr = err
 	}
 	run.Entries = AssessStalls(facts, prevFile.Verdicts(), now, DefaultStallThreshold)
+	bodies, rules := a.StallBodies, a.StallRules
+	if bodies == nil {
+		bodies = a.FetchStallBodies
+	}
+	if rules == nil {
+		rules = a.FetchStallRules
+	}
+	run.BlockersErr = addStallBlockers(run.Entries, bodies, rules)
 	run.WriteErr = a.WriteStalled(facts.GeneratedAt, run.Entries)
 	if !keepTickets {
 		return run

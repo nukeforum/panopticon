@@ -106,6 +106,7 @@ func TestStallTransient(t *testing.T) {
 		{core.StallRun{SyncErr: errors.New("agentbus service tickets: exit 1: unknown command")}, "stall tickets: agentbus service tickets: exit 1: unknown command"},
 		{core.StallRun{WriteErr: errors.New("disk full")}, "stalled.json: disk full"},
 		{core.StallRun{ReadErr: errors.New("unexpected end of JSON input")}, "stalled.json: unexpected end of JSON input"},
+		{core.StallRun{BlockersErr: errors.New("gh: rate limited")}, "stall blockers: gh: rate limited"},
 	} {
 		if got := stallTransient(c.run); !strings.HasPrefix(got, c.want) || (c.want == "" && got != "") {
 			t.Errorf("stallTransient(%+v) = %q, want prefix %q", c.run, got, c.want)

@@ -200,6 +200,9 @@ func (a *App) reportStalls(run StallRun) {
 	if run.ReadErr != nil {
 		fmt.Fprintf(a.Err, "panopticon: could not read the previous stall verdicts: %v\n", run.ReadErr)
 	}
+	if run.BlockersErr != nil {
+		fmt.Fprintf(a.Err, "panopticon: could not read the stalled PRs' blockers: %v\n", run.BlockersErr)
+	}
 	if run.WriteErr != nil {
 		fmt.Fprintf(a.Err, "panopticon: could not write %s: %v\n", a.StalledPath, run.WriteErr)
 	}

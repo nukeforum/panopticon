@@ -12,6 +12,15 @@ const dangerBot = "life360-danger-bot_life360"
 
 // approvedPR is greenPR with the two approvals the develop ruleset needs (alice on the
 // head, bob on an older commit: stale approvals count), so it has no approvals blocker.
+
+// assessBlocked is AssessStall with the blockers ProcessStalls adds, under rs.
+func assessBlocked(pr StallPR, now time.Time, rs StallRules) StallVerdict {
+	v := AssessStall(pr, now, time.Hour)
+	if v.Stalled {
+		v.Blockers = stallBlockers(pr, v, rs)
+	}
+	return v
+}
 func approvedPR() StallPR {
 	pr := greenPR(1)
 	pr.Reviews = append(pr.Reviews, StallReview{Author: "bob", State: "APPROVED", CommitOID: "old", At: stallT0.Add(-2 * time.Hour)})
@@ -124,25 +133,6 @@ func TestStallBlockers(t *testing.T) {
 		{"d: a Danger thread that isn't CODEOWNERS is a bot finding", func(p *StallPR) {
 			p.Threads = []StallThread{th("T", "a/B.kt", dangerBot)}
 		}, "needs-fix awaiting-reply-bot user +agent", ""},
-		// Approvals.
-		{"one approval of two", func(p *StallPR) {
-			*p = greenPR(1)
-			p.Requested = []string{"carol", "coderabbitai", "alice", "life360/gt-subs-android"}
-		},
-			"approvals needs-review carol, life360/gt-subs-android", "1 of 2 people approved (stale approvals count)"},
-		{"one approval, nobody requested", func(p *StallPR) { *p = greenPR(1) }, "approvals needs-review reviewers", ""},
-		{"bot approvals don't count", func(p *StallPR) {
-			*p = greenPR(1)
-			p.Reviews = append(p.Reviews, StallReview{Author: "coderabbitai", State: "APPROVED", CommitOID: "headsha1", At: old},
-				StallReview{Author: dangerBot, State: "APPROVED", CommitOID: "headsha1", At: old})
-		}, "approvals needs-review reviewers", "1 of 2"},
-		{"the same person twice is one approval", func(p *StallPR) {
-			*p = greenPR(1)
-			p.Reviews = append(p.Reviews, StallReview{Author: "alice", State: "APPROVED", CommitOID: "old", At: stallT0.Add(-3 * time.Hour)})
-		}, "approvals needs-review reviewers", "1 of 2"},
-		{"two approvals, but a required reviewer hasn't", func(p *StallPR) {
-			p.ReviewDecision, p.Requested = "REVIEW_REQUIRED", []string{"life360/mobile-release-android"}
-		}, "approvals needs-review life360/mobile-release-android", "GitHub still requires a review"},
 		// CodeRabbit.
 		{"CodeRabbit's stale change request, threads resolved", crStale, "review-bot agentic-reviewer user +agent",
 			"post '@coderabbitai review': its change request at old stands"},
@@ -239,7 +229,7 @@ func TestStallBlockers(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			pr := approvedPR()
 			c.edit(&pr)
-			v := AssessStall(pr, now, time.Hour)
+			v := assessBlocked(pr, now, testStallRules)
 			if !v.Stalled {
 				t.Fatalf("not stalled: %s", v.Skip)
 			}
@@ -253,6 +243,119 @@ func TestStallBlockers(t *testing.T) {
 				t.Fatalf("no since: %+v", v.Blockers[0])
 			}
 		})
+	}
+}
+
+// Approvals: GitHub's review decision is authoritative; without one, every approver
+// GitHub could count is counted (bots too, as it counts coderabbitai's), stale ones
+// included; a required reviewer team is named when the PR changes its paths.
+func TestStallApprovalBlockers(t *testing.T) {
+	now := stallT0.Add(2 * time.Hour)
+	old := stallT0.Add(-time.Hour)
+	team := StallRules{Approvals: 2, Teams: []StallRequiredTeam{{Slug: "life360/mobile-release-team", Patterns: []string{".buildkite/**", "Dangerfile*"}}}}
+	cases := []struct {
+		name  string
+		edit  func(*StallPR)
+		want  string
+		what  string
+		rules StallRules // testStallRules when zero
+	}{
+		// Approvals: GitHub's decision is authoritative.
+		{"APPROVED with one person's approval: GitHub counted enough", func(p *StallPR) { *p = greenPR(1) }, "quiet quiet user", "", StallRules{}},
+		{"approval required, one counted", func(p *StallPR) {
+			*p = greenPR(1)
+			p.ReviewDecision, p.Requested = "REVIEW_REQUIRED", []string{"carol", "coderabbitai", "alice", "life360/gt-subs-android"}
+		}, "approvals needs-review carol, life360/gt-subs-android", "approve: GitHub still requires approval (1 of 2 counted: alice)", StallRules{}},
+		{"approval required, nobody requested", func(p *StallPR) { *p = greenPR(1); p.ReviewDecision = "REVIEW_REQUIRED" },
+			"approvals needs-review reviewers", "(1 of 2 counted: alice)", StallRules{}},
+		{"approval required with two counted (a required reviewer)", func(p *StallPR) {
+			p.ReviewDecision, p.Requested = "REVIEW_REQUIRED", []string{"life360/mobile-release-android"}
+		}, "approvals needs-review life360/mobile-release-android", "(2 of 2 counted: alice, bob)", StallRules{}},
+		{"no decision: a bot's approval is counted, as GitHub counts coderabbitai's", func(p *StallPR) {
+			*p = greenPR(1)
+			p.ReviewDecision = ""
+			p.Reviews = append(p.Reviews, StallReview{Author: "coderabbitai", State: "APPROVED", CommitOID: "old", At: old})
+		}, "quiet quiet user", "", StallRules{}},
+		{"no decision: one counted", func(p *StallPR) { *p = greenPR(1); p.ReviewDecision = "" },
+			"approvals needs-review reviewers", "approve: 1 of 2 counted: alice", StallRules{}},
+		{"no decision: stale approvals count", func(p *StallPR) { p.ReviewDecision = "" }, "quiet quiet user", "", StallRules{}},
+		{"no decision: the same person twice is one approval", func(p *StallPR) {
+			*p = greenPR(1)
+			p.ReviewDecision = ""
+			p.Reviews = append(p.Reviews, StallReview{Author: "alice", State: "APPROVED", CommitOID: "old", At: stallT0.Add(-3 * time.Hour)})
+		}, "approvals needs-review reviewers", "1 of 2 counted", StallRules{}},
+		{"no decision: the author's approval isn't counted", func(p *StallPR) {
+			*p = greenPR(1)
+			p.ReviewDecision = ""
+			p.Reviews = append(p.Reviews, StallReview{Author: "me", State: "APPROVED", CommitOID: "headsha1", At: old})
+		}, "approvals needs-review reviewers", "1 of 2 counted: alice", StallRules{}},
+		{"changes requested hides the decision: the count decides", func(p *StallPR) {
+			*p = greenPR(1)
+			p.ReviewDecision = "CHANGES_REQUESTED"
+		}, "approvals needs-review reviewers", "1 of 2 counted", StallRules{}},
+		{"approval required and the PR changes a required team's paths", func(p *StallPR) {
+			p.ReviewDecision, p.Requested = "REVIEW_REQUIRED", []string{"life360/mobile-release-team", "dana"}
+			p.Files, p.FilesComplete = []string{"a/B.kt", ".buildkite/pipeline.yml"}, true
+		}, "approvals needs-review life360/mobile-release-team, dana", "; life360/mobile-release-team must approve the paths it owns", team},
+		{"a required team's paths, top-level glob", func(p *StallPR) {
+			p.ReviewDecision = "REVIEW_REQUIRED"
+			p.Files, p.FilesComplete = []string{"Dangerfile.df.kts"}, true
+		}, "approvals needs-review life360/mobile-release-team", "must approve", team},
+		{"a required team's paths untouched", func(p *StallPR) {
+			p.ReviewDecision = "REVIEW_REQUIRED"
+			p.Files, p.FilesComplete = []string{"a/B.kt", "x/.buildkite/y"}, true
+		}, "approvals needs-review reviewers", "(2 of 2 counted: alice, bob)", team},
+		{"a required team, file list incomplete: not named", func(p *StallPR) {
+			p.ReviewDecision = "REVIEW_REQUIRED"
+			p.Files = []string{".buildkite/pipeline.yml"}
+		}, "approvals needs-review reviewers", "", team},
+		{"APPROVED holds nothing even on a required team's paths", func(p *StallPR) {
+			p.Files, p.FilesComplete = []string{".buildkite/pipeline.yml"}, true
+		}, "quiet quiet user", "", team},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pr := approvedPR()
+			c.edit(&pr)
+			rs := c.rules
+			if rs.Approvals == 0 {
+				rs = testStallRules
+			}
+			v := assessBlocked(pr, now, rs)
+			if !v.Stalled {
+				t.Fatalf("not stalled: %s", v.Skip)
+			}
+			if got := blockerKeys(v); got != c.want {
+				t.Fatalf("blockers %q, want %q (%+v)", got, c.want, v.Blockers)
+			}
+			if !strings.Contains(v.Blockers[0].What, c.what) {
+				t.Fatalf("what %q, want it to contain %q", v.Blockers[0].What, c.what)
+			}
+		})
+	}
+}
+
+// Ruleset file patterns: "**" crosses folders, "*" and "?" don't.
+func TestStallGlob(t *testing.T) {
+	for _, c := range []struct {
+		pattern, file string
+		want          bool
+	}{
+		{".buildkite/**", ".buildkite/pipeline.yml", true},
+		{".buildkite/**", ".buildkite/a/b/c.sh", true},
+		{".buildkite/**", "x/.buildkite/y", false},
+		{"Dangerfile*", "Dangerfile.df.kts", true},
+		{"Dangerfile*", "a/Dangerfile", false},
+		{"scripts/test/**", "scripts/testing/x", false},
+		{"scripts/*.sh", "scripts/run.sh", true},
+		{"scripts/*.sh", "scripts/a/run.sh", false},
+		{"a?c", "abc", true},
+		{"a?c", "a/c", false},
+		{"a.b", "aXb", false},
+	} {
+		if got := stallTouches([]string{c.file}, []string{c.pattern}); got != c.want {
+			t.Errorf("%q vs %q: %v, want %v", c.pattern, c.file, got, c.want)
+		}
 	}
 }
 
@@ -284,7 +387,7 @@ func TestStallBlockerIDsAndSince(t *testing.T) {
 		Voices: []string{dangerBot, "me"}, Report: StallDangerCodeowners, Owner: "life360/gt-subs-android"}}
 	pr.Opinions = []StallReview{{Author: dangerBot, State: "CHANGES_REQUESTED", CommitOID: "old", At: stallT0.Add(-time.Hour), ID: "PRR_d", Report: StallDangerFUE2}}
 	pr.Comments = []StallEvent{{Author: "me", At: asked, Mentions: []string{"life360/gt-onboarding-android"}}}
-	v := AssessStall(pr, stallT0.Add(2*time.Hour), time.Hour)
+	v := assessBlocked(pr, stallT0.Add(2*time.Hour), testStallRules)
 	if len(v.Blockers) != 2 {
 		t.Fatalf("blockers %+v", v.Blockers)
 	}
@@ -335,6 +438,9 @@ func TestAssessStallsFindsTheBasePR(t *testing.T) {
 		{Number: 8, AuthoredByMe: true, Branch: "feature-y", Base: "feature-x", RD: "APPROVED", MS: "BLOCKED", HeadOid: "headsha1", Stall: in(top)},
 	}}
 	es := AssessStalls(facts, nil, now, time.Hour)
+	if err := addStallBlockers(es, noStallBodies, func(string) (StallRules, error) { return testStallRules, nil }); err != nil {
+		t.Fatal(err)
+	}
 	if len(es) != 2 || es[0].PR.BasePR != 0 || es[1].PR.BasePR != 7 {
 		t.Fatalf("entries %+v", es)
 	}
@@ -413,7 +519,7 @@ func TestStalledJSONBlockersRoundTrip(t *testing.T) {
 	a := newTestApp(dir)
 	pr := approvedPR()
 	pr.Threads = []StallThread{{ID: "PRRT_1", Path: "a/B.kt", Opener: "coderabbitai", LastAuthor: "coderabbitai", LastAt: stallT0, Voices: []string{"coderabbitai"}}}
-	v := AssessStall(pr, stallT0.Add(2*time.Hour), time.Hour)
+	v := assessBlocked(pr, stallT0.Add(2*time.Hour), testStallRules)
 	if err := a.WriteStalled("2026-12-15T14:00:00Z", []StallEntry{{PR: pr, Verdict: v}}); err != nil {
 		t.Fatal(err)
 	}

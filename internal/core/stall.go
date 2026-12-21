@@ -143,8 +143,9 @@ type StallReview struct {
 	State     string    `json:"state"`
 	CommitOID string    `json:"commit,omitempty"`
 	At        time.Time `json:"at"`
-	// ID and Report are read only for Opinions: the review's node id, and for a script
-	// reporter's the StallDangerRules kind its body matches ("" if none).
+	// ID and Report are read only for Opinions: the review's node id, and (from the
+	// second pass, stallbodies.go) for a script reporter's the StallDangerRules kind its
+	// body matches ("" if none).
 	ID     string `json:"id,omitempty"`
 	Report string `json:"report,omitempty"`
 }
@@ -163,13 +164,14 @@ type StallThread struct {
 	Path       string    `json:"path,omitempty"` // the file it's on
 	Voices     []string  `json:"voices,omitempty"`
 	// Report is the StallDangerRules kind of a script reporter's opening comment, and
-	// Owner the code owner a CODEOWNERS report names.
+	// Owner the code owner a CODEOWNERS report names: both from the second pass.
 	Report string `json:"report,omitempty"`
 	Owner  string `json:"owner,omitempty"`
 }
 
-// StallEvent is a top-level PR comment. Marks and Mentions are what the blockers read
-// from its body (stallCommentFacts); Edited is when it was last edited.
+// StallEvent is a top-level PR comment. Edited, Marks and Mentions come only from the
+// second pass (stallbodies.go): when it was last edited, and what the blockers read from
+// its body (stallCommentFacts).
 type StallEvent struct {
 	Author   string    `json:"author"`
 	At       time.Time `json:"at"`
@@ -203,7 +205,9 @@ type StallVerdict struct {
 	// nothing waits on a person.
 	Automated bool `json:"automated,omitempty"`
 	// Blockers are what holds a stalled PR, who must act and whether an agent can
-	// (stallblockers.go). Verdicts written before they existed have none.
+	// (stallblockers.go). ProcessStalls adds them after AssessStall, from a second read
+	// of the stalled PRs' comment bodies; they are empty when that read failed, and in
+	// verdicts written before they existed.
 	Blockers []StallBlocker `json:"blockers,omitempty"`
 }
 
@@ -302,7 +306,6 @@ func AssessStall(pr StallPR, now time.Time, stall time.Duration) StallVerdict {
 	}
 	v.Stalled = true
 	v.Reasons = stallReasons(pr)
-	v.Blockers = stallBlockers(pr, v)
 	v.Automated = true
 	for _, r := range v.Reasons {
 		if !stallAutomatedReasons[r.Code] {

@@ -46,7 +46,11 @@ type App struct {
 	QueuePath       string // $PANOPTICON_DIR/queue.json (merge-queue enqueue attempts)
 	TicketQueuePath string // $PANOPTICON_DIR/tickets-pending.json (merges the ticketing provider has yet to take)
 	StalledPath     string // $PANOPTICON_DIR/stalled.json (the last gather's stall verdicts; see stalled.go)
-	Padding         int    // outer TUI gutter (>=0; 0 disables). Default 2; PANOPTICON_PADDING / config.
+	// StallBodies and StallRules read what the stalled PRs' blockers need (stallbodies.go);
+	// nil means FetchStallBodies and FetchStallRules. Tests replace them.
+	StallBodies func(numbers []int) (map[int]StallBodies, error)
+	StallRules  func(branch string) (StallRules, error)
+	Padding     int // outer TUI gutter (>=0; 0 disables). Default 2; PANOPTICON_PADDING / config.
 
 	// Workflow settings, from config.json only (see Config).
 	BaseBranch string // integration branch: the merge queue's base, handed to the ticketing provider
