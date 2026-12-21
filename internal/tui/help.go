@@ -48,7 +48,7 @@ var helpSections = []helpSection{
 	}},
 	{group: grpTracker, title: "Tracker tab", intro: func(Model) []string {
 		return []string{
-			"SELF PRs (yours) is always open. 💬 lists replies to your comments on your PRs, 🔁 the PRs you reviewed that got new commits; each folds to one line with an (N new) count, and one at a time is open. SECTION focus moves between the sections, ROW focus within one. 🔀 / 🚪 rows above them merged or closed, and stay until c. The header counts beg drafts to review, ticket items waiting on you, and live sessions.",
+			"SELF PRs (yours) is always open, its title counting them. 💬 lists replies to your comments on your PRs, 🔁 the PRs you reviewed that got new commits; each folds to one line with an (N new) count, and one at a time is open. SECTION focus moves between the sections, ROW focus within one. 🔀 / 🚪 rows above them merged or closed, and stay until c. The header counts beg drafts to review, ticket items waiting on you, and live sessions.",
 			"The line at the foot of every screen shows the keys that work there and then.",
 		}
 	}},

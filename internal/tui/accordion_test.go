@@ -255,9 +255,12 @@ func TestAccordionRenderingCollapsedAndExpanded(t *testing.T) {
 	if !strings.Contains(out, "╭") {
 		t.Errorf("the pinned SELF panel should draw a bordered box:\n%s", out)
 	}
-	// SELF (pinned open, always visible) carries no unseen badge.
-	if strings.Contains(out, "SELF PRs (") || strings.Contains(out, "SELF PRs  (") {
-		t.Errorf("SELF must never show a (N new) badge:\n%s", out)
+	// SELF (pinned open, always visible) carries no unseen badge; its title shows a
+	// plain row count instead (TestSelfTitleCount).
+	for _, ln := range strings.Split(out, "\n") {
+		if strings.Contains(ln, "SELF PRs") && strings.Contains(ln, " new)") {
+			t.Errorf("SELF must never show a (N new) badge: %q", ln)
+		}
 	}
 
 	// Expand SELF: a ▾ disclosure, both rows, and a "> " row cursor on row 0 (#41) but
@@ -398,5 +401,38 @@ func TestNUniversalOpener(t *testing.T) {
 	}
 	if got := openN(secCommits); got != "https://gh/61" {
 		t.Errorf("n on the focused 🔁 row (#61) should open its URL, got %q", got)
+	}
+}
+
+// TestSelfTitleCount: the SELF panel title counts its rows — "(0)" with none (beside
+// the "(no open SELF PRs)" body, as the ATC tab shows "WORKTREES IN USE (0)"), "(1)",
+// "(3)" — both with the "> " section cursor on SELF and without it.
+func TestSelfTitleCount(t *testing.T) {
+	rows := func(n int) []core.Row {
+		var rs []core.Row
+		for i := 0; i < n; i++ {
+			rs = append(rs, core.Row{Number: 100 + i, Title: "ROW-" + strconv.Itoa(i), URL: "https://gh/" + strconv.Itoa(100+i)})
+		}
+		return rs
+	}
+	for _, n := range []int{0, 1, 3} {
+		m := accordionModel(t, false)
+		m.cached.Table1 = rows(n)
+		count := "▾ SELF PRs (" + strconv.Itoa(n) + ")"
+
+		// SECTION focus, cursor on SELF: the "> " section cursor prefixes the counted title.
+		m.expanded, m.secCursor = -1, secSelf
+		if out := strippedOut(m.render()); !strings.Contains(out, "╭─ > "+count+" ─") {
+			t.Errorf("n=%d, cursor on SELF: want title %q:\n%s", n, "> "+count, out)
+		}
+		// Cursor elsewhere: the counted title without the section cursor.
+		m.secCursor = secResp
+		out := strippedOut(m.render())
+		if !strings.Contains(out, "╭─ "+count+" ─") {
+			t.Errorf("n=%d, cursor off SELF: want title %q:\n%s", n, count, out)
+		}
+		if strings.Contains(out, "> "+count) {
+			t.Errorf("n=%d, cursor off SELF: title must not carry the section cursor:\n%s", n, out)
+		}
 	}
 }

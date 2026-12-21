@@ -77,7 +77,8 @@ does something when pressed there, and the narrow-width rules.
 The Tracker body has three sections — **SELF PRs**, **💬 responses**, **🔁
 commits** (see [core concepts](../core/README.md#core-concepts) for what each
 lists and the glyph legend). **SELF PRs is pinned open**: it always renders as
-a full bordered panel (`▾` disclosure) showing its rows, and carries **no**
+a full bordered panel (`▾` disclosure) showing its rows, titled with their
+count (`▾ SELF PRs (3)`, `(0)` when there are none), and carries **no**
 `(N new)` badge (it's always visible, so "unseen" is meaningless). The other
 two are an **accordion**: each collapses to a compact one-line title bar (`▸`
 disclosure + an unseen `(N new)` badge), and at most **one** of them is

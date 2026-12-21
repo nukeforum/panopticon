@@ -719,9 +719,10 @@ func selfPanel(a *core.App, in frameInput, innerW int) ([]string, []int) {
 	}
 	// SELF is pinned open, so it uses the ▾ disclosure always; in SECTION focus with the
 	// section cursor on SELF it also wears the "> " section cursor (mirrors the bars).
-	title := "▾ SELF PRs"
+	// The title counts the rows, "(0)" included, like the ATC tab's "WORKTREES IN USE (%d)".
+	title := fmt.Sprintf("▾ %s (%d)", sectionName(secSelf), len(rm.Table1))
 	if in.expanded < 0 && in.secCursor == secSelf {
-		title = "> ▾ SELF PRs"
+		title = "> " + title
 	}
 	panel := renderPanel(color, title, selfTitleStyle, selfBorderStyle, self, innerW)
 	for i := range rowIdx {
