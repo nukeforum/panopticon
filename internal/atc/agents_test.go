@@ -334,3 +334,40 @@ func TestSubagentStopIsIgnoredUnlessSeparated(t *testing.T) {
 		t.Errorf("the session is held for the place, as before: %q", reason)
 	}
 }
+
+// The procyon collision (2026-12-21): a sub-agent whose shell stayed outside the worktree
+// worked in it through `cd ~/<root>/<worktree> && …`. Its build and its commit refreshed
+// nothing, so the lease, kept only by the running build, lapsed the moment the build ended,
+// and another session took the worktree from the session it had just been handed back to.
+func TestLeaseHandedBackAfterWorkThroughAHomeRelativePathStaysHeld(t *testing.T) {
+	e, w := separate(t)
+	procyon := worktree(e, "procyon")
+	home := "~" + strings.TrimPrefix(procyon, e.Home)
+	if reason := as(t, e, "sess-1", "a1", "cd "+procyon+" && "+commit, e.Home); reason != "" {
+		t.Fatalf("the sub-agent takes the worktree: %s", reason)
+	}
+	w.now += 20 * 60
+	if reason := as(t, e, "sess-1", "a1", "cd "+home+" && "+gradlew, e.Home); reason != "" {
+		t.Fatalf("the sub-agent's build starts: %s", reason)
+	}
+	w.builds[procyon] = 5001
+	w.now += 22 * 60
+	delete(w.builds, procyon)
+	if reason := as(t, e, "sess-1", "a1", "cd "+home+" && git add -A && git commit -q -F msg.txt", e.Home); reason != "" {
+		t.Fatalf("the sub-agent commits its work: %s", reason)
+	}
+	w.now += 21
+	if reason := stops(t, e, "sess-1", "a1"); reason != "" {
+		t.Fatalf("the sub-agent finishes: %s", reason)
+	}
+	w.now += 26
+	if reason := as(t, e, "sess-2", "", "git rebase origin/develop", procyon); !strings.Contains(reason, "held by 's1'") {
+		t.Errorf("a worktree just handed back to its live session stays that session's: %q", reason)
+	}
+	if reason := as(t, e, "sess-1", "", "git push origin HEAD", procyon); reason != "" {
+		t.Errorf("which carries on there: %s", reason)
+	}
+	if log := events(t, e); strings.Contains(log, `"event": "takeover"`) {
+		t.Errorf("nobody took it over:\n%s", log)
+	}
+}

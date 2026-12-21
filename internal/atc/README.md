@@ -28,7 +28,7 @@ the worktree and build-limit rules apply to any repository.
 
 | Resource | Rule |
 |---|---|
-| Worktree | One session at a time. The first session to write in a worktree (an edit, a git state change, a build) holds it; the lease lapses 30 minutes after that session's last tool call there, or at once when the session exits. A running build keeps the lease alive. Reads are never restricted. |
+| Worktree | One session at a time. The first session to write in a worktree (an edit, a git state change, a build) holds it; the lease lapses 30 minutes after that session's last write there, or at once when the session exits. A running build keeps the lease alive. Reads are never restricted. See [What counts as a write](#what-counts-as-a-write-in-a-worktree). |
 | Emulator | One session at a time may drive it (install, input, `am start`, UI automation). Reading from it (`logcat`, `dumpsys`) is not restricted. An emulator held by a session that is itself waiting for a build slot is given up after 5 minutes, unless the waiting build's command names that emulator: then it stays with the session until the build has run or left the line. |
 | Build slots | At most `builds.limit` Gradle builds run at once (default 4). One more slot is kept for builds that only name tasks in light modules (`:module:task`), so a quick module test does not wait behind full builds. |
 | Disk | Under `disk.critical_gb` free, no new build starts until a clean-up has run. The worktree of a merged pull request is removed once nothing uses it. See [Disk space](#disk-space). |
@@ -48,6 +48,17 @@ to watch it: a loop that polls for it with `pgrep -f` matches its own command
 line and never ends. `panopticon atc status` lists any process still waiting
 for a ticket that is in no line (`stale waiter: …`).
 
+### What counts as a write in a worktree
+
+An `Edit`, `Write` or `NotebookEdit` of a file in it; a Gradle build run there;
+and a git command that changes the checkout (`commit`, `rebase`, `reset` and
+the like). Everything else is a read.
+
+A Bash command is in the worktree it names by path, absolute or from the home
+folder (`~/…`, `$HOME/…`, `${HOME}/…`), or else the one it is run in. A
+sub-agent's shell stays where its session started, so its commands usually name
+the worktree (`cd ~/<root>/<worktree> && git commit …`).
+
 ### Sub-agents
 
 By default a session and every sub-agent it starts are one holder, so two
@@ -62,7 +73,9 @@ the sub-agent in the hook's input):
   back what a sub-agent holds. The lease moves to whoever used it last, logged
   as `passed`.
 - When a sub-agent finishes, what it held passes to its session (`handed-back`),
-  so the next sub-agent can carry on in the same worktree. A sub-agent that
+  so the next sub-agent can carry on in the same worktree. The lease keeps the
+  time of its last write, so it lapses 30 minutes after the sub-agent's last
+  write there, as it would have for the sub-agent. A sub-agent that
   stops with a `wait` running has paused, not finished, and keeps what it holds.
 - The stop hook holds only the one that queued: a sub-agent is kept from
   finishing while it has a place in line and nothing to wake it, and its

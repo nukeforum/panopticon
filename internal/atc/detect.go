@@ -69,9 +69,17 @@ func compilePatterns(e *Env) (*patterns, error) {
 		return nil, fmt.Errorf("builds.command_pattern: %w", err)
 	}
 	var roots []string
+	home := strings.TrimRight(e.Home, "/")
 	for _, root := range e.Workspaces.Roots {
 		root = strings.TrimRight(e.expandHome(root), "/")
-		roots = append(roots, strings.ReplaceAll(regexp.QuoteMeta(root), `\*`, `[^/\s'"]+`))
+		pattern := regexp.QuoteMeta(root)
+		// A command names a root under the home folder as often by `~/…` or `$HOME/…` as
+		// by its absolute path: a sub-agent's shell stays where its session started, so it
+		// works in a worktree through `cd ~/<root>/<worktree> && …`.
+		if rest, under := strings.CutPrefix(root, home+"/"); under && home != "" {
+			pattern = `(?:` + regexp.QuoteMeta(home) + `|` + homeFormsRE + `)/` + regexp.QuoteMeta(rest)
+		}
+		roots = append(roots, strings.ReplaceAll(pattern, `\*`, `[^/\s'"]+`))
 	}
 	alternatives := strings.Join(roots, "|")
 	if alternatives == "" {
@@ -339,12 +347,26 @@ func (e *Env) wrapperWorktree(wrapper string) (key, dir string) {
 	return "", ""
 }
 
-// worktreeKeys are the worktrees named by absolute paths in text.
+// homeFormsRE is the ways a command names the home folder besides its absolute path.
+const homeFormsRE = `~|\$HOME|\$\{HOME\}`
+
+var homeFormRE = regexp.MustCompile(`^(?:` + homeFormsRE + `)/`)
+
+// fromHome is path with a leading home form (homeFormsRE) replaced by the home folder.
+func (e *Env) fromHome(path string) string {
+	if loc := homeFormRE.FindStringIndex(path); loc != nil {
+		return strings.TrimRight(e.Home, "/") + path[loc[1]-1:]
+	}
+	return path
+}
+
+// worktreeKeys are the worktrees named in text by absolute paths, or by paths from the
+// home folder (`~/…`, `$HOME/…`).
 func (e *Env) worktreeKeys(text string) keyed {
 	var found keyed
 	run := e.Devices.RunDirectory
 	for _, m := range e.patterns.worktreePath.FindAllStringSubmatch(text, -1) {
-		root, name, sub := m[1], m[2], m[3]
+		root, name, sub := e.fromHome(m[1]), m[2], m[3]
 		inRuns := run != "" && name == run
 		// The run directory holds one independent run directory per emulator.
 		key := name

@@ -1252,3 +1252,23 @@ func TestSessionStartsItsNextBuildWithoutWaitingOutTheGap(t *testing.T) {
 		t.Fatalf("a session's next build waits for the gap its own last build left: %s", reason)
 	}
 }
+
+func TestWorktreeNamedFromTheHomeFolder(t *testing.T) {
+	e, _ := fixture(t)
+	alpha := worktree(e, "alpha")
+	rest := strings.TrimPrefix(alpha, e.Home)
+	for _, text := range []string{
+		"cd " + alpha + " && git commit", "cd ~" + rest + " && git commit", `cd "$HOME` + rest + `" && git commit`,
+		"git -C ${HOME}" + rest + "/app push", "cd ~" + rest + "/app/src",
+	} {
+		found := e.worktreeKeys(text)
+		if len(found.keys) != 1 || found.keys[0] != "alpha" || found.dirs["alpha"] != alpha {
+			t.Errorf("%q names worktree alpha at %s: %v %v", text, alpha, found.keys, found.dirs)
+		}
+	}
+	for _, text := range []string{"cd ~/elsewhere" + rest, "cd $HOMEX" + rest, "cd ~other" + rest} {
+		if found := e.worktreeKeys(text); !found.empty() {
+			t.Errorf("%q names no worktree: %v", text, found.keys)
+		}
+	}
+}
