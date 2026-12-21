@@ -3,6 +3,7 @@ package atc
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -247,7 +248,7 @@ func (e *Env) ReclaimSweep(out io.Writer) error {
 	}
 	st := e.loadReclaim()
 	steps := []func(io.Writer, Snapshot, *reclaimState) error{e.reclaimBuildOutput, e.reclaimBuildCache,
-		e.reclaimSubagents, e.reclaimRunFiles, e.reclaimCaches}
+		e.reclaimSubagents, e.reclaimRunFiles, e.reclaimCaches, e.reclaimLeases}
 	for _, step := range steps {
 		if err := step(out, snap, st); err != nil {
 			return err
@@ -407,6 +408,39 @@ func (e *Env) reclaimSubagents(out io.Writer, snap Snapshot, st *reclaimState) e
 		}
 	}
 	return nil
+}
+
+// reclaimLeases forgets the leases of worktrees whose folder is gone. A lease is otherwise
+// taken off the record only by `release`, so every worktree that was removed, by this
+// service or by hand, would stay on the board for good. A lapsed lease is kept while its
+// folder stands, because it is the record of when the worktree was last used. One that
+// is held or has a line is left: its session may be about to create the folder.
+func (e *Env) reclaimLeases(out io.Writer, _ Snapshot, _ *reclaimState) (err error) {
+	defer catch(&err)
+	return e.locked(func() error {
+		b := e.newBoard()
+		var gone []string
+		for key, lease := range b.leases {
+			dir := str(lease, "dir")
+			if dir == "" || key == BuildSlot || key == LaneSlot || isSerial(key) || b.held(key) != nil || len(b.queue(key)) > 0 {
+				continue
+			}
+			if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+				gone = append(gone, key)
+			}
+		}
+		if len(gone) == 0 {
+			return nil
+		}
+		sort.Strings(gone)
+		for _, key := range gone {
+			delete(b.leases, key)
+			b.log("lease-forgotten", F("worktree", key), F("why", "its folder is gone"))
+		}
+		fmt.Fprintf(out, "CLEANUP forgot %d lease(s) whose folder is gone: %s\n", len(gone), strings.Join(gone, ", "))
+		b.save()
+		return nil
+	})
 }
 
 // reclaimRunFiles looks after the large files copied into the device run directory:

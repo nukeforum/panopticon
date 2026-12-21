@@ -238,6 +238,59 @@ func TestReclaimRemovesFinishedSubagentWorktrees(t *testing.T) {
 	}
 }
 
+func TestReclaimForgetsLeasesOfWorktreesThatAreGone(t *testing.T) {
+	e, w := fixture(t)
+	gone, standing, held, lined := worktree(e, "gone"), worktree(e, "standing"), worktree(e, "held"), worktree(e, "lined")
+	for _, dir := range []string{gone, standing, lined} {
+		if reason := edit(t, e, "sess-1", dir); reason != "" {
+			t.Fatal(reason)
+		}
+	}
+	if reason := bash(t, e, "sess-1", "adb -s emulator-5554 shell input tap 1 1", e.Home); reason != "" {
+		t.Fatal(reason)
+	}
+	w.now += e.Workspaces.LeaseSeconds + 1 // those leases have lapsed
+	if reason := edit(t, e, "sess-2", held); reason != "" {
+		t.Fatal(reason)
+	}
+	if reason := edit(t, e, "sess-3", lined); reason != "" {
+		t.Fatal(reason)
+	}
+	w.now += e.Workspaces.LeaseSeconds - 60 // sess-3's lease on lined has not lapsed; it goes below
+	leases := e.loadLeases()
+	leases["lined"]["last_seen"] = w.now - e.Workspaces.LeaseSeconds - 1
+	leases["emulator-5554"]["dir"] = gone // as when a build in that worktree installed on it
+	leases["no-folder-on-record"] = Dict{"session": "sess-1", "name": "s1", "last_seen": 1.0, "dir": nil}
+	if err := e.saveLeases(leases); err != nil {
+		t.Fatal(err)
+	}
+	queues := e.loadQueues()
+	queues.lines["lined"] = []Dict{{"session": "sess-2", "name": "s2", "ticket": "t-1", "since": w.now, "seen": w.now}}
+	if err := e.saveQueues(queues); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{gone, held, lined} {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out := reclaim(t, e)
+	left := e.loadLeases()
+	if _, still := left["gone"]; still || !strings.Contains(out, "CLEANUP forgot 1 lease(s) whose folder is gone: gone\n") ||
+		!strings.Contains(events(t, e), `"event": "lease-forgotten", "worktree": "gone"`) {
+		t.Errorf("a lapsed lease whose folder is gone is forgotten, said and logged:\n%s\n%v\n%s", out, left, events(t, e))
+	}
+	for _, key := range []string{"standing", "held", "lined", "emulator-5554", "no-folder-on-record"} {
+		if _, kept := left[key]; !kept {
+			t.Errorf("%s is kept: its folder stands, it is held or has a line, it is an emulator, or its folder is not on record", key)
+		}
+	}
+	if again := reclaim(t, e); strings.Contains(again, "forgot") {
+		t.Errorf("nothing more to forget: %s", again)
+	}
+}
+
 func TestReclaimExaminesAKeptSubagentWorktreeOnlyOnceItChanges(t *testing.T) {
 	e, w, g := reclaimFixture(t)
 	f := &finishers{outcome: mergedWaiting}

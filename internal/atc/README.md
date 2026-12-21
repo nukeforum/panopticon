@@ -437,6 +437,11 @@ most 8 checkouts and 15 subagent worktrees and leaves the rest to the next.
 Each removal is logged (`reclaim-build-output`, `reclaim-build-cache`,
 `cleanup-subagent`, `reclaim-run-files`, `reclaim-run-files-shared`,
 `reclaim-cache`) and printed by the service as a `RECLAIM` or `CLEANUP` line.
+
+The same pass forgets the lease of a worktree whose folder is gone
+(`lease-forgotten`), however it was removed, so the board lists only worktrees
+that exist. A lease that is held or has a line is left, and so is a lapsed one
+whose folder stands: it records when the worktree was last used.
 The sweep does nothing while the full clean-up runs. What it remembers
 between passes is in `reclaim.json`.
 
