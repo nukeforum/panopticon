@@ -277,7 +277,7 @@ func DefaultSettings() Settings {
 	s.Builds.HookDeadlineSeconds = 20
 	s.Builds.Xcode.BuildPatterns = []string{`xcodebuild\b`, `tuist\s+(?:build|test|cache)\b`, `swift\s+(?:build|test|run)\b`, `fastlane\s+\w`}
 	s.Builds.Xcode.SkipPatterns = []string{
-		`xcodebuild\b.*\s-(?:version|list|showsdks|showBuildSettings|showdestinations|showTestPlans|help|usage|license` +
+		`xcodebuild\b.*\s-(?:version|find|find-executable|find-library|list|showsdks|showBuildSettings|showdestinations|showTestPlans|help|usage|license` +
 			`|checkFirstLaunchStatus|runFirstLaunch|downloadPlatform|downloadAllPlatforms|importPlatform|resolvePackageDependencies` +
 			`|exportArchive|exportLocalizations|importLocalizations|create-xcframework)(?:\s|$)`,
 		`fastlane\s+(?:match|cert|sigh|pem|pilot|deliver|supply|produce|precheck|frameit|lanes|list|actions?|env|init|docs|help` +

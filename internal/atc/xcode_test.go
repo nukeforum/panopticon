@@ -41,6 +41,8 @@ func TestXcodeBuildCommands(t *testing.T) {
 		scripts + "/outer.sh":                true,
 
 		"xcodebuild -version":                                  false,
+		"xcodebuild -sdk macosx -find swiftc":                  false, // what xcrun runs to find a tool
+		"xcodebuild -find-executable clang":                    false,
 		"xcodebuild -list -project App.xcodeproj":              false,
 		"xcodebuild -showBuildSettings -scheme App":            false,
 		"xcodebuild -scheme App -showdestinations":             false,
@@ -141,14 +143,14 @@ func TestRunningXcodeBuilds(t *testing.T) {
 	xcodebuild := "/Applications/X.app/Contents/Developer/usr/bin/xcodebuild"
 	w.builds[worktree(e, "beta")] = 4001
 	w.procs = []string{
-		xcodebuild + " -scheme App test",              // 7000, in alpha
-		xcodebuild + " -scheme App test -only X",      // 7001, in alpha too: one build
-		xcodebuild + " -version",                      // 7002: a question
-		"/usr/bin/swift-build -c release",             // 7003, outside any worktree
-		xcodebuild + " clean",                         // 7004: deletes, compiles nothing
-		"/bin/zsh -c tail -f xcodebuild.log",          // 7005: a mention
-		xcodebuild + " -scheme Other build",           // 7006: its folder cannot be read
-		"/usr/bin/java -jar /opt/tool.jar xcodebuild", // 7007: not the program
+		xcodebuild + " -scheme App test",                   // 7000, in alpha
+		xcodebuild + " -scheme App test -only X",           // 7001, in alpha too: one build
+		xcodebuild + " -sdk /sdks/MacOSX.sdk -find swiftc", // 7002: a question, which xcrun asks in swarms
+		"/usr/bin/swift-build -c release",                  // 7003, outside any worktree
+		xcodebuild + " clean",                              // 7004: deletes, compiles nothing
+		"/bin/zsh -c tail -f xcodebuild.log",               // 7005: a mention
+		xcodebuild + " -scheme Other build",                // 7006: its folder cannot be read
+		"/usr/bin/java -jar /opt/tool.jar xcodebuild",      // 7007: not the program
 	}
 	w.folders = map[int]string{0: alpha + "/ios/App", 1: alpha, 3: elsewhere, 4: alpha}
 	builds, err := e.runningBuilds(0)

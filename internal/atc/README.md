@@ -80,7 +80,7 @@ counts is a setting (`builds.xcode.build_patterns`): by default `xcodebuild`,
 however they are launched (`xcrun`, `arch`, `bundle exec`, `mise exec --`,
 `tuist xcodebuild`, a shell script that runs one). An invocation that only
 asks or fetches is not a build (`builds.xcode.skip_patterns`: `-version`,
-`-list`, `-showBuildSettings`, `-resolvePackageDependencies`, `fastlane
+`-find` (which `xcrun` runs for every tool it looks up), `-list`, `-showBuildSettings`, `-resolvePackageDependencies`, `fastlane
 match`, …), nor is an `xcodebuild` whose only action is `clean`.
 
 A running build is a process whose program matches

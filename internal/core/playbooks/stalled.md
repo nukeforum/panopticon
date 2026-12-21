@@ -102,6 +102,7 @@ Related: don't infer "hold this commit back" from sub-agent prose. A sub-agent s
 
 - **kokolib `UncaughtExceptionsBeforeTest`** carrying suppressed NPEs that read `Cannot read field "mQueue" because "looper" is null`, from `HarmonyImpl` / `CasperRemoteFlagProvider` / `SharedSettingsProvider.initFlagsKit`. This is a leak from `PushHandlerTest`, tracked as MOB-96350 (agentbus #170). The victim test varies, for example LaunchSettingsComposeViewTest or DeepLinkUtilImplTest.
 - **R8 NPE** in `minifyL360SafetyCenterReleaseWithR8` on play-services-ads (zzawi): requeue once before investigating.
+- **Stale parent commits after a squash merge** (learned on android#43664): when a stacked PR's parent was squash-merged, a child branch still carrying the parent's pre-squash commits shows the parent's files again in its diff. CodeRabbit then fails checks such as "Breaking Change Documentation" on changes already on the default branch. Spot it by comparing the child's commits with the parent's squash commit (`git cherry` or `git range-diff`). The fix is a rebase onto the default branch, which is a force-push: ask the user. Don't paper over it with description text.
 - **Flaky tests in general:** prove the cause from the test XML's leaked or suppressed exceptions. Under the user's rule #3, file a pre-existing flake as an agentbus ticket with a Jira, after searching for an existing one.
 
 ## 8. Report format (what the session should end with)
