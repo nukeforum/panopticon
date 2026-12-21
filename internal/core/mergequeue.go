@@ -11,7 +11,7 @@ import (
 
 // mergequeue.go adds approved SELF PRs to the merge queue. Each tick Derive lists the
 // SELF PRs that are ready (QueueReady); EligibleEnqueue filters that by the auto-queue
-// setting, explicit holds and the attempt log (queue.json); EnqueuePR runs GitHub's
+// setting, explicit holds, active jobs and the attempt log (queue.json); EnqueuePR runs GitHub's
 // enqueuePullRequest mutation for one PR. The attempt log keys each PR to the head
 // commit last sent to the queue: GitHub takes a PR out of the queue when its merge
 // group fails, and re-adding the same commit would only fail again, so a PR is sent
@@ -145,14 +145,16 @@ func (s *QueueStore) outlook(n int, head, gatheredAt string, now time.Time) queu
 
 // EligibleEnqueue returns the QueueReady PRs to send to the merge queue now: none
 // when auto-queue is off; otherwise those that target BaseBranch, are not explicitly
-// held (a hold means hands off) and are not blocked by the attempt log.
-func (a *App) EligibleEnqueue(rm RenderModel, s *QueueStore, held map[int]bool, now time.Time) []QueueCandidate {
+// held (a hold means hands off), have no active job (jobs.HasActiveJob: the job may
+// move the head or hold unpushed work, so the head judged ready is not the one to merge)
+// and are not blocked by the attempt log. A terminal job does not keep a PR out.
+func (a *App) EligibleEnqueue(rm RenderModel, s *QueueStore, jobs *JobStore, held map[int]bool, now time.Time) []QueueCandidate {
 	if !a.AutoQueue {
 		return nil
 	}
 	var out []QueueCandidate
 	for _, c := range rm.QueueReady {
-		if c.Base != a.BaseBranch || held[c.Number] || s.blocks(c, now) {
+		if c.Base != a.BaseBranch || held[c.Number] || jobs.HasActiveJob(c.Number) || s.blocks(c, now) {
 			continue
 		}
 		out = append(out, c)

@@ -264,7 +264,7 @@ func (m Model) settingList() []settingRow {
 		{"tickets", m.ticketsChoiceLabel(),
 			"The ticketing provider merged SELF PRs are reported to (its items are in the J panel): off, one compiled into this build, or exec, the program config.json's ticketing.exec names. Switching stops the current provider (work it was running is picked up again the next time it starts) and starts the chosen one. Its own settings, if any, are the rows at the bottom."},
 		{"auto-queue", onOff(m.app.AutoQueue),
-			"Adds your PRs that target " + m.app.BaseBranch + " to the merge queue once they are approved with nothing blocking them (merge state clean, no failing check, not a draft, not held). A PR GitHub takes back out of the queue is not re-added until you push a new commit. A queued PR shows 🚂 on its row; with this off, a ready one shows 👉 queue it."},
+			"Adds your PRs that target " + m.app.BaseBranch + " to the merge queue once they are approved with nothing blocking them (merge state clean, no failing check, not a draft, not held, no active job). A PR GitHub takes back out of the queue is not re-added until you push a new commit. A queued PR shows 🚂 on its row; with this off, a ready one shows 👉 queue it."},
 		{"stall tickets", onOff(m.app.StallTickets),
 			"Keeps one agentbus ticket per stalled PR (⌛ on its row): filed and announced on #pr-stalled when it stalls, labelled with its reasons, closed as soon as it stops being stalled or merges, and filed anew if it stalls again. Off by default; the ⌛ indicator and `panopticon stalled` work either way. Takes effect at the next gather."},
 		{"color", onOff(m.app.Color),

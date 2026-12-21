@@ -175,6 +175,24 @@ func TestCollectEnqueueSkipsHeldAndOff(t *testing.T) {
 	}
 }
 
+// TestCollectEnqueueSkipsActiveJobs: the collect path hands the live job store to
+// EligibleEnqueue, so a PR whose job is running, or waiting on the user with work that
+// may not be pushed, is not sent; a PR with no job is.
+func TestCollectEnqueueSkipsActiveJobs(t *testing.T) {
+	enqueued := enqueueGh(t, false)
+	m := queueModel(t)
+	m.jobs.Put(core.Job{Number: 41, Kind: "rebase", State: core.JobRunning})
+	m.jobs.Put(core.Job{Number: 42, Kind: "rebase", State: core.JobNeedsInput})
+	m, cmd := tick(t, m, queueRM(
+		core.QueueCandidate{Number: 41, NodeID: "PR_41", HeadOid: "aaa", Base: core.DefaultBaseBranch},
+		core.QueueCandidate{Number: 42, NodeID: "PR_42", HeadOid: "aaa", Base: core.DefaultBaseBranch},
+		core.QueueCandidate{Number: 43, NodeID: "PR_43", HeadOid: "aaa", Base: core.DefaultBaseBranch}))
+	drainBatch(t, &m, cmd)
+	if got := enqueued(); len(got) != 1 || got[0] != "PR_43" {
+		t.Errorf("only the PR with no job should be enqueued, gh saw %v", got)
+	}
+}
+
 // TestCollectPrunesClosedPRsFromQueueLog: the attempt log drops PRs that left the
 // open SELF set.
 func TestCollectPrunesClosedPRsFromQueueLog(t *testing.T) {

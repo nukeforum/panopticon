@@ -92,7 +92,7 @@ func TestEligibleEnqueueBaseBranch(t *testing.T) {
 	for base, want := range map[string][]int{"develop": {1}, "main": {2}, "trunk": nil} {
 		a.BaseBranch = base
 		var nums []int
-		for _, g := range a.EligibleEnqueue(rm, &QueueStore{Attempts: map[string]QueueAttempt{}}, nil, now) {
+		for _, g := range a.EligibleEnqueue(rm, &QueueStore{Attempts: map[string]QueueAttempt{}}, noJobs(), nil, now) {
 			nums = append(nums, g.Number)
 		}
 		if !equalInts(nums, want) {
@@ -128,7 +128,7 @@ func TestEligibleEnqueue(t *testing.T) {
 	a := newTestApp(t.TempDir())
 	a.AutoQueue = true
 
-	got := a.EligibleEnqueue(rm, s, map[int]bool{7: true}, now)
+	got := a.EligibleEnqueue(rm, s, noJobs(), map[int]bool{7: true}, now)
 	var nums []int
 	for _, g := range got {
 		nums = append(nums, g.Number)
@@ -138,12 +138,66 @@ func TestEligibleEnqueue(t *testing.T) {
 	}
 
 	a.AutoQueue = false
-	if got := a.EligibleEnqueue(rm, s, nil, now); got != nil {
+	if got := a.EligibleEnqueue(rm, s, noJobs(), nil, now); got != nil {
 		t.Errorf("auto-queue off must enqueue nothing, got %+v", got)
 	}
 	a.AutoQueue = true
-	if got := a.EligibleEnqueue(RenderModel{}, s, nil, now); got != nil {
+	if got := a.EligibleEnqueue(RenderModel{}, s, noJobs(), nil, now); got != nil {
 		t.Errorf("no ready PRs must enqueue nothing, got %+v", got)
+	}
+}
+
+// noJobs is an empty job store: no job keeps any PR out of the merge queue.
+func noJobs() *JobStore { return &JobStore{Jobs: map[string]Job{}} }
+
+// TestEligibleEnqueueActiveJob: a PR whose job is still active is not auto-queued. A
+// running / queued / pushing job is about to move the head, and one waiting on the user
+// (needs_input, ready_review) may hold commits in the worktree that are not pushed: the
+// head judged ready is not the one to merge. A terminal job does not keep the PR out, a
+// job on another PR does not either, and a hold still does with no job at all.
+func TestEligibleEnqueueActiveJob(t *testing.T) {
+	now := time.Date(2026, 12, 21, 18, 5, 0, 0, time.UTC)
+	rm := RenderModel{QueueReady: []QueueCandidate{
+		{Number: 1, NodeID: "id", HeadOid: "h", Base: "develop"},
+		{Number: 2, NodeID: "id", HeadOid: "h", Base: "develop"},
+	}}
+	a := newTestApp(t.TempDir())
+	a.AutoQueue = true
+	cases := []struct {
+		name string
+		jobs map[string]Job // keyed by PR
+		held map[int]bool
+		want []int
+	}{
+		{"no job", nil, nil, []int{1, 2}},
+		{"running", map[string]Job{"1": {Number: 1, Kind: "rebase", State: JobRunning}}, nil, []int{2}},
+		{"queued", map[string]Job{"1": {Number: 1, Kind: "rebase", State: JobQueued}}, nil, []int{2}},
+		{"pushing", map[string]Job{"1": {Number: 1, Kind: "feedback", State: JobPushing}}, nil, []int{2}},
+		{"needs_input", map[string]Job{"1": {Number: 1, Kind: "rebase", State: JobNeedsInput}}, nil, []int{2}},
+		{"ready_review", map[string]Job{"1": {Number: 1, Kind: "ci", State: JobReadyReview}}, nil, []int{2}},
+		{"failed", map[string]Job{"1": {Number: 1, Kind: "rebase", State: JobFailed}}, nil, []int{1, 2}},
+		{"pushed", map[string]Job{"1": {Number: 1, Kind: "rebase", State: JobPushed}}, nil, []int{1, 2}},
+		{"noop", map[string]Job{"1": {Number: 1, Kind: "feedback", State: JobNoop}}, nil, []int{1, 2}},
+		{"retried", map[string]Job{"1": {Number: 1, Kind: "ci", State: JobRetried}}, nil, []int{1, 2}},
+		{"cancelled", map[string]Job{"1": {Number: 1, Kind: "rebase", State: JobCancelled}}, nil, []int{1, 2}},
+		{"another PR's running job", map[string]Job{"9": {Number: 9, Kind: "rebase", State: JobRunning}}, nil, []int{1, 2}},
+		{"held, no job", nil, map[int]bool{2: true}, []int{1}},
+		{"held and running on another PR", map[string]Job{"1": {Number: 1, Kind: "rebase", State: JobRunning}}, map[int]bool{2: true}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			js := noJobs()
+			for k, j := range c.jobs {
+				js.Jobs[k] = j
+			}
+			var nums []int
+			for _, g := range a.EligibleEnqueue(rm, &QueueStore{Attempts: map[string]QueueAttempt{}}, js, c.held, now) {
+				nums = append(nums, g.Number)
+			}
+			if !equalInts(nums, c.want) {
+				t.Errorf("eligible = %v, want %v", nums, c.want)
+			}
+		})
 	}
 }
 

@@ -77,7 +77,9 @@ func (rm RenderModel) SignalKind(n int) string {
 //     no failing check shows 🚂 when auto-queue is on, it targets the base branch, it
 //     is not held, its head commit is known and the attempt log does not rule it out (or the attempt was made
 //     after the last gather started); else 👉 queue it (👉 merge it off the base
-//     branch), 👉 dropped from queue, or 👉 enqueue failed.
+//     branch), 👉 dropped from queue, or 👉 enqueue failed. With an active job
+//     (HasActiveJob) on the base branch it keeps its merge glyph and gets no queue tag:
+//     auto-queue waits for the job, and the row shows the job's tag.
 //   - Jobs, only for a PR with no job record (a job shows its own tag) and not a draft
 //     (a draft is the user's work in progress): ⏳ <kind> pending when EligibleJobs
 //     would start one, else 👉 <step> when the PR's state calls for a job panopticon
@@ -98,6 +100,8 @@ func (a *App) RowStatuses(rm RenderModel, jobs *JobStore, queue *QueueStore, hel
 			switch {
 			case r.Base != a.BaseBranch:
 				st.Next = NextMerge
+			case jobs.HasActiveJob(r.Number):
+				// Auto-queue waits for the job (EligibleEnqueue); the row shows the job's tag.
 			case !a.AutoQueue || held[r.Number] || r.HeadOid == "":
 				// (No head commit: a stub gather; auto-queue can't send it, see queueReady.)
 				st.Next = NextQueue

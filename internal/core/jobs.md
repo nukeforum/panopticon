@@ -34,6 +34,11 @@ holds persist in `$PANOPTICON_DIR/holds.json` (atomic write, mirroring
 Both `watch` (live store) and `poll` (loads `holds.json` from disk) honor the
 hold. A held or draft SELF row is marked **✋**.
 
+**An active job keeps its PR out of the merge queue.** While a PR has a job
+that is not terminal (`IsActive`, including `needs_input` and `ready_review`),
+auto-queue does not send it: the job may move the head or hold unpushed work.
+See [mergequeue.md](mergequeue.md).
+
 **A PR whose worktree is leased waits.** Before dispatching, `watch` checks
 the PR's worktree (its branch's entry in `git worktree list` in the clone).
 It is *leased* when someone is working in it, or when it is locked with

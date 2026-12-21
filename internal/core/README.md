@@ -323,7 +323,8 @@ merge-queue attempt log), so it cannot disagree with what panopticon does.
 - **Merge slot.** `🚂` replaces the merge glyph when the PR is in the merge
   queue (`isInMergeQueue`, whatever the settings), or when it is approved,
   `CLEAN`, not a draft, with no failing check, targets the base branch,
-  auto-queue is on, it is not held, and the attempt log does not rule it out
+  auto-queue is on, it is not held, it has no active job (auto-queue waits for
+  the job: see [mergequeue.md](mergequeue.md)), and the attempt log does not rule it out
   (an attempt made after the last gather started counts as queued: GitHub has
   not been asked since). The row's merge state is the last known one, so a PR
   GitHub briefly reports `UNKNOWN` keeps its `🚂`; auto-queue sends it once the
@@ -334,6 +335,7 @@ merge-queue attempt log), so it cannot disagree with what panopticon does.
   |---|---|---|
   | approved, clean, on the base branch | auto-queue on, not held | `✅ 🚂` |
   | approved, clean, on the base branch | auto-queue off, or held | `✅ 🟢  👉 queue it` |
+  | approved, clean, on the base branch, with an active job (`queued` … `ready_review`) | any | `✅ 🟢` and the job's tag (e.g. `⏸ needs input`): auto-queue waits for the job |
   | approved, clean, on another base | any | `✅ 🟢  👉 merge it` |
   | approved, clean; auto-queue added this commit before the last gather, which saw it outside the queue | auto-queue on | `✅ 🟢  👉 dropped from queue` |
   | approved, clean; the last enqueue of this commit failed < 30 min ago | auto-queue on | `✅ 🟢  👉 enqueue failed` |

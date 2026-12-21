@@ -23,7 +23,7 @@ const KeyBlock = "Key:\n" + keyReview + "\n" +
 // KeyBlock's lines, with the settings-aware merge slot and next-step tags of
 // RowStatuses and the inline job tags of JobGlyph.
 const WatchKeyBlock = "Key:\n" + keyReview + "\n" +
-	"merge   🚂 in the merge queue, or auto-queue is adding it · 🟢 clean · ⛔ blocked · 💥 conflict · 🟡 unstable · ❔ unknown\n" +
+	"merge   🚂 in the merge queue, or auto-queue is adding it (it waits while the PR has an active job) · 🟢 clean · ⛔ blocked · 💥 conflict · 🟡 unstable · ❔ unknown\n" +
 	keyFlags + "\n" +
 	"next    (a PR with no job) ⏳ … pending = panopticon starts it once a job slot or the worktree frees · " +
 	"👉 … = yours, panopticon won't: queue it · merge it (not on the base branch) · dropped from queue · enqueue failed · " +

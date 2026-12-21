@@ -94,6 +94,9 @@ func TestRowStatusesTable(t *testing.T) {
 	recentFail := "2026-12-18T11:50:00Z"
 	oldFail := "2026-12-18T11:00:00Z" // > enqueueRetryBackoff before statusNow
 	running := map[string]Job{"1": {Number: 1, Kind: "rebase", State: JobRunning}}
+	needsInput := map[string]Job{"1": {Number: 1, Kind: "rebase", State: JobNeedsInput}}
+	readyReview := map[string]Job{"1": {Number: 1, Kind: "feedback", State: JobReadyReview}}
+	failedJob := map[string]Job{"1": {Number: 1, Kind: "rebase", State: JobFailed}}
 	otherActive := map[string]Job{"9": {Number: 9, Kind: "rebase", State: JobRunning}}                                                                  // fills MaxJobs=1
 	clearedRebase := map[string]ClearedJob{"1": {Kind: "rebase", State: JobNoop, StartedAt: "2026-12-18T12:01:00Z", ClearedAt: "2026-12-18T12:04:00Z"}} // a noop rebase, cleared within the debounce
 
@@ -148,6 +151,17 @@ func TestRowStatusesTable(t *testing.T) {
 		{"changes requested, autofix off: yours", changes, nil, statusSettings{autofix: "off"}, "⛔", "👉 address feedback"},
 		{"approved+clean with waiting feedback, auto-queue on", waitingReady, nil, statusSettings{autoQueue: true}, "🚂", "⏳ feedback job pending"},
 		{"approved+clean with waiting feedback, auto-queue off: queue first", waitingReady, nil, statusSettings{}, "🟢", NextQueue},
+
+		// An active job keeps an approved, clean PR out of auto-queue: no 🚂, and no
+		// queue tag (the row shows the job's own tag). A terminal job does not.
+		{"approved+clean, running job: waits for the job", approvedClean, nil, statusSettings{autoQueue: true, jobs: running}, "🟢", ""},
+		{"approved+clean, needs_input job: waits for the job", approvedClean, nil, statusSettings{autoQueue: true, jobs: needsInput}, "🟢", ""},
+		{"approved+clean, ready_review job: waits for the job", approvedClean, nil, statusSettings{autoQueue: true, jobs: readyReview}, "🟢", ""},
+		{"approved+clean, auto-queue off, running job: no queue it", approvedClean, nil, statusSettings{jobs: running}, "🟢", ""},
+		{"approved+clean, failed job: queued", approvedClean, nil, statusSettings{autoQueue: true, jobs: failedJob}, "🚂", ""},
+		{"approved+clean, another PR's running job: queued", approvedClean, nil, statusSettings{autoQueue: true, jobs: otherActive}, "🚂", ""},
+		{"in the merge queue with a running job: still queued", inQueue, nil, statusSettings{autoQueue: true, jobs: running}, "🚂", ""},
+		{"approved+clean off the base branch, running job: yours to merge", stacked, nil, statusSettings{autoQueue: true, jobs: running}, "🟢", NextMerge},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

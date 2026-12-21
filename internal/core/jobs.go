@@ -271,6 +271,15 @@ func (s *JobStore) Get(number int) (Job, bool) {
 	return j, ok
 }
 
+// HasActiveJob reports whether PR number has an in-flight (IsActive) job. Such a job
+// keeps the PR out of the merge queue (EligibleEnqueue) as well as from a second job: a
+// running or pushing job is about to move the head, and one waiting on the user
+// (needs_input / ready_review) may hold work in the worktree that is not pushed yet.
+func (s *JobStore) HasActiveJob(number int) bool {
+	j, ok := s.Get(number)
+	return ok && j.IsActive()
+}
+
 // Put upserts a job (stamping UpdatedAt). A live job record supersedes any
 // auto-cleared memo for the PR.
 func (s *JobStore) Put(j Job) {

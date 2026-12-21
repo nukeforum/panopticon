@@ -30,7 +30,7 @@ func (m *Model) autoEnqueue() []tea.Cmd {
 		_ = m.app.SaveQueue(m.queue)
 	}
 	var cmds []tea.Cmd
-	for _, c := range m.app.EligibleEnqueue(m.cached, m.queue, m.holds.HeldSet(), queueNow()) {
+	for _, c := range m.app.EligibleEnqueue(m.cached, m.queue, m.jobs, m.holds.HeldSet(), queueNow()) {
 		if m.enqueuing[c.Number] {
 			continue
 		}
