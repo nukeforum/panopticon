@@ -202,3 +202,23 @@ func TestJobsTabShowsWaitingOn(t *testing.T) {
 		t.Errorf("shows more than the selected row's first entries:\n%s", side)
 	}
 }
+
+// TestJobsTabShowsWaitingOnLive: a stalled job with a live session lists it too.
+func TestJobsTabShowsWaitingOnLive(t *testing.T) {
+	a, _ := seedMuxApp(t, "sleep 30")
+	a.Color = false
+	m := NewModel(a, 0, 600)
+	m.width, m.height = 160, 40
+	m.activeTab = tabJobs
+	addMuxJob(t, &m, 12, core.JobNeedsInput)
+	for _, s := range m.muxSessions {
+		defer s.close()
+	}
+	j, _ := m.jobs.Get(12)
+	j.Kind, j.WaitingOn = "stalled", []core.WaitingOn{{Who: "alice", What: "approve"}}
+	m.jobs.Put(j)
+	m.muxSel, m.muxFocused = 0, 0
+	if side := strings.Join(m.muxSidePanel(80), "\n"); !strings.Contains(side, "↳ alice - approve") {
+		t.Errorf("live row lacks its waiting-on line:\n%s", side)
+	}
+}
