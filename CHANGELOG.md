@@ -9,6 +9,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## 2026-12-21
 
 ### Added
+- ATC: Xcode builds and simulators. A build run through `xcodebuild`
+  (also `tuist build|test|cache`, `swift build|test|run`, `fastlane <lane>`,
+  however launched) takes a build slot and leases its worktree, sharing the
+  limit and the line with Gradle builds. A simulator is leased by its
+  identifier like an emulator: `simctl` verbs that change it and tests run
+  through `xcodebuild` need the lease, looking does not, and a command that
+  drives one without naming it is refused while several are booted.
+  `panopticon atc emulators` lists booted simulators too, and `atc builds`
+  splits times by what built. Settings: `builds.xcode.*`,
+  `devices.simulator_list`; nothing runs on a machine without Xcode (a996e1f).
 - Stall blockers: each stalled PR now lists what holds it, one entry per
   thing that has to happen, with who must act, what they must do, since when,
   the thread or review it concerns, and whether an agent session could do it
