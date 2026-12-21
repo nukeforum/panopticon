@@ -9,6 +9,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## 2026-12-21
 
 ### Fixed
+- Merge queue: auto-queue no longer adds a PR that has an active job
+  (`queued`, `running`, `pushing`, `needs_input` or `ready_review`). Such a
+  job may move the head or hold commits that are not pushed, so the queue
+  could merge the PR without them. The PR is queued once the job ends or is
+  cleared; meanwhile its row shows `🟢` and the job's tag, not `🚂`.
+  (`1d91eb8`)
 - ATC: the lease of a worktree whose folder is gone is forgotten by the
   reclaim pass (`lease-forgotten`), so removed worktrees no longer stay on
   the board as free rows for good. Held leases, leases with a line and
