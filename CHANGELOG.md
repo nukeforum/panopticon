@@ -45,6 +45,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   emulator leases are left. (`0290eb2`)
 
 ### Changed
+- ATC: the folder-size ledger no longer waits for ever for a moment with no
+  build. Once a measurement is an eighth of `disk.ledger_seconds` (three
+  hours) past due it is taken with builds running, so a machine that always
+  has a build running still learns where its space went (1faf954).
 - Tracker: the SELF PRs panel title counts its rows, `▾ SELF PRs (3)`, and
   shows `(0)` when there are none. (`adf705b`)
 
