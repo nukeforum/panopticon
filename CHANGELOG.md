@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 2026-12-21
 
+### Fixed
+- ATC: the lease of a worktree whose folder is gone is forgotten by the
+  reclaim pass (`lease-forgotten`), so removed worktrees no longer stay on
+  the board as free rows for good. Held leases, leases with a line and
+  emulator leases are left. (`0290eb2`)
+
 ### Changed
 - Tracker: the SELF PRs panel title counts its rows, `▾ SELF PRs (3)`, and
   shows `(0)` when there are none. (`adf705b`)
