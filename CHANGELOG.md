@@ -9,6 +9,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## 2026-12-21
 
 ### Added
+- Stall blockers: each stalled PR now lists what holds it, one entry per
+  thing that has to happen, with who must act, what they must do, since when,
+  the thread or review it concerns, and whether an agent session could do it
+  now (`actionable`, `draft` for a post that needs the user's OK). Threads are
+  addressed, moot (their file left the diff), needs a fix, needs a reply, or a
+  Danger CODEOWNERS ask. A reply under the author's account is the ask, never
+  the owner's ack. Approvals follow GitHub's review decision, and the count
+  includes stale approvals and bots (GitHub counts coderabbitai's). A required
+  reviewer team is named when the PR changes its paths, from the default
+  branch's ruleset. CodeRabbit's change request becomes `review`, `full
+  review` or `resume`, or a wait when you already asked. Danger's FUE2 and
+  line-count reports go to who clears them (a table in `stallblockers.go`),
+  and claude[bot] is always the user's call. A stacked PR names its base PR.
+  The blockers are in `stalled.json`, the SELF row's amber line (`stalled
+  [agent can act]: who - what; …`), `panopticon stalled` and the stall ticket
+  body. Detection, reasons and ticket filing are unchanged, and nothing writes
+  to GitHub. The bodies the blockers read come from a second query, only for
+  the stalled PRs, so a gather stays near its old size (about 1.8 MB instead
+  of 7.4 MB at 103 PRs with 4 stalled); if that read fails, the verdicts stand
+  without blockers and the error shows on the status line. (`8c54a0b`,
+  `af6a5f0`)
 - Holds from the command line: `panopticon hold <pr>...` and
   `panopticon unhold <pr>...` set and clear the same holds as `h`, and
   `panopticon holds` lists them, so an agent can keep a PR out of jobs and
