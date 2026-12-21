@@ -79,6 +79,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   so it no longer overwrites holds set from outside. (`859a521`)
 
 ### Fixed
+- ATC: `xcodebuild -find <tool>`, which `xcrun` runs for every tool it looks
+  up, was counted as a running Xcode build: dozens at once took the build
+  slots for some seconds and were logged as finished builds (57786d1).
 - ATC: a command that names a worktree from the home folder (`cd
   ~/projs/worktrees/x && …`, `$HOME/…`, `${HOME}/…`) is now in that worktree.
   Such commands, which is how a sub-agent usually works since its shell stays
