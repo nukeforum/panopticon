@@ -70,13 +70,13 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 	if began.IsZero() {
 		began = time.Now()
 	}
-	isGradle := false
+	isBuild := false
 	var session string
 	defer func() {
 		// Out of time is not a reason to let a build through: Claude Code would run it.
 		e.lockBy = time.Time{}
 		var slow slowError
-		if isGradle && errors.As(err, &slow) {
+		if isBuild && errors.As(err, &slow) {
 			output, err = e.undecided(session, slow), nil
 		}
 	}()
@@ -106,22 +106,24 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 		command = stripHeredocs(call.ToolInput.Command)
 		cwd = call.Cwd + "/"
 		var wrapper string
-		isGradle, wrapper = e.runsGradle(command, cwd)
+		isBuild, wrapper = e.runsGradle(command, cwd)
+		xcode := !isBuild && e.runsXcode(command, cwd)
+		isBuild = isBuild || xcode
 		gitWrite := gitWriteRE.MatchString(command)
 		// A wrapper script usually names its worktree itself (`cd <worktree>`), not on the command line.
-		if isGradle || gitWrite {
+		if isBuild || gitWrite {
 			if targets = e.worktreeKeys(command); targets.empty() {
 				if targets = e.worktreeKeys(wrapper); targets.empty() {
 					targets = e.worktreeKeys(cwd)
 				}
 			}
 		}
-		if isGradle && e.Builds.HookDeadlineSeconds > 0 {
+		if isBuild && e.Builds.HookDeadlineSeconds > 0 {
 			e.lockBy = began.Add(time.Duration(e.Builds.HookDeadlineSeconds * float64(time.Second)))
 		}
 		// A command can name the folder its wrapper is kept in. The build runs, and holds
 		// its slot, in the worktree the wrapper changes into.
-		if isGradle {
+		if isBuild {
 			var key string
 			if key, buildsIn = e.wrapperWorktree(wrapper); buildsIn != "" && !targets.has(key) {
 				targets.set(key, buildsIn)
@@ -148,6 +150,29 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				}
 			}
 		}
+		// Simulators, the same way: the ones the command names are leased when it drives
+		// them, and one that drives without naming any lands on whatever is booted.
+		simulators, simDriving, simWatching, simUnscoped := e.simulatorTargets(command)
+		if len(simulators) > 0 && e.patterns.deviceTool.MatchString(command) {
+			simDriving = true
+		}
+		if simUnscoped {
+			booted := e.bootedSimulators()
+			if len(booted) > 1 {
+				must(e.logEvent("deny", F("worktree", "all-simulators"), F("session", e.sessionName(session)), F("holder", "-"), F("what", "driving a simulator it does not name")))
+				return hookOutput(e.unscopedSimulator(booted), nil), nil
+			}
+			for _, simulator := range booted {
+				simulators[simulator] = true
+			}
+		}
+		for _, simulator := range sortedKeys(simulators) {
+			if simDriving && !targets.has(simulator) {
+				targets.set(simulator, "")
+			}
+			serials[simulator] = true
+		}
+		watching = watching || simWatching
 		plugged = e.consult(call.Session, command, cwd)
 		if plugged.deny != "" {
 			must(e.logEvent("deny", F("worktree", "plugin:"+plugged.denier), F("session", e.sessionName(session)),
@@ -158,17 +183,21 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 			if !targets.has(key) {
 				targets.set(key, plugged.targets.dirs[key])
 			}
-			if isSerial(key) {
+			if isDevice(key) {
 				serials[key] = true
 			}
 		}
 		switch {
-		case isGradle:
+		case xcode:
+			what = "an Xcode build"
+		case isBuild:
 			what = "a Gradle build"
 		case gitWrite:
 			what = "a git state change"
-		case !driving && plugged.what != "":
+		case !driving && !simDriving && plugged.what != "":
 			what = plugged.what
+		case simDriving && !driving:
+			what = "driving the simulator"
 		default:
 			what = "driving the emulator"
 		}
@@ -176,7 +205,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 		return "", nil
 	}
 
-	if targets.empty() && !(len(serials) > 0 && watching) && !e.queuedAnywhere(session) && !isGradle {
+	if targets.empty() && !(len(serials) > 0 && watching) && !e.queuedAnywhere(session) && !isBuild {
 		return hookOutput("", plugged.notes), nil
 	}
 
@@ -221,14 +250,14 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 			case holder == nil && len(queue) > 0 && has(queue[0], "offered") && !kin(str(queue[0], "session"), session):
 				b.log("deny", F("worktree", key), F("session", me), F("holder", "reserved:"+str(queue[0], "name")), F("what", what))
 				denials = append(denials, b.queuedDenial(key, session, what))
-			case isGradle && b.building(directory):
+			case isBuild && b.building(directory):
 				running := b.running()[b.buildAt[directory]]
 				holderName := "unknown session"
 				if holder != nil {
 					holderName = str(holder, "name")
 				}
 				b.log("deny-build", F("worktree", key), F("session", me), F("holder", holderName), F("pid", running.pid))
-				denials = append(denials, fmt.Sprintf("ATC: a Gradle build is already running in worktree '%s' (pid %s, "+
+				denials = append(denials, fmt.Sprintf("ATC: a build is already running in worktree '%s' (pid %s, "+
 					"running %s). Two builds in one worktree corrupt each other. Wait for it to finish, then retry; do not "+
 					"kill it unless it is your own.", key, running.pid, running.elapsed))
 			}
@@ -255,7 +284,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				}
 				// An emulator taken by a Gradle install/connected test stays held while that build runs.
 				dir := directory
-				if dir == "" && isGradle {
+				if dir == "" && isBuild {
 					dir = targets.firstDir()
 				}
 				lease := Dict{"session": session, "name": me, "last_seen": b.now, "dir": nil}
@@ -304,7 +333,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				must(e.saveHealth(health))
 			}
 
-			if hold := e.disk().Hold; isGradle && hold != "" {
+			if hold := e.disk().Hold; isBuild && hold != "" {
 				b.log("deny-build", F("worktree", "disk"), F("session", me), F("why", "disk"), F("what", what))
 				advice := "tell the user, who decides what is removed (`" + e.Command + " cleanup` shows what the clean-up would remove)."
 				if e.cleaning() != 0 {
@@ -313,7 +342,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				}
 				denials = append(denials, "ATC: "+hold+" Your build was not started. Do not delete anything yourself to make "+
 					"room, and do not retry in a loop: "+advice+" Work that needs no build can go on.")
-			} else if isGradle {
+			} else if isBuild {
 				buildDir := buildsIn
 				if buildDir == "" {
 					buildDir = targets.firstDir()
@@ -360,7 +389,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 			}
 		}
 
-		granted := isGradle && len(denials) == 0
+		granted := isBuild && len(denials) == 0
 		for _, note := range b.turnNotes(session) {
 			aboutTarget := false
 			for _, key := range targets.keys {

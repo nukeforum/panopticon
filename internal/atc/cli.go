@@ -16,10 +16,10 @@ import (
 const Usage = `Air traffic control for concurrent Claude Code sessions on one machine.
 
 usage: panopticon atc [status]                      the board: builds, leases and queues
-       panopticon atc emulators                     which emulators are free, and which roster ones are down
+       panopticon atc emulators                     which emulators and simulators are free, and which roster ones are down
        panopticon atc wait <ticket>                 block until the ticket's turn comes (exit 0) or the ticket has left the line (exit 1); run it alone in the background, never polled with pgrep
        panopticon atc leave <ticket>                give up a place in line
-       panopticon atc release <key>                 give up a worktree or emulator
+       panopticon atc release <key>                 give up a worktree, emulator or simulator
        panopticon atc seed <key> <session-name>     record a lease for a live session
        panopticon atc limit [N]                     show or set the build limit (1 or more)
        panopticon atc builds [HOURS]                how long builds have taken, and how often a slot stood empty (default: the last 24 hours)
@@ -360,13 +360,16 @@ func (e *Env) Status(out io.Writer) (err error) {
 	})
 }
 
-// Emulators prints which attached emulators are free, and the roster emulators that are down.
+// Emulators prints which attached emulators and booted simulators are free, and the
+// roster emulators that are down.
 func (e *Env) Emulators(out io.Writer) (err error) {
 	defer catch(&err)
 	return e.locked(func() error {
 		b := e.newBoard()
 		devices, err := e.attachedDevices()
 		must(err)
+		emulators := devices
+		devices = append(devices[:len(devices):len(devices)], e.bootedSimulators()...)
 		for _, serial := range devices {
 			holder, queue := b.held(serial), b.queue(serial)
 			state := "free"
@@ -382,7 +385,7 @@ func (e *Env) Emulators(out io.Writer) (err error) {
 			fmt.Fprintf(out, "%s  %s%s\n", serial, state, waiting)
 		}
 		attached := map[string]bool{}
-		for _, serial := range devices {
+		for _, serial := range emulators {
 			attached[serial] = true
 		}
 		for _, down := range e.rosterViews(attached, b.now) {

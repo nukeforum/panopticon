@@ -18,8 +18,9 @@ import (
 type watchedBuild struct {
 	Dir     string  `json:"dir"`
 	Tasks   string  `json:"tasks"`
-	Started float64 `json:"started"` // from the process's own elapsed time when first seen
-	Seen    float64 `json:"seen"`    // when it was last seen running
+	Tool    string  `json:"tool,omitempty"` // the program of an Xcode build; "" for Gradle
+	Started float64 `json:"started"`        // from the process's own elapsed time when first seen
+	Seen    float64 `json:"seen"`           // when it was last seen running
 	// Peers and Sightings give the mean number of builds running while this one ran.
 	Peers     int `json:"peers"`
 	Sightings int `json:"sightings"`
@@ -64,8 +65,12 @@ func (e *Env) BuildWatch() error {
 	finish := func(pid string) error {
 		was := watched[pid]
 		delete(watched, pid)
-		return e.logEvent("build-finished", F("dir", was.Dir), F("seconds", int(math.Round(was.Seen-was.Started))),
-			F("with", round1(float64(was.Peers)/float64(was.Sightings))), F("tasks", was.Tasks))
+		fields := []field{F("dir", was.Dir), F("seconds", int(math.Round(was.Seen-was.Started))),
+			F("with", round1(float64(was.Peers)/float64(was.Sightings))), F("tasks", was.Tasks)}
+		if was.Tool != "" {
+			fields = append(fields, F("tool", was.Tool))
+		}
+		return e.logEvent("build-finished", fields...)
 	}
 	running := map[string]bool{}
 	for _, b := range builds {
@@ -80,7 +85,7 @@ func (e *Env) BuildWatch() error {
 			if err != nil {
 				return err
 			}
-			watched[b.pid] = &watchedBuild{Dir: b.dir, Tasks: firstRunes(b.tasks, maxTasks), Started: now - elapsed}
+			watched[b.pid] = &watchedBuild{Dir: b.dir, Tasks: firstRunes(b.tasks, maxTasks), Tool: b.tool, Started: now - elapsed}
 		}
 		seen := watched[b.pid]
 		seen.Seen, seen.Peers, seen.Sightings = now, seen.Peers+len(builds), seen.Sightings+1
@@ -105,6 +110,7 @@ func (e *Env) BuildWatch() error {
 // finishedBuild is one `build-finished` event.
 type finishedBuild struct {
 	dir, tasks string
+	tool       string // "" for Gradle
 	seconds    float64
 	with       float64
 }
@@ -125,9 +131,19 @@ func (e *Env) finishedBuilds(window float64) []finishedBuild {
 		b.dir, _ = r.d["dir"].(string)
 		b.tasks, _ = r.d["tasks"].(string)
 		b.with, _ = r.d["with"].(float64)
+		b.tool, _ = r.d["tool"].(string)
 		finished = append(finished, b)
 	}
 	return finished
+}
+
+func sortedTools(by map[string][]float64) []string {
+	tools := make([]string, 0, len(by))
+	for tool := range by {
+		tools = append(tools, tool)
+	}
+	sort.Strings(tools)
+	return tools
 }
 
 // span is a length of time for a report: 45s, 4m10s, 1h02m.
@@ -229,6 +245,28 @@ func (e *Env) BuildReport(out io.Writer, hours float64) error {
 			sort.Float64s(sorted)
 			fmt.Fprintf(out, "    %d at once: %d build(s), average %s, median %s\n",
 				peers, len(sorted), span(sum/float64(len(sorted))), span(nearestRank(sorted, 0.5)))
+		}
+		// By what built, once more than Gradle has: the two take very different times.
+		by := map[string][]float64{}
+		for _, b := range finished {
+			tool := b.tool
+			if tool == "" {
+				tool = "gradle"
+			}
+			by[tool] = append(by[tool], b.seconds)
+		}
+		if len(by) > 1 {
+			fmt.Fprintln(out, "  by what built:")
+			for _, tool := range sortedTools(by) {
+				sorted := append([]float64(nil), by[tool]...)
+				sort.Float64s(sorted)
+				sum := 0.0
+				for _, seconds := range sorted {
+					sum += seconds
+				}
+				fmt.Fprintf(out, "    %s: %d build(s), average %s, median %s\n",
+					tool, len(sorted), span(sum/float64(len(sorted))), span(nearestRank(sorted, 0.5)))
+			}
 		}
 	}
 	use := slotUseOver(e, window)

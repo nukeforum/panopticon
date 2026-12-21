@@ -60,6 +60,17 @@ type Settings struct {
 		// is refused. Claude Code runs a command whose hook has not answered by the hook's
 		// own timeout, so this must be shorter than that. 0 for no deadline.
 		HookDeadlineSeconds float64 `json:"hook_deadline_seconds"`
+		// Xcode: builds run through xcodebuild, which share the slots with Gradle's
+		// (xcode.go). BuildPatterns are matched from the start of an invocation written as
+		// `<command> <arguments>`, after a launcher (xcrun, bundle exec) is taken off; one
+		// that also matches a SkipPattern only asks a question or fetches, and is not a
+		// build. ProcessPattern matches the program name of a running build. With no
+		// BuildPatterns none of it is looked for.
+		Xcode struct {
+			BuildPatterns  []string `json:"build_patterns"`
+			SkipPatterns   []string `json:"skip_patterns"`
+			ProcessPattern string   `json:"process_pattern"`
+		} `json:"xcode"`
 	} `json:"builds"`
 	Devices struct {
 		// RunDirectory names a folder, under a worktree root, that holds one run directory
@@ -99,6 +110,10 @@ type Settings struct {
 		// it, or when no running emulator is free. 0: never shut down for being idle.
 		IdleSeconds       float64 `json:"idle_seconds"`
 		BoostMaxOvertakes int     `json:"boost_max_overtakes"`
+		// SimulatorList is the command that lists the booted simulators, one a line with
+		// its identifier and `(Booted)`. A simulator is leased like an emulator, by its
+		// identifier (xcode.go). Empty, or a command that does not answer: none are listed.
+		SimulatorList []string `json:"simulator_list"`
 	} `json:"devices"`
 	Recycle struct {
 		FootprintMB   float64 `json:"footprint_mb"`
@@ -260,6 +275,16 @@ func DefaultSettings() Settings {
 	s.Builds.GrantGapSeconds = 30
 	s.Builds.WatchSeconds = 10
 	s.Builds.HookDeadlineSeconds = 20
+	s.Builds.Xcode.BuildPatterns = []string{`xcodebuild\b`, `tuist\s+(?:build|test|cache)\b`, `swift\s+(?:build|test|run)\b`, `fastlane\s+\w`}
+	s.Builds.Xcode.SkipPatterns = []string{
+		`xcodebuild\b.*\s-(?:version|list|showsdks|showBuildSettings|showdestinations|showTestPlans|help|usage|license` +
+			`|checkFirstLaunchStatus|runFirstLaunch|downloadPlatform|downloadAllPlatforms|importPlatform|resolvePackageDependencies` +
+			`|exportArchive|exportLocalizations|importLocalizations|create-xcframework)(?:\s|$)`,
+		`fastlane\s+(?:match|cert|sigh|pem|pilot|deliver|supply|produce|precheck|frameit|lanes|list|actions?|env|init|docs|help` +
+			`|new_action|add_plugin|install_plugins|update_plugins|update_fastlane|search_plugins|enable_auto_complete)(?:\s|$)`,
+	}
+	s.Builds.Xcode.ProcessPattern = `^(?:xcodebuild|swift-build)$`
+	s.Devices.SimulatorList = []string{"xcrun", "simctl", "list", "devices", "booted"}
 	s.Devices.ParkedLeaseSeconds = 5 * 60
 	s.Devices.RosterGraceSeconds = 2 * 60
 	s.Devices.ClaimSeconds = 2 * 60

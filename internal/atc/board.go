@@ -260,7 +260,7 @@ func namedEmulators(entry Dict) map[string]bool {
 func (b *Board) buildEmulators(entry Dict) map[string]bool {
 	found := namedEmulators(entry)
 	for key, line := range b.queues.lines {
-		if !isSerial(key) {
+		if !isDevice(key) {
 			continue
 		}
 		for _, other := range line {
@@ -389,7 +389,7 @@ func (b *Board) waitingForBuild(session string) bool {
 // one the build's command named. The holder left it set up for that build, so it stays
 // theirs for as long as the build waits or has a slot reserved, however long that is (#69).
 func (b *Board) keptForBuild(key string, lease Dict) bool {
-	if !isSerial(key) {
+	if !isDevice(key) {
 		return false
 	}
 	for _, line := range BuildQueues {
@@ -406,7 +406,7 @@ func (b *Board) keptForBuild(key string, lease Dict) bool {
 // parked reports whether key is an emulator whose holder is waiting, unreserved, in a build line.
 // held looks at keptForBuild first, so an emulator kept for the waiting build is never parked.
 func (b *Board) parked(key string, lease Dict) bool {
-	return isSerial(key) && b.waitingForBuild(str(lease, "session"))
+	return isDevice(key) && b.waitingForBuild(str(lease, "session"))
 }
 
 // queue is the live line for key, with the head's reservation started or expired as due.
@@ -423,7 +423,7 @@ func (b *Board) queue(key string) []Dict {
 		for _, entry := range queue {
 			delete(entry, "offered")
 		}
-	case isSerial(key):
+	case isDevice(key):
 		queue = b.offerEmulator(key, queue)
 	default:
 		for len(queue) > 0 && b.now-numOr(queue[0], "offered", b.now) >= b.e.Queues.OfferSeconds {
@@ -571,7 +571,7 @@ func (b *Board) save() {
 
 // claimSeconds is how long a session has to take its turn at key once it is offered.
 func (e *Env) claimSeconds(key string) float64 {
-	if isSerial(key) {
+	if isDevice(key) {
 		return e.Devices.ClaimSeconds
 	}
 	return e.Queues.OfferSeconds

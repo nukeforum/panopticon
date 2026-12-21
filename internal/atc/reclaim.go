@@ -422,7 +422,7 @@ func (e *Env) reclaimLeases(out io.Writer, _ Snapshot, _ *reclaimState) (err err
 		var gone []string
 		for key, lease := range b.leases {
 			dir := str(lease, "dir")
-			if dir == "" || key == BuildSlot || key == LaneSlot || isSerial(key) || b.held(key) != nil || len(b.queue(key)) > 0 {
+			if dir == "" || key == BuildSlot || key == LaneSlot || isDevice(key) || b.held(key) != nil || len(b.queue(key)) > 0 {
 				continue
 			}
 			if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {

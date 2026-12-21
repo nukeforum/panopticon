@@ -46,6 +46,11 @@ type machine struct {
 	onStart func(argv []string)
 	onSleep func() // called after each Sleep
 	onList  func() // called once `adb devices` has its answer, before it is returned
+	// Xcode: the folder each process in procs works in, by its place there; nil when the
+	// folders cannot be read. sims: the booted simulators; noSims: simctl does not answer.
+	folders map[int]string
+	sims    []string
+	noSims  bool
 }
 
 func (w *machine) DiskSpace(string) (free, total uint64) {
@@ -179,6 +184,30 @@ func (w *machine) run(_ time.Duration, argv ...string) (string, error) {
 		return fmt.Sprintf("    cpu\n us sy id\n  1  2 97\n 10 20 %v\n", w.idle), nil
 	case "sysctl":
 		return "{ 3.50 2.00 1.00 }\n", nil
+	}
+	if strings.Join(argv, " ") == "xcrun simctl list devices booted" {
+		if w.noSims {
+			return "", fmt.Errorf("xcrun: error: unable to find utility \"simctl\"")
+		}
+		out := "== Devices ==\n-- iOS 27.3 --\n"
+		for _, simulator := range w.sims {
+			out += "    iPhone (" + simulator + ") (Booted) \n"
+		}
+		return out, nil
+	}
+	if argv[0] == "lsof" && len(argv) > 2 && argv[len(argv)-2] == "-p" {
+		if w.folders == nil {
+			return "", fmt.Errorf("lsof: no such process")
+		}
+		out := ""
+		for _, pid := range strings.Split(argv[len(argv)-1], ",") {
+			var at int
+			fmt.Sscan(pid, &at)
+			if folder, ok := w.folders[at-7000]; ok {
+				out += "p" + pid + "\nfcwd\nn" + folder + "\n"
+			}
+		}
+		return out, nil
 	}
 	switch argv[0] {
 	case "lsof":

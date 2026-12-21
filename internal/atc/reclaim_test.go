@@ -261,6 +261,7 @@ func TestReclaimForgetsLeasesOfWorktreesThatAreGone(t *testing.T) {
 	leases["lined"]["last_seen"] = w.now - e.Workspaces.LeaseSeconds - 1
 	leases["emulator-5554"]["dir"] = gone // as when a build in that worktree installed on it
 	leases["no-folder-on-record"] = Dict{"session": "sess-1", "name": "s1", "last_seen": 1.0, "dir": nil}
+	leases[simA] = Dict{"session": "sess-1", "name": "s1", "last_seen": 1.0, "dir": gone} // a simulator, the same way
 	if err := e.saveLeases(leases); err != nil {
 		t.Fatal(err)
 	}
@@ -281,9 +282,9 @@ func TestReclaimForgetsLeasesOfWorktreesThatAreGone(t *testing.T) {
 		!strings.Contains(events(t, e), `"event": "lease-forgotten", "worktree": "gone"`) {
 		t.Errorf("a lapsed lease whose folder is gone is forgotten, said and logged:\n%s\n%v\n%s", out, left, events(t, e))
 	}
-	for _, key := range []string{"standing", "held", "lined", "emulator-5554", "no-folder-on-record"} {
+	for _, key := range []string{"standing", "held", "lined", "emulator-5554", simA, "no-folder-on-record"} {
 		if _, kept := left[key]; !kept {
-			t.Errorf("%s is kept: its folder stands, it is held or has a line, it is an emulator, or its folder is not on record", key)
+			t.Errorf("%s is kept: its folder stands, it is held or has a line, it is an emulator or a simulator, or its folder is not on record", key)
 		}
 	}
 	if again := reclaim(t, e); strings.Contains(again, "forgot") {

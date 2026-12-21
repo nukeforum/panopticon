@@ -9,9 +9,10 @@ import (
 	"time"
 )
 
-// What a command touches: is it a build (Gradle), which worktree does it change (git
-// worktrees), which device does it drive (Android emulators). These three are the
-// adapters; the board and the hook know only their answers.
+// What a command touches: is it a build (Gradle here, Xcode in xcode.go), which worktree
+// does it change (git worktrees), which device does it drive (Android emulators here,
+// simulators in xcode.go). These are the adapters; the board and the hook know only
+// their answers.
 
 var (
 	scriptRunsGradleRE = regexp.MustCompile(`(?m)(?:^|[\s;&|(/])gradlew?\s`)
@@ -66,6 +67,11 @@ type patterns struct {
 	deviceTool   *regexp.Regexp
 	enteredRun   *regexp.Regexp   // nil without a run directory
 	plugins      []*regexp.Regexp // one per configured plugin
+	// Xcode builds (xcode.go): invocations that build, those among them that do not, and
+	// the processes a running build shows as. None: Xcode builds are not looked for.
+	xcodeBuild   []*regexp.Regexp
+	xcodeSkip    []*regexp.Regexp
+	xcodeProcess *regexp.Regexp
 }
 
 func compilePatterns(e *Env) (*patterns, error) {
@@ -106,6 +112,25 @@ func compilePatterns(e *Env) (*patterns, error) {
 	}
 	if p.plugins, err = compilePlugins(e.Plugins); err != nil {
 		return nil, err
+	}
+	// Matched against a whole invocation from its start, as the command pattern is.
+	for _, list := range []struct {
+		name     string
+		patterns []string
+		into     *[]*regexp.Regexp
+	}{{"build_patterns", e.Builds.Xcode.BuildPatterns, &p.xcodeBuild}, {"skip_patterns", e.Builds.Xcode.SkipPatterns, &p.xcodeSkip}} {
+		for _, pattern := range list.patterns {
+			compiled, err := regexp.Compile(`^(?:` + pattern + `)`)
+			if err != nil {
+				return nil, fmt.Errorf("builds.xcode.%s: %w", list.name, err)
+			}
+			*list.into = append(*list.into, compiled)
+		}
+	}
+	if pattern := e.Builds.Xcode.ProcessPattern; pattern != "" && len(p.xcodeBuild) > 0 {
+		if p.xcodeProcess, err = regexp.Compile(pattern); err != nil {
+			return nil, fmt.Errorf("builds.xcode.process_pattern: %w", err)
+		}
 	}
 	return p, nil
 }
@@ -275,16 +300,17 @@ func (e *Env) moduleBuild(command, cwd string) bool {
 	return found
 }
 
-// build is one Gradle client now running.
+// build is one build now running: a Gradle client, or an Xcode build (xcode.go).
 type build struct {
 	dir     string
 	pid     string
 	elapsed string
-	tasks   string // what follows the wrapper jar on its command line
+	tasks   string // what follows the wrapper jar on its command line; an Xcode build's whole invocation
+	tool    string // the program of an Xcode build; "" for Gradle
 }
 
-// runningBuilds lists the Gradle clients now running, one per worktree directory, in
-// process-list order.
+// runningBuilds lists the builds now running, one per worktree directory: the Gradle
+// clients in process-list order, then the Xcode builds.
 func (e *Env) runningBuilds(timeout time.Duration) ([]build, error) {
 	out, err := e.Run(timeout, "ps", "-axo", "pid=,etime=,command=")
 	if err != nil {
@@ -306,7 +332,7 @@ func (e *Env) runningBuilds(timeout time.Duration) ([]build, error) {
 			builds = append(builds, b)
 		}
 	}
-	return builds, nil
+	return e.xcodeProcesses(out, builds, index), nil
 }
 
 // keyed is an insertion-ordered map from a resource key to its directory ("" for a
@@ -525,6 +551,8 @@ func kind(key string) string {
 		return "build slot"
 	case serialFullRE.MatchString(key):
 		return "emulator"
+	case isSimulator(key):
+		return "simulator"
 	}
 	return "worktree"
 }

@@ -479,7 +479,7 @@ function renderBuilds(d) {
       h("td", {class: "num mono"}, b.pid == null ? "–" : b.pid),
       h("td", {class: "num"}, b.pid == null ? "starting, granted " + dur(b.starting_s) + " ago" : b.elapsed_s != null ? dur(b.elapsed_s) : b.elapsed),
       h("td", null, b.holder ? [b.holder, b.holder_active ? null : h("span", {class: "muted"}, " (lease not active)")]
-        : h("span", {class: "muted"}, "no lease"))))) : empty("No Gradle builds running."));
+        : h("span", {class: "muted"}, "no lease"))))) : empty("No builds running."));
   $("bq-title").textContent = "Waiting for a general build slot (" + d.build_queue.length + ")";
   fill("build-queue", d.build_queue.length ? buildQueueTable(d.build_queue, true) : empty("General build queue is empty."));
   renderLane(d, lane);

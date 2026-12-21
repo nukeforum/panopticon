@@ -59,7 +59,7 @@ func (b *Board) lineStatus(key, session string) string {
 		for _, running := range b.running() {
 			dirs = append(dirs, running.dir)
 		}
-		return fmt.Sprintf("%d Gradle builds are running on this machine and the limit is %d (running in: %s). "+
+		return fmt.Sprintf("%d builds are running on this machine and the limit is %d (running in: %s). "+
 			"You are #%d of %d in line for a build slot%s",
 			len(dirs), b.e.buildLimit(), baseNames(dirs), position, len(queue), aheadOf(queue, position))
 	}
@@ -85,11 +85,12 @@ func (b *Board) queuedDenial(key, session, what string) string {
 	entry := b.enqueue(key, session)
 	ticket := str(entry, "ticket")
 	other, rule := "", ""
-	if kind(key) == "emulator" {
+	if isDevice(key) {
 		other = "(`" + e.Command + " emulators` lists free ones) "
-		rule = fmt.Sprintf(" A turn at an emulator is not a reservation: if you are still waiting for a build slot when it "+
+		rule = fmt.Sprintf(" A turn at %s is not a reservation: if you are still waiting for a build slot when it "+
 			"comes up, or do not start using it within %s, you move down %d places and the next session gets it; after %d missed "+
-			"turns you are out of the line. So have your APK built and your steps ready before your turn.",
+			"turns you are out of the line. So have your app built and your steps ready before your turn.",
+			map[bool]string{true: "a simulator", false: "an emulator"}[isSimulator(key)],
 			minutes(e.Devices.ClaimSeconds), e.Devices.BumpPlaces, e.Devices.MaxMisses)
 	}
 	return fmt.Sprintf("ATC: %s Your request (%s) was not run; you now hold ticket %s. To be told when it is your turn, "+

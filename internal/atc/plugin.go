@@ -103,13 +103,13 @@ func (e *Env) consult(session, command, cwd string) pluginVerdict {
 		}
 		for _, resource := range answer.Resources {
 			switch {
-			case isSerial(resource):
+			case isDevice(resource):
 				verdict.targets.set(resource, "")
 			default:
 				found := e.worktreeKeys(resource)
 				if found.empty() {
 					_ = e.logEvent("plugin-error", F("plugin", plugin.Name),
-						F("error", "not an emulator serial or a path in a worktree: "+resource))
+						F("error", "not an emulator serial, a simulator identifier or a path in a worktree: "+resource))
 				}
 				for _, key := range found.keys {
 					verdict.targets.set(key, found.dirs[key])

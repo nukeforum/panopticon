@@ -30,7 +30,8 @@ the worktree and build-limit rules apply to any repository.
 |---|---|
 | Worktree | One session at a time. The first session to write in a worktree (an edit, a git state change, a build) holds it; the lease lapses 30 minutes after that session's last write there, or at once when the session exits. A running build keeps the lease alive. Reads are never restricted. See [What counts as a write](#what-counts-as-a-write-in-a-worktree). |
 | Emulator | One session at a time may drive it (install, input, `am start`, UI automation). Reading from it (`logcat`, `dumpsys`) is not restricted. An emulator held by a session that is itself waiting for a build slot is given up after 5 minutes, unless the waiting build's command names that emulator: then it stays with the session until the build has run or left the line. |
-| Build slots | At most `builds.limit` Gradle builds run at once (default 4). One more slot is kept for builds that only name tasks in light modules (`:module:task`), so a quick module test does not wait behind full builds. |
+| Simulator | The same as an emulator, by its identifier: one session at a time may drive it (`simctl boot`, `install`, `launch`, `erase`…, or tests run through `xcodebuild`); looking at it is not restricted. See [Xcode builds and simulators](#xcode-builds-and-simulators). |
+| Build slots | At most `builds.limit` builds run at once (default 4), Gradle's and Xcode's together. One more slot is kept for builds that only name tasks in light modules (`:module:task`), so a quick module test does not wait behind full builds. |
 | Disk | Under `disk.critical_gb` free, no new build starts until a clean-up has run. The worktree of a merged pull request is removed once nothing uses it. See [Disk space](#disk-space). |
 | Pressure | Off unless `pressure.probes` is set. While a probe reads over its level (memory, swap), the service stops what is idle, one thing at a time, and never anything in use. See [Pressure](#pressure). |
 
@@ -50,7 +51,7 @@ for a ticket that is in no line (`stale waiter: …`).
 
 ### What counts as a write in a worktree
 
-An `Edit`, `Write` or `NotebookEdit` of a file in it; a Gradle build run there;
+An `Edit`, `Write` or `NotebookEdit` of a file in it; a Gradle or Xcode build run there;
 and a git command that changes the checkout or its branch: `commit`,
 `checkout`, `switch`, `rebase`, `merge`, `reset`, `stash`, `pull`, `push`,
 `cherry-pick`, `add`, `rm`, `mv`, `restore`, `clean`, `apply`, `am`, `revert`,
@@ -69,6 +70,47 @@ folder (`~/…`, `$HOME/…`, `${HOME}/…`, `"$HOME"/…`, `"${HOME}"/…`), or
 the one it is run in. A sub-agent's shell stays where its session started, so
 its commands usually name the worktree (`cd ~/<root>/<worktree> && git commit
 …`).
+
+### Xcode builds and simulators
+
+A build run through `xcodebuild` takes a build slot and leases its worktree as
+a Gradle build does, and the two share the one limit and the one line. What
+counts is a setting (`builds.xcode.build_patterns`): by default `xcodebuild`,
+`tuist build|test|cache`, `swift build|test|run` and `fastlane <lane>`,
+however they are launched (`xcrun`, `arch`, `bundle exec`, `mise exec --`,
+`tuist xcodebuild`, a shell script that runs one). An invocation that only
+asks or fetches is not a build (`builds.xcode.skip_patterns`: `-version`,
+`-list`, `-showBuildSettings`, `-resolvePackageDependencies`, `fastlane
+match`, …), nor is an `xcodebuild` whose only action is `clean`.
+
+A running build is a process whose program matches
+`builds.xcode.process_pattern` (`xcodebuild`, `swift-build`); the tools above
+all end in one. Its worktree is the one its working folder is in (read with
+`lsof`), since the command line does not say. Several such processes in one
+folder are one build. A build started from the Xcode app is not seen: it runs
+no such process.
+
+A simulator is leased by its identifier, in capitals as `simctl` prints it. A
+command drives one when it runs a `simctl` verb that changes it (`boot`,
+`shutdown`, `erase`, `install`, `uninstall`, `launch`, `terminate`, `openurl`,
+`push`, `privacy`, `location`, `spawn`, `io … recordVideo`, …), runs tests
+through `xcodebuild` (`test`, `test-without-building`), or matches
+`devices.tool_patterns` and names it. Everything else only looks (`list`,
+`bootstatus`, `get_app_container`, `listapps`, `io … screenshot`), and looking
+at a simulator a session holds keeps its lease alive. Building *for* a
+simulator (`xcodebuild build -destination …id=…`) does not drive it.
+
+A driving command that names no identifier (`booted`, `all`, a device name, a
+test with no `id=` in its destination) lands on whatever is booted, which
+`devices.simulator_list` lists. With one simulator booted that is the one
+leased; with several the command is refused and told to name one; with none
+there is nothing to protect. `panopticon atc emulators` lists the booted
+simulators with the emulators.
+
+The limit on emulators, the idle shut-down, the roster, memory restarts and
+pressure know only emulators: a simulator is never started or stopped by ATC.
+With no Xcode on the machine none of this runs: no command matches, no process
+matches, and the listing does not answer.
 
 ### Sub-agents
 
@@ -225,13 +267,17 @@ through and the services do not start; the event log says so once
 | `queues.offer_seconds` | 600 | How long a freed worktree or build slot is kept for the session first in line. |
 | `builds.limit` | 4 | Concurrent builds. `panopticon atc limit N`, the tuner and [pressure](#pressure) change the limit in force (`config.json`); this is only its starting value. |
 | `builds.command_pattern` | `^(gradlew\|gradle\|build\w*\.sh)$` | Basenames that are a build command. |
+| `builds.xcode.build_patterns` | `xcodebuild`, `tuist build\|test\|cache`, `swift build\|test\|run`, `fastlane <lane>` | Regular expressions for invocations that are an Xcode build, matched from the start of `<command> <arguments>` once a launcher is taken off. `[]` turns Xcode builds off. See [Xcode builds and simulators](#xcode-builds-and-simulators). |
+| `builds.xcode.skip_patterns` | questions and fetches | Invocations matching a build pattern that are not builds. |
+| `builds.xcode.process_pattern` | `^(?:xcodebuild\|swift-build)$` | The program name of a running Xcode build. `""`: none is looked for. |
 | `builds.lane_slots` | 1 | Slots kept for module builds. |
 | `builds.grant_pending_seconds`, `builds.grant_gap_seconds` | 60, 30 | How long a build let through holds its slot before its process shows up, and after its process has gone. One command can run several builds in a row (a script that builds a tool, then the app); without the gap the slot was offered to the next in line between two of them, and that session was then refused. A session starting its own next build does not wait the gap out. |
 | `builds.watch_seconds` | 10 | How often the service looks for builds that have ended, to record how long each ran. See [Build times](#build-times). 0 for never. |
 | `builds.hook_deadline_seconds` | 20 | A build the hook cannot judge within this long is refused and told to retry. Keep it under the hook's `timeout` in `settings.json`. 0 for no deadline. |
 | `builds.heavy_modules` | `[]` | Modules whose tasks do not qualify for the module-build slot. |
 | `devices.run_directory` | — | A folder under a root holding one sub-folder per emulator serial; working in `…/<run_directory>/emulator-5554` counts as using that emulator. |
-| `devices.tool_patterns` | `[]` | Regular expressions for commands, other than `adb`, that drive the emulator they name. |
+| `devices.tool_patterns` | `[]` | Regular expressions for commands, other than `adb` and `simctl`, that drive the emulator or simulator they name. |
+| `devices.simulator_list` | `["xcrun", "simctl", "list", "devices", "booted"]` | The command that lists the booted simulators. Point it at a particular Xcode's `simctl` when `xcrun` does not find one. `[]`: none are listed. |
 | `devices.parked_lease_seconds` | 300 | Lease length for an emulator whose holder is waiting for a build slot with a build that does not name it. |
 | `devices.claim_seconds`, `bump_places`, `max_misses` | 120, 2, 3 | The emulator line: time to take a turn, places lost for missing it, misses allowed. |
 | `devices.idle_boost_seconds`, `boost_max_overtakes` | 600, 2 | When a build waiting with an idle emulator moves up the build line, and how often any one build can be overtaken. |
@@ -600,7 +646,8 @@ on the roster stays down, as with the limit. Its data is kept.
 Every `builds.watch_seconds` the service notes the builds running. When one
 has gone it logs `build-finished`: the worktree, how long the build ran, the
 mean number of builds running while it did (`with`), and the start of its
-command line (`tasks`). The start comes from the process's own elapsed time,
+command line (`tasks`), and for an Xcode build its program (`tool`); with
+both kinds finished the report also splits the times by what built. The start comes from the process's own elapsed time,
 so a build already running when the service starts is timed in full. The end
 is when the build was last seen, so a time is short by up to one interval,
 and a build that starts and ends between two looks is not recorded. A look
@@ -830,6 +877,7 @@ env.go           Settings (atc.json) and their defaults; Env: settings + machine
 world.go         World: the seam to the clock, processes, signals, disk
 shell.go         reading a shell command: heredocs, quoting, command position, wrappers, scripts
 detect.go        what a command is: a build (and which kind), a git write, an emulator drive; running builds
+xcode.go         Xcode builds and simulators: which commands build, the running builds, which commands drive a simulator
 state.go         the state files, the event log, the lock
 board.go         Board: leases and queues loaded under the lock; who holds what; the lines and their rules
 messages.go      what a session is told

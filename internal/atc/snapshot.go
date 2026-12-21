@@ -18,7 +18,7 @@ type Waiter struct {
 	Waited   float64 // seconds in line
 }
 
-// BuildView is one running Gradle build.
+// BuildView is one running build.
 type BuildView struct {
 	Dir     string
 	Name    string // the worktree's folder name
@@ -122,6 +122,7 @@ func (e *Env) Snapshot() (snap Snapshot, err error) {
 	quiet := *e
 	quiet.Quiet = true
 	devices, _ := quiet.attachedDevices() // no adb, no emulators to show
+	devices = append(devices, quiet.bootedSimulators()...)
 	builds, err := quiet.runningBuilds(4 * time.Second)
 	if err != nil {
 		return snap, err
@@ -154,7 +155,7 @@ func (e *Env) Snapshot() (snap Snapshot, err error) {
 		}
 		health := quiet.loadHealth()
 		for _, key := range sortedKeys(keys) {
-			if !isSerial(key) {
+			if !isDevice(key) {
 				snap.Worktrees = append(snap.Worktrees, b.resource(key))
 				continue
 			}

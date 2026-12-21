@@ -662,7 +662,7 @@ func resourceKind(key string) string {
 		return "build"
 	case key == LaneSlot:
 		return "lane"
-	case isSerial(key):
+	case isDevice(key):
 		return "emu"
 	}
 	return "wt"

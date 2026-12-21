@@ -113,7 +113,7 @@ func (b *Board) queueView(key string, held bool) []Dict {
 	queue := copies(b.current(key))
 	switch {
 	case held:
-	case isSerial(key):
+	case isDevice(key):
 		queue = b.offerEmulator(key, queue)
 	default:
 		for len(queue) > 0 && b.now-numOr(queue[0], "offered", b.now) >= b.e.Queues.OfferSeconds {
