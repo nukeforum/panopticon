@@ -18,6 +18,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   so it no longer overwrites holds set from outside. (`859a521`)
 
 ### Fixed
+- ATC: a command that names a worktree from the home folder (`cd
+  ~/projs/worktrees/x && …`, `$HOME/…`, `${HOME}/…`) is now in that worktree.
+  Such commands, which is how a sub-agent usually works since its shell stays
+  where its session started, neither refreshed the lease nor were checked
+  against it, so a sub-agent's lease lapsed as soon as its build ended though
+  it had just committed, and another session took the worktree from the
+  session it was handed back to. (`7697329`)
+- ATC: `git push`, `git worktree remove` and `git worktree move` count as
+  writes in a worktree, so a session can no longer push the branch of a
+  worktree another session holds; `git --<option> <verb>` is read as `git
+  <verb>`. `git merge-base` is no longer mistaken for `git merge`. (`ab01d96`)
 - Merge queue: auto-queue no longer adds a PR that has an active job
   (`queued`, `running`, `pushing`, `needs_input` or `ready_review`). Such a
   job may move the head or hold commits that are not pushed, so the queue
