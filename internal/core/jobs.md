@@ -353,9 +353,9 @@ the stall verdicts the gather computes off the UI thread. `poll` starts no job.
   the user's instructions (rules #1–#4: never approve, dismiss or re-trigger
   claude[bot] without the user's OK), then reads the playbook **file**
   `$PANOPTICON_DIR/playbooks/stalled.md`; where the two differ the contract
-  wins. The binary embeds a default copy (`playbooks/stalled.md` in this
-  package), written there when a stalled job is dispatched and the file is
-  missing, never over yours. The contract also says: check `agentbus read
+  wins. The binary embeds the shipped playbook (`playbooks/stalled.md` in this
+  package) and [keeps the file current](#the-playbook-file) unless you edited
+  it. The contract also says: check `agentbus read
   --peek` before any GitHub write; report a due rebase, ci or feedback job
   instead of doing it; after asking CodeRabbit, wait up to `stallBotWait`
   (default 1h) for its reply and run at most `stallBotRounds` (default 3)
@@ -381,6 +381,24 @@ the stall verdicts the gather computes off the UI thread. `poll` starts no job.
 Settings, in `config.json` only (like `baseBranch`): `stallBotWait`, a Go
 duration (default `"1h"`), and `stallBotRounds` (default 3). An unusable value
 keeps panopticon from starting.
+
+### The playbook file
+
+When a stalled job is dispatched, `EnsureStalledPlaybook` writes the shipped
+playbook to `$PANOPTICON_DIR/playbooks/stalled.md` if there is no file, or if
+the one there is an unedited copy of an older version. The write is a rename,
+so a session reading the file sees one version or the other. A written copy
+starts with a comment line that holds the sha256 of the text below it: while
+the two match, nobody edited it. Editing the playbook in this package
+therefore needs no other step. The three versions shipped before copies had
+that line are recognized by their hash (`headerlessPlaybooks`).
+
+Any other file is yours and is never changed: an edited copy, an empty file, a
+symlink. `panopticon jobs` says so when yours wasn't edited from the shipped
+version, so newer rules may be missing from it. To update it, move it aside,
+let the next stalled job write the shipped one, and put your edits into that.
+A file that can't be read or replaced shows on the status line, and the job
+starts with what is there.
 
 ## Re-review of OTHERS PRs (`kind:"review"`)
 

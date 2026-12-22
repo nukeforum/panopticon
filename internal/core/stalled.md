@@ -240,10 +240,11 @@ thread asks for verification on a real device.
 
 Stage 2 acts on the blockers: a stalled PR with an actionable blocker gets a
 `stalled` job, an interactive session that follows the stalled-PR playbook
-(`$PANOPTICON_DIR/playbooks/stalled.md`), claims the PR's stall ticket while
-it runs, and comments its outcome there. A ticket another agent claimed keeps
-the PR from a job. The ticket's assignee is the only ticket field the jobs add
-to what the upkeep reads. See [jobs.md](jobs.md#stalled-prs-kindstalled).
+(`$PANOPTICON_DIR/playbooks/stalled.md`, [kept
+current](jobs.md#the-playbook-file) unless you edited it), claims the PR's
+stall ticket, if it has one, while it runs, and comments its outcome there. A
+ticket another agent claimed keeps the PR from a job. The ticket's assignee is
+the only ticket field the jobs add to what the upkeep reads. See [jobs.md](jobs.md#stalled-prs-kindstalled).
 
 ## Where it shows
 

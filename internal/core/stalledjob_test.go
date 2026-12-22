@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -363,32 +364,162 @@ func TestNoteStallOutcome(t *testing.T) {
 	}
 }
 
-// TestEnsureStalledPlaybook: the shipped playbook is written once and never over the
-// user's file.
+// TestEnsureStalledPlaybook: the shipped playbook is written when there is none and
+// replaces any unedited shipped copy; a file that is anything else stays as it is.
 func TestEnsureStalledPlaybook(t *testing.T) {
-	a := stubApp(t, "confirm")
-	p := a.StalledPlaybookPath()
-	if !strings.HasSuffix(p, "/playbooks/stalled.md") || !strings.HasPrefix(p, a.Dir) {
-		t.Fatalf("path %s", p)
-	}
-	if err := a.EnsureStalledPlaybook(); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(p)
-	if err != nil || !bytes.Equal(b, defaultStalledPlaybook) || len(b) == 0 {
-		t.Fatalf("written %d bytes, err %v", len(b), err)
-	}
-	if !bytes.Contains(b, []byte("When run as a panopticon `stalled` job")) {
+	want := shippedPlaybook(defaultStalledPlaybook)
+	if !bytes.Contains(want, []byte("When run as a panopticon `stalled` job")) {
 		t.Fatal("the embedded playbook isn't the stalled-PR playbook")
 	}
-	if err := os.WriteFile(p, []byte("my edits"), 0o644); err != nil {
+	old := shippedPlaybook([]byte("# an older playbook\n"))
+	type tc struct {
+		name   string
+		have   []byte // nil: no file
+		stays  bool
+		behind bool // StalledPlaybookBehind before the call
+	}
+	cases := []tc{
+		{name: "absent"},
+		{name: "current", have: want},
+		{name: "older copy", have: old},
+		{name: "edited current copy", have: append(bytes.Clone(want), "my edits"...), stays: true},
+		{name: "edited older copy", have: append(bytes.Clone(old), "my edits"...), stays: true, behind: true},
+		{name: "the user's own", have: []byte("my playbook"), stays: true, behind: true},
+		{name: "empty", have: []byte{}, stays: true, behind: true},
+	}
+	// The versions shipped before copies had a header, as they were written.
+	for _, c := range []string{"35fa503", "57786d1", "392cd3c"} {
+		b, err := os.ReadFile(filepath.Join("testdata", "playbooks", "stalled-"+c+".md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cases = append(cases, tc{name: c, have: b},
+			tc{name: c + " edited", have: append(bytes.Clone(b), '\n'), stays: true, behind: true})
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := stubApp(t, "confirm")
+			p := a.StalledPlaybookPath()
+			if c.have != nil {
+				writePlaybook(t, p, c.have)
+			}
+			if behind, err := a.StalledPlaybookBehind(); err != nil || behind != c.behind {
+				t.Errorf("behind %v, want %v (err %v)", behind, c.behind, err)
+			}
+			for range 2 { // the second call finds what the first left
+				if err := a.EnsureStalledPlaybook(); err != nil {
+					t.Fatal(err)
+				}
+				exp := want
+				if c.stays {
+					exp = c.have
+				}
+				if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, exp) {
+					t.Fatalf("got %d bytes, want %d (err %v)", len(got), len(exp), err)
+				}
+			}
+			if left, _ := os.ReadDir(filepath.Dir(p)); len(left) != 1 {
+				t.Errorf("left behind: %v", left)
+			}
+		})
+	}
+}
+
+func writePlaybook(t *testing.T, p string, b []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestEnsureStalledPlaybookErrors: a file that can't be read, or an old copy that can't
+// be replaced, is an error, and the file is still there as it was.
+func TestEnsureStalledPlaybookErrors(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores file modes")
+	}
+	old := shippedPlaybook([]byte("# an older playbook\n"))
+	for _, c := range []struct {
+		name string
+		lock func(p string) (path string, mode os.FileMode)
+	}{
+		{"unreadable file", func(p string) (string, os.FileMode) { return p, 0 }},
+		{"unwritable folder", func(p string) (string, os.FileMode) { return filepath.Dir(p), 0o555 }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := stubApp(t, "confirm")
+			p := a.StalledPlaybookPath()
+			writePlaybook(t, p, old)
+			locked, mode := c.lock(p)
+			if err := os.Chmod(locked, mode); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Chmod(locked, 0o755)
+			if err := a.EnsureStalledPlaybook(); !errors.Is(err, os.ErrPermission) {
+				t.Errorf("err %v, want a permission error", err)
+			}
+			if err := os.Chmod(locked, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, old) {
+				t.Errorf("file changed: %q (err %v)", got, err)
+			}
+		})
+	}
+}
+
+// TestEnsureStalledPlaybookKeepsSymlink: a symlink is the user's arrangement, even to an
+// old shipped copy: neither it nor its target changes.
+func TestEnsureStalledPlaybookKeepsSymlink(t *testing.T) {
+	a := stubApp(t, "confirm")
+	p := a.StalledPlaybookPath()
+	target := filepath.Join(t.TempDir(), "mine.md")
+	old := shippedPlaybook([]byte("# an older playbook\n"))
+	writePlaybook(t, target, old)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.EnsureStalledPlaybook(); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(p); string(b) != "my edits" {
-		t.Fatalf("user edits overwritten: %q", b)
+	if got, err := os.Readlink(p); err != nil || got != target {
+		t.Errorf("link %q, err %v", got, err)
+	}
+	if got, _ := os.ReadFile(target); !bytes.Equal(got, old) {
+		t.Errorf("target changed: %q", got)
+	}
+}
+
+// TestJobsListPlaybookBehind: `panopticon jobs` names an edited playbook that isn't based
+// on the shipped version, and says nothing about an up-to-date one.
+func TestJobsListPlaybookBehind(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	list := func() string {
+		var out bytes.Buffer
+		a.Out = &out
+		if code := a.RunJobsList(nil); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+		return out.String()
+	}
+	if got := list(); strings.Contains(got, "playbook") {
+		t.Errorf("no file: %s", got)
+	}
+	if err := a.EnsureStalledPlaybook(); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); strings.Contains(got, "playbook") {
+		t.Errorf("current: %s", got)
+	}
+	writePlaybook(t, a.StalledPlaybookPath(), []byte("my playbook"))
+	if got := list(); !strings.Contains(got, "not based on the shipped version: "+a.StalledPlaybookPath()) {
+		t.Errorf("behind: %s", got)
 	}
 }
 

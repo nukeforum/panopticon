@@ -574,6 +574,7 @@ stallblockers.go a stalled PR's blockers (who must do what, since when, whether 
 stalltickets.go stall-ticket upkeep (prstall's run): StallTicketStore, SyncStallTickets, the ticket body and triage directive, the blockers' re-analysis (StallBlockersKey, a comment when they change)
 stalled.go      stalled.json, ProcessStalls (the per-gather hook), PRState, `panopticon stalled`
 chat.go         per-job Q&A transcript store (AppendChat), used by the beg send path
+stalledjob.go   stalled jobs: candidates and their stall key, the ticket claim and outcome notes, the session prompt, and the playbook file (EnsureStalledPlaybook, StalledPlaybookBehind)
 jobs_cmd.go     jobs / cancel CLI subcommands + JobGlyph
 worktree.go     branch -> worktree path map and worktree leases (via wtstatus.ParsePorcelain / HoldersOf) + ~/home path abbreviation/expansion
 rexmux.go       Rex CLI driver for the rex mux backend: ResolveMuxBackend, RexMux (Launch/Push/Close/Focus/BlockAlive/EnsureSession/In), child_exited parsing + WatchExits

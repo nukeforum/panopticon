@@ -94,6 +94,7 @@ func (a *App) RunJobsList(args []string) int {
 	if err := a.CheckStores(); err != nil {
 		return a.die("jobs: " + err.Error())
 	}
+	defer a.printPlaybookBehind()
 	s := a.LoadJobs()
 	jobs := s.List()
 	if len(jobs) == 0 {
@@ -119,6 +120,18 @@ func (a *App) RunJobsList(args []string) int {
 		}
 	}
 	return 0
+}
+
+// printPlaybookBehind says so when the user's edited stalled playbook wasn't edited from
+// the version this binary ships (StalledPlaybookBehind).
+func (a *App) printPlaybookBehind() {
+	behind, err := a.StalledPlaybookBehind()
+	if err != nil {
+		fmt.Fprintf(a.Out, "\nStalled playbook: %s\n", err)
+	} else if behind {
+		fmt.Fprintf(a.Out, "\nYour edited stalled playbook is not based on the shipped version: %s\n"+
+			"        to update it, move it aside; the next stalled job writes the shipped one, and your edits can go into that\n", a.StalledPlaybookPath())
+	}
 }
 
 // printRexOrphans lists the Rex tabs that outlived their job record (JobStore.RexOrphans),

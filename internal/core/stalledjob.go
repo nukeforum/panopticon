@@ -1,11 +1,14 @@
 package core
 
 import (
+	"bytes"
+	"crypto/sha256"
 	_ "embed"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -276,37 +279,93 @@ func (w WaitingOn) Line() string {
 	return s
 }
 
-// defaultStalledPlaybook is the stalled-PR playbook shipped in the binary: the copy
-// EnsureStalledPlaybook writes when the user has none.
+// defaultStalledPlaybook is the stalled-PR playbook shipped in the binary, without the
+// header its written copies start with (shippedPlaybook).
 //
 //go:embed playbooks/stalled.md
 var defaultStalledPlaybook []byte
+
+// playbookHeaderRe is a written copy's first line: the hash of the text it was written with.
+var playbookHeaderRe = regexp.MustCompile(`^<!-- panopticon:shipped sha256=([0-9a-f]{64})[^\n]*-->\n`)
+
+// headerlessPlaybooks are the shipped versions written before copies had a header, by
+// hash. The list is closed: every later copy says itself what it was written with, so
+// editing playbooks/stalled.md needs no entry here.
+var headerlessPlaybooks = map[string]bool{
+	"178ae91f2f8a3add87a6b171c0755bfd7591d9ba638555c1ff55f1fc8061e07e": true, // 35fa503
+	"197e99163aa9ff11babf6e40c87df30c5a115788543be4d7ecc465bdb36859ad": true, // 57786d1
+	"ace60576ec38e4229a2f7f1c1a616e9a54132f0b49f1b24ad65cb9286a8246b0": true, // 392cd3c
+}
+
+func playbookHash(text []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(text))
+}
+
+// shippedPlaybook is the file written for a playbook text: a header with the text's
+// hash, then the text. The header lets a later binary tell an unedited copy from an
+// edited one, and which version an edited one started from.
+func shippedPlaybook(text []byte) []byte {
+	return append([]byte("<!-- panopticon:shipped sha256="+playbookHash(text)+
+		" Unedited copies are replaced when the shipped playbook changes; once you edit this file it is left alone. -->\n"), text...)
+}
+
+// readPlaybookCopy reads a playbook file's content b: whether it is a shipped copy nobody
+// edited, and the hash of the version it was written with ("" when it doesn't say).
+func readPlaybookCopy(b []byte) (unedited bool, base string) {
+	if m := playbookHeaderRe.FindSubmatch(b); m != nil {
+		base = string(m[1])
+		return playbookHash(b[len(m[0]):]) == base, base
+	}
+	if h := playbookHash(b); headerlessPlaybooks[h] {
+		return true, h
+	}
+	return false, ""
+}
 
 // StalledPlaybookPath is the playbook file a stalled job's session follows.
 func (a *App) StalledPlaybookPath() string {
 	return filepath.Join(a.Dir, "playbooks", "stalled.md")
 }
 
-// EnsureStalledPlaybook writes the shipped playbook to StalledPlaybookPath when no file
-// is there, and never overwrites one: the user's edits stay.
+// EnsureStalledPlaybook puts the shipped playbook at StalledPlaybookPath when no file is
+// there or the one there is an unedited copy of an older version. Anything else is the
+// user's (an edited or emptied file, a symlink) and stays. The write is atomic: a session
+// reading the file sees the old version or the new one.
 func (a *App) EnsureStalledPlaybook() error {
 	p := a.StalledPlaybookPath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if errors.Is(err, os.ErrExist) {
-		return nil
+	fi, err := os.Lstat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return atomicWrite(p, shippedPlaybook(defaultStalledPlaybook))
 	}
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(defaultStalledPlaybook); err != nil {
-		f.Close()
-		_ = os.Remove(p)
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
 		return err
 	}
-	return f.Close()
+	want := shippedPlaybook(defaultStalledPlaybook)
+	if unedited, _ := readPlaybookCopy(b); !unedited || bytes.Equal(b, want) {
+		return nil
+	}
+	return atomicWrite(p, want)
+}
+
+// StalledPlaybookBehind reports whether the playbook file is the user's own and wasn't
+// edited from the version this binary ships, so shipped changes may be missing from it.
+func (a *App) StalledPlaybookBehind() (bool, error) {
+	b, err := os.ReadFile(a.StalledPlaybookPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	unedited, base := readPlaybookCopy(b)
+	return !unedited && base != playbookHash(defaultStalledPlaybook), nil
 }
 
 // stalledSeed is a stalled job's first message: the task and stage 1's blockers.
