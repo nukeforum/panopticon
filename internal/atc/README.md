@@ -90,6 +90,15 @@ all end in one. Its worktree is the one its working folder is in (read with
 folder are one build. A build started from the Xcode app is not seen: it runs
 no such process.
 
+A build can also be started by a tool that is not the shell, such as one an
+MCP server offers; the hook never sees a command for it. Name such tools in
+`builds.tool_patterns` and add them to the hook's matcher (see
+[Setting it up](#setting-it-up)): a call to one then takes a build slot, waits
+in the same line and is refused in a worktree that is already building, as a
+build command is. Its worktree is the one a path in the tool's input names,
+or else the one the session is in. Once it runs it is counted like any other
+build, by its process.
+
 A simulator is leased by its identifier, in capitals as `simctl` prints it. A
 command drives one when it runs a `simctl` verb that changes it (`boot`,
 `shutdown`, `erase`, `install`, `uninstall`, `launch`, `terminate`, `openurl`,
@@ -196,6 +205,10 @@ matched the command's text and refused both.
    }
    ```
 
+   To gate builds started by other tools (see `builds.tool_patterns`), add
+   their names to the matcher, which is a regular expression:
+   `"Edit|Write|NotebookEdit|Bash|mcp__server__build_tool"`.
+
    The Stop hook stops a session that is in a line from ending its turn and
    being forgotten there: if its turn has come it is told to use it, and
    otherwise to leave a `wait` running (so it is woken) or give up its place.
@@ -267,6 +280,7 @@ through and the services do not start; the event log says so once
 | `queues.offer_seconds` | 600 | How long a freed worktree or build slot is kept for the session first in line. |
 | `builds.limit` | 4 | Concurrent builds. `panopticon atc limit N`, the tuner and [pressure](#pressure) change the limit in force (`config.json`); this is only its starting value. |
 | `builds.command_pattern` | `^(gradlew\|gradle\|build\w*\.sh)$` | Basenames that are a build command. |
+| `builds.tool_patterns` | `[]` | Regular expressions for the names of tools, other than the shell, whose call starts a build; each must match the whole name. The hook's matcher has to include them. |
 | `builds.xcode.build_patterns` | `xcodebuild`, `tuist build\|test\|cache`, `swift build\|test\|run`, `fastlane <lane>` | Regular expressions for invocations that are an Xcode build, matched from the start of `<command> <arguments>` once a launcher is taken off. `[]` turns Xcode builds off. See [Xcode builds and simulators](#xcode-builds-and-simulators). |
 | `builds.xcode.skip_patterns` | questions and fetches | Invocations matching a build pattern that are not builds. |
 | `builds.xcode.process_pattern` | `^(?:xcodebuild\|swift-build)$` | The program name of a running Xcode build. `""`: none is looked for. |

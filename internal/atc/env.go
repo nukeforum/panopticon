@@ -60,6 +60,11 @@ type Settings struct {
 		// is refused. Claude Code runs a command whose hook has not answered by the hook's
 		// own timeout, so this must be shorter than that. 0 for no deadline.
 		HookDeadlineSeconds float64 `json:"hook_deadline_seconds"`
+		// ToolPatterns are regular expressions for the names of tools, other than the
+		// shell, whose call starts a build (one an MCP server offers, say). Each is matched
+		// against the whole name. A call to one takes a build slot as a build command
+		// does; the hook has to be registered for those tools to be asked at all.
+		ToolPatterns []string `json:"tool_patterns"`
 		// Xcode: builds run through xcodebuild, which share the slots with Gradle's
 		// (xcode.go). BuildPatterns are matched from the start of an invocation written as
 		// `<command> <arguments>`, after a launcher (xcrun, bundle exec) is taken off; one

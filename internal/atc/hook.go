@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -25,6 +26,30 @@ type hookCall struct {
 		FilePath     string `json:"file_path"`
 		NotebookPath string `json:"notebook_path"`
 	} `json:"tool_input"`
+	// Text is every piece of text in the tool's input, one a line: where a tool that is
+	// not the shell names the folder it works in.
+	Text string
+}
+
+// inputText is the strings in a tool's input, in the order of their keys.
+func inputText(value any, into *[]string) {
+	switch v := value.(type) {
+	case string:
+		*into = append(*into, v)
+	case []any:
+		for _, item := range v {
+			inputText(item, into)
+		}
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			inputText(v[key], into)
+		}
+	}
 }
 
 func readCall(in io.Reader) hookCall {
@@ -40,6 +65,9 @@ func readCall(in io.Reader) hookCall {
 		call.ToolInput.Command = str(input, "command")
 		call.ToolInput.FilePath = str(input, "file_path")
 		call.ToolInput.NotebookPath = str(input, "notebook_path")
+		var text []string
+		inputText(input, &text)
+		call.Text = strings.Join(text, "\n")
 	}
 	return call
 }
@@ -202,7 +230,20 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 			what = "driving the emulator"
 		}
 	default:
-		return "", nil
+		// A tool that is not the shell and starts a build: it takes a slot as a build
+		// command does, in the worktree its input names, or the one the session is in.
+		if e.patterns.buildTool == nil || !e.patterns.buildTool.MatchString(call.Tool) {
+			return "", nil
+		}
+		isBuild = true
+		cwd = call.Cwd + "/"
+		if targets = e.worktreeKeys(call.Text); targets.empty() {
+			targets = e.worktreeKeys(cwd)
+		}
+		if e.Builds.HookDeadlineSeconds > 0 {
+			e.lockBy = began.Add(time.Duration(e.Builds.HookDeadlineSeconds * float64(time.Second)))
+		}
+		what = "a build started with " + call.Tool
 	}
 
 	if targets.empty() && !(len(serials) > 0 && watching) && !e.queuedAnywhere(session) && !isBuild {

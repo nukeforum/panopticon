@@ -72,6 +72,8 @@ type patterns struct {
 	xcodeBuild   []*regexp.Regexp
 	xcodeSkip    []*regexp.Regexp
 	xcodeProcess *regexp.Regexp
+	// Tools, other than the shell, whose call starts a build. nil: none.
+	buildTool *regexp.Regexp
 }
 
 func compilePatterns(e *Env) (*patterns, error) {
@@ -130,6 +132,11 @@ func compilePatterns(e *Env) (*patterns, error) {
 	if pattern := e.Builds.Xcode.ProcessPattern; pattern != "" && len(p.xcodeBuild) > 0 {
 		if p.xcodeProcess, err = regexp.Compile(pattern); err != nil {
 			return nil, fmt.Errorf("builds.xcode.process_pattern: %w", err)
+		}
+	}
+	if tools := e.Builds.ToolPatterns; len(tools) > 0 {
+		if p.buildTool, err = regexp.Compile(`^(?:` + strings.Join(tools, "|") + `)$`); err != nil {
+			return nil, fmt.Errorf("builds.tool_patterns: %w", err)
 		}
 	}
 	return p, nil

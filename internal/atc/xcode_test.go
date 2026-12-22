@@ -567,3 +567,67 @@ func TestBuildOfASessionInLineForASimulatorIsForIt(t *testing.T) {
 		t.Errorf("the build is for the simulator its session waits for, and for no worktree: %v", found)
 	}
 }
+
+func TestBuildStartedWithAToolTakesABuildSlot(t *testing.T) {
+	e, w := fixture(t)
+	e.Builds.Limit = 1
+	alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+	const tool = "mcp__builder__run_tests"
+	input := func(dir string) map[string]any {
+		return map[string]any{"scheme": "App", "options": map[string]any{"paths": []any{dir + "/ios"}}}
+	}
+	// Not named in the settings: the tool is no business of the hook's.
+	if reason, _ := call(t, e, "sess-1", tool, input(alpha), e.Home); reason != "" || len(e.loadLeases()) != 0 {
+		t.Fatalf("a tool the settings do not name is let through untouched: %s %v", reason, e.loadLeases())
+	}
+	e.Builds.ToolPatterns = []string{`mcp__builder__(?:run_tests|build)`}
+	var err error
+	if e.patterns, err = compilePatterns(e); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{"mcp__builder__list_schemes", "mcp__builder__run_tests_report", "x_mcp__builder__build"} {
+		if reason, _ := call(t, e, "sess-1", other, input(alpha), e.Home); reason != "" || len(e.loadLeases()) != 0 {
+			t.Errorf("%s is not a build: the whole name has to match: %s %v", other, reason, e.loadLeases())
+		}
+	}
+	if reason, _ := call(t, e, "sess-1", tool, input(alpha), e.Home); reason != "" {
+		t.Fatalf("the first build is let through: %s", reason)
+	}
+	if lease := e.loadLeases()["alpha"]; str(lease, "session") != "sess-1" || str(lease, "dir") != alpha {
+		t.Errorf("the build leases the worktree its input names: %v", lease)
+	}
+	// Before its process shows up the grant already counts against the limit.
+	reason, _ := call(t, e, "sess-2", tool, map[string]any{"scheme": "App"}, beta)
+	if !strings.Contains(reason, "build limit reached") {
+		t.Errorf("a second tool build waits for the slot: %s", reason)
+	}
+	if !strings.Contains(events(t, e), `"what": "a build started with `+tool+`"`) {
+		t.Errorf("the event says what was refused:\n%s", events(t, e))
+	}
+	if reason := bash(t, e, "sess-3", "./gradlew assembleDebug", worktree(e, "gamma")); !strings.Contains(reason, "build limit reached") {
+		t.Errorf("a Gradle build shares the slots with it: %s", reason)
+	}
+	w.procs = []string{"/Applications/X.app/Contents/Developer/usr/bin/xcodebuild -scheme App test"}
+	w.folders = map[int]string{0: alpha + "/ios"}
+	w.now += 120
+	if reason, _ := call(t, e, "sess-1", "mcp__builder__build", input(alpha), e.Home); !strings.Contains(reason, "a build is already running in worktree 'alpha'") {
+		t.Errorf("no second build in the worktree, whatever starts it: %s", reason)
+	}
+	// It ends; the one that waited names no folder, so it builds where its session is.
+	w.procs, w.folders = nil, nil
+	w.now += e.Builds.GrantGapSeconds + 1
+	if reason, _ := call(t, e, "sess-2", tool, map[string]any{"scheme": "App"}, beta); reason != "" {
+		t.Errorf("with the build over the next one starts: %s", reason)
+	}
+	if lease := e.loadLeases()["beta"]; str(lease, "session") != "sess-2" {
+		t.Errorf("with no folder in its input the build is in the session's worktree: %v", lease)
+	}
+	// Outside any worktree it still needs a slot, and leases nothing.
+	if reason, _ := call(t, e, "sess-3", tool, map[string]any{"scheme": "App"}, e.Home); !strings.Contains(reason, "build limit reached") {
+		t.Errorf("a build outside the worktrees is counted too: %s", reason)
+	}
+	e.Builds.ToolPatterns = []string{`mcp__(`}
+	if _, err := compilePatterns(e); err == nil || !strings.Contains(err.Error(), "builds.tool_patterns") {
+		t.Errorf("a pattern that does not compile is named: %v", err)
+	}
+}
