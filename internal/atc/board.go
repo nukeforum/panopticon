@@ -252,11 +252,19 @@ func (b *Board) slotQueue() []Dict {
 	return queue
 }
 
-// emulatorIdle is the seconds since serial was last used by anyone; 0 while a build is running on it.
+// emulatorIdle is the seconds since serial was last used by anyone; 0 while a build is
+// running on it. Released, it has no lease to tell, and its last use is kept elsewhere.
 func (b *Board) emulatorIdle(serial string) float64 {
 	lease, ok := b.leases[serial]
 	if !ok || len(lease) == 0 {
-		return math.Inf(1)
+		used, known := b.e.simulatorUses()[serial]
+		if state := b.e.loadHealth()[serial]; has(state, "last_used") {
+			used, known = num(state, "last_used"), true
+		}
+		if !known {
+			return math.Inf(1)
+		}
+		return b.now - used
 	}
 	if b.building(str(lease, "dir")) {
 		return 0
