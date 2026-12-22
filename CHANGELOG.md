@@ -64,6 +64,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   chained in front of the build has to be made again (df00400).
 
 ### Fixed
+- ATC: an emulator shut down to free memory is listed as that, with the time it
+  had really gone unused, and not as unused for `devices.idle_seconds` (08736d9).
 - Jobs: a gather that was already running when a PR's job ended no longer
   starts another job on that PR, nor adds it to the merge queue: it may have
   read the PR as it was before the job's work. A rebase was started again
