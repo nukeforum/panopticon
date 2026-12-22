@@ -20,8 +20,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the disk ledger, and a folder in it that nothing has written to for 7 days
   is removed by the continuous clean-up, as the caches of unused tool
   versions are (1470553).
+- Stalled jobs: the playbook covers six blockers that kept coming back in
+  stalled PRs: CodeRabbit's "Breaking Change Documentation" check, a "decision
+  for the owner" with no owner named, a release-freeze hold nobody lifted,
+  Danger's advisories that never block, stale description text ("Stacked on
+  #N"), and "Claude PR Steward stopped watching". It no longer assumes the PR
+  has a stall ticket (fc22dc3).
+- Jobs: `panopticon jobs` says when your edited stalled playbook is not based
+  on the version panopticon ships (d37d3b9).
 
 ### Fixed
+- Stalled jobs: an updated playbook now reaches the sessions. The file at
+  `$PANOPTICON_DIR/playbooks/stalled.md` was written once and never again, so
+  a machine kept the version of its first stalled job. An unedited copy, also
+  one written before this change, is now replaced when the next stalled job
+  starts; a file you edited, emptied or linked stays as it is (d37d3b9).
 - ATC: a build that dies within seconds and is started again is no longer
   refused for the slot the first one still holds. It takes that slot over,
   unless others are waiting in line (d9e78de).
