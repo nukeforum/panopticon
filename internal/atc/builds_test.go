@@ -326,3 +326,70 @@ func TestWaitEndsOnAnErrorThatIsNotSlowness(t *testing.T) {
 		t.Fatalf("a state folder that cannot be made must end the wait with its error, got %v:\n%s", err, out.String())
 	}
 }
+
+func TestSlotOfABuildOnlyTheServiceSawIsFreeAfterTheGap(t *testing.T) {
+	e, w := fixture(t)
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	e.Builds.GrantGapSeconds = 10
+	alpha := worktree(e, "alpha")
+	free := func() int {
+		t.Helper()
+		n := 0
+		if err := e.locked(func() error { b := e.newBoard(); n = b.freeSlots(); b.save(); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	look := func() {
+		t.Helper()
+		if err := e.BuildWatch(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reason := bash(t, e, "sess-1", "./gradlew installDist", alpha); reason != "" {
+		t.Fatal(reason)
+	}
+	look() // its process has not shown up yet: that says nothing
+	w.now += e.Builds.GrantGapSeconds + 1
+	if free() != 0 {
+		t.Fatal("a build still starting lost its slot to a look that did not find it")
+	}
+	w.builds[alpha] = 5001
+	look() // no hook call is made while it runs
+	delete(w.builds, alpha)
+	w.now += e.Builds.GrantGapSeconds - 1
+	if free() != 0 {
+		t.Fatal("the slot is free inside the gap")
+	}
+	w.now++
+	if w.now-num(e.loadGrants()[0], "t") >= e.Builds.GrantPendingSeconds {
+		t.Fatal("the test proves nothing: the slot would be free by now anyway")
+	}
+	if free() != 1 {
+		t.Fatal("a build the service saw come and go holds its slot as if it had yet to start")
+	}
+}
+
+func TestLookBegunBeforeASlotWasGivenDoesNotMarkIt(t *testing.T) {
+	e, w := fixture(t)
+	alpha := worktree(e, "alpha")
+	began := w.now
+	w.now++ // the process list was slow; meanwhile the last build ended and another was let through
+	if reason := bash(t, e, "sess-1", "./gradlew assembleDebug", alpha); reason != "" {
+		t.Fatal(reason)
+	}
+	if err := e.sawBuilding([]build{{dir: alpha}}, began); err != nil {
+		t.Fatal(err)
+	}
+	if has(e.loadGrants()[0], "seen") {
+		t.Fatal("a build still starting is taken for the one that ran there before it")
+	}
+	if err := e.sawBuilding([]build{{dir: alpha}}, w.now); err != nil {
+		t.Fatal(err)
+	}
+	if !has(e.loadGrants()[0], "seen") {
+		t.Fatal("a build seen running is not marked")
+	}
+}

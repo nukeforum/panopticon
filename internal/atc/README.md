@@ -289,7 +289,7 @@ through and the services do not start; the event log says so once
 | `builds.xcode.process_pattern` | `^(?:xcodebuild\|swift-build)$` | The program name of a running Xcode build. `""`: none is looked for. |
 | `builds.lane_slots` | 1 | Slots kept for module builds. |
 | `builds.grant_pending_seconds`, `builds.grant_gap_seconds` | 60, 30 | How long a build let through holds its slot before its process shows up, and after its process has gone. One command can run several builds in a row (a script that builds a tool, then the app); without the gap the slot was offered to the next in line between two of them, and that session was then refused. A session starting its own next build does not wait the gap out. A folder holds one slot, however many builds are let through in it, and a session's next build there takes over the one its last build left. |
-| `builds.watch_seconds` | 10 | How often the service looks for builds that have ended, to record how long each ran. See [Build times](#build-times). 0 for never. |
+| `builds.watch_seconds` | 10 | How often the service looks for builds that have ended, to record how long each ran, and for the ones running, so that a short build's slot is freed soon after it. See [Build times](#build-times). 0 for never. |
 | `builds.hook_deadline_seconds` | 20 | A build the hook cannot judge within this long is refused and told to retry. Keep it under the hook's `timeout` in `settings.json`. 0 for no deadline. |
 | `builds.heavy_modules` | `[]` | Modules whose tasks do not qualify for the module-build slot. |
 | `devices.run_directory` | — | A folder under a root holding one sub-folder per emulator serial; working in `…/<run_directory>/emulator-5554` counts as using that emulator. |

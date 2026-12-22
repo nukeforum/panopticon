@@ -51,7 +51,10 @@ func (e *Env) loadWatched() map[string]*watchedBuild {
 // BuildWatch is one look: it notes the builds running and logs each one that has ended
 // since the last look. A build's end is when it was last seen, so its time is short by
 // up to one interval, and a build that starts and ends between two looks is not seen.
+//
+// It also tells the board which builds it saw (sawBuilding).
 func (e *Env) BuildWatch() error {
+	began := e.Now()
 	builds, err := e.runningBuilds(4 * time.Second)
 	if errors.As(err, &slowError{}) {
 		// A machine too busy to list its processes: the next look catches up, and the
@@ -59,6 +62,9 @@ func (e *Env) BuildWatch() error {
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if err := e.sawBuilding(builds, began); err != nil {
 		return err
 	}
 	now, watched := e.Now(), e.loadWatched()
@@ -105,6 +111,32 @@ func (e *Env) BuildWatch() error {
 		}
 	}
 	return writeFile(e.watchedPath(), encode(watched, true))
+}
+
+// sawBuilding marks the slots held for builds as seen running at a look begun at began.
+// The hook marks them too, but only when it is called while they run: a build of a few
+// seconds would else hold its slot as one that has yet to start (grant_pending_seconds).
+// A slot given since the look began is left: what ran there then was an earlier build.
+func (e *Env) sawBuilding(builds []build, began float64) error {
+	if len(builds) == 0 {
+		return nil
+	}
+	running := map[string]bool{}
+	for _, b := range builds {
+		running[b.dir] = true
+	}
+	return e.locked(func() error {
+		grants, marked := e.loadGrants(), false
+		for _, grant := range grants {
+			if running[str(grant, "dir")] && num(grant, "t") <= began {
+				grant["seen"], marked = began, true
+			}
+		}
+		if !marked {
+			return nil
+		}
+		return e.saveGrants(grants)
+	})
 }
 
 // finishedBuild is one `build-finished` event.
