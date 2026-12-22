@@ -30,6 +30,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   on the version panopticon ships (d37d3b9).
 
 ### Fixed
+- ATC: a build of a few seconds no longer holds its slot for a minute when no
+  hook call happened to run beside it. The service, which looks at the running
+  builds every `builds.watch_seconds`, now marks the slot as used, so it is
+  freed `builds.grant_gap_seconds` after the build (98320dc).
 - Stalled jobs: an updated playbook now reaches the sessions. The file at
   `$PANOPTICON_DIR/playbooks/stalled.md` was written once and never again, so
   a machine kept the version of its first stalled job. An unedited copy, also
