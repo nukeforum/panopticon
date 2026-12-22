@@ -56,6 +56,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   chained in front of the build has to be made again (df00400).
 
 ### Fixed
+- ATC: while an Xcode build ran, every hook call asked `lsof` for its folder,
+  which takes seconds on a busy machine, with ATC's state locked. Sessions
+  queued up behind it and builds were refused ("in use by other sessions for
+  too long"). The folder is now read once per build (f486b0e).
 - ATC: `adb` run through a function or variable the command defines (`a() { adb
   -s <serial> "$@"; }; a install …`) needs the emulator's lease like any other;
   it slipped past. A quoted text that only mentions such a command, as in a
