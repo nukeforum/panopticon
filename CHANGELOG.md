@@ -37,6 +37,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   GitHub's burst limit on GraphQL. The playbook's part on fixing gains two
   test-writing pitfalls: warnings as errors, and Robolectric's default text
   measurement (800be1c).
+- Jobs: a job is cleared once GitHub says its PR is merged or closed, whatever
+  its state, also one left from before `watch` started. Only pushed and
+  nothing-to-do jobs cleared before, so a question or failure on a merged PR
+  stayed on the Jobs tab for good (android#43146, #43611, #45110). A PR merely
+  missing from the gather, a failed lookup and a failed gather clear nothing. A
+  working session is left until it ends or waits, and the one you are typing
+  into until you leave it. The status line says which job went, why, and that
+  its question did; work in the worktree is not touched. A reopened PR starts
+  over (92c915e).
+- Stalled jobs: a session may correct outdated, wrong or missing parts of the
+  description on your own PRs without asking. It edits the live text, only the
+  part concerned, adds no @mention or request to anyone, and says in its
+  summary what it changed (35ebe51).
 
 ### Changed
 - ATC: the refusal of a build says that nothing in its command ran, so an edit
@@ -47,6 +60,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   -s <serial> "$@"; }; a install …`) needs the emulator's lease like any other;
   it slipped past. A quoted text that only mentions such a command, as in a
   message or a search, is no longer refused (df00400).
+- Merged/closed check: `gh` output that names no known PR state no longer reads
+  as "closed". The PR stays unresolved and is looked up again on the next
+  collect (92c915e).
 - ATC: a build of a few seconds no longer holds its slot for a minute when no
   hook call happened to run beside it. The service, which looks at the running
   builds every `builds.watch_seconds`, now marks the slot as used, so it is
