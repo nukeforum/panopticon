@@ -6,6 +6,18 @@ entry names its commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2026-12-22
+
+### Fixed
+- Jobs: a job's Rex tab is no longer lost when its record goes while the tab
+  is open. Auto-clear and `x` removed the record before closing the tab, so a
+  failed close forgot the tab for good (and the "auto-cleared" note hid the
+  failure); `X` and a new job for the same PR dropped the tab without closing
+  it. The session kept running in its worktree, which kept ATC from cleaning
+  it up. Such tabs are now kept on `rexOrphans` in `jobs.json` and closed on
+  every collect until Rex reports them gone; one that keeps failing is on the
+  status line and listed by `panopticon jobs` (8a6e226).
+
 ## 2026-12-21
 
 ### Added
