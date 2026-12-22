@@ -1282,6 +1282,37 @@ func TestSessionStartsItsNextBuildWithoutWaitingOutTheGap(t *testing.T) {
 	}
 }
 
+func TestRepeatedShortBuildsInOneFolderHoldOneSlot(t *testing.T) {
+	e, w := fixture(t)
+	if err := e.setBuildLimit(2); err != nil {
+		t.Fatal(err)
+	}
+	alpha, beta, gamma := worktree(e, "alpha"), worktree(e, "beta"), worktree(e, "gamma")
+	const build = "./gradlew assembleDebug"
+	// A tool that builds itself for a second each time it is run: no look at the process
+	// list ever finds its build.
+	for range 2 {
+		if reason := bash(t, e, "sess-1", build, alpha); reason != "" {
+			t.Fatal(reason)
+		}
+		w.now += 5
+	}
+	if reason := bash(t, e, "sess-2", build, beta); reason != "" {
+		t.Fatalf("two builds let through in one folder hold two slots: %s", reason)
+	}
+	// The one slot is held, though: with beta's that is the limit. A refused build of
+	// sess-1's own must not give it up either, since its last may still be starting.
+	if reason := bash(t, e, "sess-1", build, alpha); !strings.Contains(reason, "build limit reached") {
+		t.Fatalf("a build is over the limit: %q", reason)
+	}
+	if err := e.locked(func() error { b := e.newBoard(); b.dequeue(BuildSlot, "sess-1"); b.save(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if reason := bash(t, e, "sess-3", build, gamma); !strings.Contains(reason, "build limit reached") {
+		t.Fatalf("the slot of a build still starting is given away: %q", reason)
+	}
+}
+
 func TestWhichGitCommandsChangeAWorktree(t *testing.T) {
 	writes := []string{
 		"git commit -m x", "git -C /w/alpha push origin HEAD", "git push", "git push --force-with-lease",

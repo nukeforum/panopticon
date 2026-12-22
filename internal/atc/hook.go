@@ -417,7 +417,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 						b.dequeue(LaneSlot, str(laneMine, "session"))
 					}
 					b.laneBuilds().remove(buildDir)
-					b.grants = append(b.grants, Dict{"session": session, "t": b.now, "dir": buildDir})
+					b.grantSlot(session, buildDir)
 				case small:
 					b.log("deny", F("worktree", LaneSlot), F("session", me),
 						F("holder", fmt.Sprintf("%d module builds", len(b.laneBuilds().dirs))), F("what", what))

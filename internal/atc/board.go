@@ -149,6 +149,19 @@ func (b *Board) between(owner, dir string) {
 	b.grants = grants
 }
 
+// grantSlot holds a slot for owner's build in dir, which is let through. It takes the place
+// of an earlier one there: a folder's builds are counted as one (runningBuilds), and a
+// tool that builds itself for a second at each run would otherwise hold a slot per run.
+func (b *Board) grantSlot(owner, dir string) {
+	var grants []Dict
+	for _, grant := range b.grants {
+		if str(grant, "dir") != dir {
+			grants = append(grants, grant)
+		}
+	}
+	b.grants = append(grants, Dict{"session": owner, "t": b.now, "dir": dir})
+}
+
 // current is the entries of a stored line whose session is alive and whose heartbeat has not lapsed.
 func (b *Board) current(key string) []Dict {
 	var queue []Dict
