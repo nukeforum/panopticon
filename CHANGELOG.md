@@ -9,6 +9,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## 2026-12-22
 
 ### Added
+- ATC: `pressure.announce_seconds` holds back the announcement of a memory
+  warning until it has lasted that long; one that is over sooner is not
+  announced, nor is its end. Critical is announced at once, and stopping what
+  is idle never waits (a237ab1).
+- ATC: with `pressure.simulators` on, a booted simulator nobody is using is
+  shut down under pressure, after the idle emulators and before the build limit
+  is lowered. A build or another process that names it counts as using it, as
+  tests started by a script take no lease (a237ab1).
 - ATC: a build started by a tool that is not the shell (one an MCP server
   offers, say) takes a build slot. Such a call never reached the hook as a
   command, so it ran past the limit. `builds.tool_patterns` names the tools,
