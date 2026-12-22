@@ -52,7 +52,7 @@ func (e *Env) loadWatched() map[string]*watchedBuild {
 // since the last look. A build's end is when it was last seen, so its time is short by
 // up to one interval, and a build that starts and ends between two looks is not seen.
 //
-// It also tells the board which builds it saw (sawBuilding).
+// It also tells the board which builds it saw (sawBuilding), and which simulators they use.
 func (e *Env) BuildWatch() error {
 	began := e.Now()
 	builds, err := e.runningBuilds(4 * time.Second)
@@ -126,6 +126,11 @@ func (e *Env) sawBuilding(builds []build, began float64) error {
 		running[b.dir] = true
 	}
 	return e.locked(func() error {
+		if used := buildSimulators(builds); len(used) > 0 {
+			if err := e.usedSimulators(began, used...); err != nil {
+				return err
+			}
+		}
 		grants, marked := e.loadGrants(), false
 		for _, grant := range grants {
 			if running[str(grant, "dir")] && num(grant, "t") <= began {

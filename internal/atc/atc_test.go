@@ -52,6 +52,7 @@ type machine struct {
 	lookups int // how often the folders were asked for
 	sims    []string
 	noSims  bool
+	simUps  map[string]string // how long a booted simulator has been up, as ps prints it; a day if absent
 }
 
 func (w *machine) DiskSpace(string) (free, total uint64) {
@@ -131,6 +132,13 @@ func (w *machine) run(_ time.Duration, argv ...string) (string, error) {
 			for i, line := range w.procs {
 				out += fmt.Sprintf("%d 02:00 %s\n", 7000+i, line)
 			}
+			for i, simulator := range w.sims {
+				uptime := w.simUps[simulator]
+				if uptime == "" {
+					uptime = "1-00:00:00"
+				}
+				out += fmt.Sprintf("%d %s launchd_sim /home/CoreSimulator/Devices/%s/data/var/run/launchd_bootstrap.plist\n", 8000+i, uptime, simulator)
+			}
 			pid := 5000
 			for _, avd := range w.avds {
 				pid++
@@ -195,6 +203,19 @@ func (w *machine) run(_ time.Duration, argv ...string) (string, error) {
 			out += "    iPhone (" + simulator + ") (Booted) \n"
 		}
 		return out, nil
+	}
+	if len(argv) == 4 && strings.Join(argv[:3], " ") == "xcrun simctl shutdown" {
+		if w.exits[strings.Join(argv, " ")] == 0 {
+			var left []string
+			for _, simulator := range w.sims {
+				if simulator != argv[3] {
+					left = append(left, simulator)
+				}
+			}
+			w.sims = left
+		}
+		w.ran = append(w.ran, strings.Join(argv, " "))
+		return "", nil
 	}
 	if argv[0] == "lsof" && len(argv) > 2 && argv[len(argv)-2] == "-p" {
 		w.lookups++

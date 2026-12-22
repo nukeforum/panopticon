@@ -189,9 +189,15 @@ type Settings struct {
 		// Seconds: how often the probes are run. At most one thing is stopped each time.
 		Seconds float64         `json:"seconds"`
 		Probes  []PressureProbe `json:"probes"`
-		// Emulators: shut down an emulator nobody holds or waits for, before anything else.
+		// Emulators: shut down an emulator nobody holds or waits for, after the shed commands.
 		Emulators bool `json:"emulators"`
-		// Shed: commands that stop idle things, tried in order after the emulators.
+		// Simulators: shut down a booted simulator nobody holds, waits for or has used
+		// lately, after the emulators. Off unless set: ATC cannot see every use of one.
+		Simulators bool `json:"simulators"`
+		// AnnounceSeconds: how long a warning must have lasted before the other sessions
+		// are told of it. Critical is told at once, and nothing else waits for this.
+		AnnounceSeconds float64 `json:"announce_seconds"`
+		// Shed: commands that stop idle things, tried in order before the emulators.
 		Shed []ShedStep `json:"shed"`
 		// LimitDrop: how far under the limit in force the build limit may be lowered when
 		// nothing idle is left, one step every LimitSeconds. 0: never lowered.

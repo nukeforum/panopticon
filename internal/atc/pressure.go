@@ -15,7 +15,7 @@ import (
 // which that number is a warning or critical. While a probe is over, the service stops
 // what is idle, one thing a sweep, measuring again in between: whatever the settings'
 // shed commands stop (idle build daemons), then an emulator nobody holds or waits for,
-// then one off the build limit. It never stops anything in use; when nothing idle is
+// then such a simulator, then one off the build limit. It never stops anything in use; when nothing idle is
 // left it says so and leaves the rest to the user. Once every probe is back to normal
 // and has stayed there for the calm period, the build limit is put back and the roster
 // starts its emulators again.
@@ -107,6 +107,12 @@ func checkPressure(s *Settings) error {
 	if len(p.Probes) > 0 && p.Seconds <= 0 {
 		return fmt.Errorf("pressure.seconds: must be more than 0")
 	}
+	if p.AnnounceSeconds < 0 {
+		return fmt.Errorf("pressure.announce_seconds: must not be under 0")
+	}
+	if p.Simulators && s.simctl() == nil {
+		return fmt.Errorf("pressure.simulators: needs a devices.simulator_list of the form <simctl> list …")
+	}
 	return nil
 }
 
@@ -120,6 +126,8 @@ type pressureState struct {
 	Level string  `json:"level"`
 	Why   string  `json:"why,omitempty"`   // the reading that set the level
 	Since float64 `json:"since,omitempty"` // when the level left normal
+	// Told: the level the other sessions were last told of; "" when they were told of none.
+	Told string `json:"told,omitempty"`
 	// CalmSince: when every probe came back to normal; what was changed is put back once
 	// that has lasted the calm period.
 	CalmSince float64 `json:"calm_since,omitempty"`
@@ -313,13 +321,12 @@ func (e *Env) PressureSweep(out io.Writer) (err error) {
 			fmt.Fprintf(out, "PRESSURE %s: %s\n", levelNames[worst.level], worst.why)
 		}
 		if worst.level > was {
-			text := worst.why + ". ATC is stopping what is idle, one thing at a time, and touches nothing in use. Start nothing heavy until the all-clear."
-			e.notify("The machine is under pressure: "+levelNames[worst.level], text)
-			e.announce("ATC: pressure " + levelNames[worst.level] + ": " + text)
+			e.notify("The machine is under pressure: "+levelNames[worst.level], pressureText(worst.why))
 		}
 		if was == levelNormal {
-			state.Since, state.Actions, state.Exhausted = now, 0, false
+			state.Since, state.Actions, state.Exhausted, state.Told = now, 0, false, ""
 		}
+		e.tell(&state, worst, pressureText(worst.why), now)
 		state.Level, state.Why, state.CalmSince = levelNames[worst.level], worst.why, 0
 		e.shed(&state, out, now)
 	case silent > 0:
@@ -328,9 +335,11 @@ func (e *Env) PressureSweep(out io.Writer) (err error) {
 		lasted := minutes(now - state.Since)
 		must(e.logEvent("pressure-ok", F("after_seconds", int(now-state.Since)), F("actions", state.Actions)))
 		fmt.Fprintf(out, "PRESSURE ok: every probe is back to normal after %s.\n", lasted)
-		e.announce(fmt.Sprintf("ATC: all clear. The pressure is over after %s; what ATC held back returns once it has been calm for %s.",
-			lasted, minutes(e.Pressure.CalmSeconds)))
-		state.Level, state.Why, state.CalmSince = levelNames[levelNormal], "", now
+		if state.Told != "" {
+			e.announce(fmt.Sprintf("ATC: all clear. The pressure is over after %s; what ATC held back returns once it has been calm for %s.",
+				lasted, minutes(e.Pressure.CalmSeconds)))
+		}
+		state.Level, state.Why, state.CalmSince, state.Told = levelNames[levelNormal], "", now, ""
 	}
 	if state.CalmSince > 0 && silent == 0 && now-state.CalmSince >= e.Pressure.CalmSeconds {
 		e.restoreLimit(state, out)
@@ -341,8 +350,26 @@ func (e *Env) PressureSweep(out io.Writer) (err error) {
 	return nil
 }
 
+func pressureText(why string) string {
+	return why + ". ATC is stopping what is idle, one thing at a time, and touches nothing in use. Start nothing heavy until the all-clear."
+}
+
+// tell announces the level to the other sessions once: critical at once, a warning when
+// the pressure has lasted pressure.announce_seconds. A message every session reads costs
+// more than a warning that is over in a minute or two.
+func (e *Env) tell(state *pressureState, worst probeReading, text string, now float64) {
+	told := levelOf(state.Told)
+	switch {
+	case worst.level < told:
+		state.Told = levelNames[worst.level]
+	case worst.level > told && (worst.level == levelCritical || now-state.Since >= e.Pressure.AnnounceSeconds):
+		state.Told = levelNames[worst.level]
+		e.announce("ATC: pressure " + state.Told + ": " + text)
+	}
+}
+
 // shed takes the first step that has something to do: each shed command, then an idle
-// emulator, then the build limit. The shed commands come first because what they stop
+// emulator, then an idle simulator, then the build limit. The shed commands come first because what they stop
 // (idle daemons) costs nothing to lose, and an emulator takes minutes to bring back. A step that fails is reported and the next one tried.
 func (e *Env) shed(state *pressureState, out io.Writer, now float64) {
 	acted := func() { state.Actions++ }
@@ -380,6 +407,16 @@ func (e *Env) shed(state *pressureState, out io.Writer, now float64) {
 			must(e.logEvent("pressure-shed-error", F("what", "emulator"), F("error", err.Error())))
 			fmt.Fprintf(out, "PRESSURE: could not shut down an emulator: %v\n", err)
 		} else if serial != "" {
+			acted()
+			return
+		}
+	}
+	if e.Pressure.Simulators {
+		simulator, err := e.shedSimulator(out)
+		if err != nil {
+			must(e.logEvent("pressure-shed-error", F("what", "simulator"), F("error", err.Error())))
+			fmt.Fprintf(out, "PRESSURE: could not shut down a simulator: %v\n", err)
+		} else if simulator != "" {
 			acted()
 			return
 		}

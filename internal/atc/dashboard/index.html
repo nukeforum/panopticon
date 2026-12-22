@@ -429,6 +429,7 @@ function pressureEventText(e) {
     case "pressure-ok": return "All clear after " + dur(e.after_seconds) + "; " + count(e.actions, "thing", "things") + " stopped or lowered";
     case "pressure-shed": return e.what === "emulator"
       ? "Stopped idle emulator " + e.worktree + (e.avd ? " (" + e.avd + ")" : "") + ", idle " + dur(e.idle_seconds)
+      : e.what === "simulator" ? "Stopped idle simulator " + e.worktree + ", idle " + dur(e.idle_seconds)
       : "Ran “" + e.what + "”: " + (e.stopped != null ? e.stopped + " stopped" : "done") + (e.first ? " (" + e.first + ")" : "");
     case "pressure-nothing-idle": return "Nothing idle is left to stop";
     case "pressure-probe-error": return "Probe “" + e.probe + "” gave no reading: " + e.error;

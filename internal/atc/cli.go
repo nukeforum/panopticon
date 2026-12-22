@@ -229,6 +229,11 @@ func (e *Env) change(out io.Writer, command, target, name string) (err error) {
 						return err
 					}
 				}
+				if isSimulator(target) {
+					if err := e.usedSimulators(b.now, target); err != nil {
+						return err
+					}
+				}
 			}
 			b.log("release", F("worktree", target), F("previous", previous))
 			if waiting := b.queue(target); len(waiting) > 0 {

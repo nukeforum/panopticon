@@ -129,8 +129,9 @@ leased; with several the command is refused and told to name one; with none
 there is nothing to protect. `panopticon atc emulators` lists the booted
 simulators with the emulators.
 
-The limit on emulators, the idle shut-down, the roster, memory restarts and
-pressure know only emulators: a simulator is never started or stopped by ATC.
+The limit on emulators, the idle shut-down, the roster and memory restarts
+know only emulators. ATC never starts a simulator, and stops one only under
+[pressure](#pressure), when `pressure.simulators` is on and nobody is using it.
 With no Xcode on the machine none of this runs: no command matches, no process
 matches, and the listing does not answer.
 
@@ -332,11 +333,13 @@ through and the services do not start; the event log says so once
 | `agents.idle_seconds` | 300 | A sub-agent that has left what it holds unused this long gives way to another sub-agent of its session. |
 | `pressure.probes` | `[]` | What is measured, and the levels that are a warning or critical. With none, pressure is not watched. See [Pressure](#pressure). |
 | `pressure.seconds` | 60 | How often the probes are run. At most one thing is stopped each time. |
-| `pressure.emulators` | true | Under pressure, shut down an emulator nobody holds or waits for, before anything else. |
+| `pressure.emulators` | true | Under pressure, shut down an emulator nobody holds or waits for, after the shed commands. |
+| `pressure.simulators` | false | Under pressure, shut down a booted simulator nobody holds, waits for or has used lately, after the emulators. Needs `devices.simulator_list`. |
+| `pressure.announce_seconds` | 0 | How long a warning must have lasted before the other sessions are told of it. Critical is told at once. |
 | `pressure.shed` | `[]` | Commands that stop idle things of your own (build daemons), tried in order, before the emulators. |
 | `pressure.limit_drop`, `limit_seconds` | 1, 600 | How far the build limit may be lowered when nothing idle is left, and the least time between two steps down. 0 for never. |
 | `pressure.calm_seconds` | 1800 | How long every probe must have been normal before the build limit is put back and the roster and the tuner carry on. |
-| `announce` | `[]` | A command that tells the other sessions something; the message is added as its last argument. Run when pressure starts, gets worse and ends, and for the disk warnings. Empty: nobody is told. |
+| `announce` | `[]` | A command that tells the other sessions something; the message is added as its last argument. Run when pressure starts (see `pressure.announce_seconds`), gets worse and ends, and for the disk warnings. Empty: nobody is told. |
 | `plugins` | `[]` | Programs that tell the hook about tools it does not know. See [Plugins](#plugins). |
 
 `$ATC_DIR` moves the state folder (default `~/.claude/atc`).
@@ -753,14 +756,24 @@ measures again before the next:
    A roster emulator shut down this way stays down until it is wanted, as one
    shut down for [going unused](#idle-emulators) does: started again all
    together once it was calm, they brought the pressure back.
-3. **The build limit**, lowered by one. Builds already running carry on; fewer
+3. **An idle simulator** (`pressure.simulators`, off unless set). The booted
+   one unused for the longest is shut down (`simctl shutdown`). It is never one
+   a session holds or is in line for, and never one booted, driven, released or
+   tested on within `recycle.quiet_seconds`. A lease does not show every use:
+   tests started by a script take none. So a simulator also counts as used
+   while a build that names it runs (an Xcode build that names none counts for
+   all of them), and as in use while any process outside it names it. Use that
+   leaves no such trace, such as a person clicking in its window, is not seen.
+   Whoever wants it next boots it again.
+4. **The build limit**, lowered by one. Builds already running carry on; fewer
    start. It goes at most `pressure.limit_drop` under where it was, one step
    every `pressure.limit_seconds`, never under 1, and not at all once you
    have set the limit by hand in the meantime.
 
 When no step has anything to do, the service says so once (a `PRESSURE` line
 and a desktop notification) and does nothing more. **ATC never stops a
-running build or an emulator in use**: that is your decision.
+running build, or an emulator or simulator it can see in use**: that is your
+decision.
 
 - **A probe that does not answer** (it cannot be run, runs out of time, or
   prints no number) is not acted on. The probes that did answer still count.
@@ -774,6 +787,10 @@ running build or an emulator in use**: that is your decision.
 - **Telling people.** The start, a step up from warning to critical and the
   recovery are told to the other sessions with the `announce` command, if
   one is set; the start and a step up also as a desktop notification.
+  `pressure.announce_seconds` holds back the announcement of a warning until
+  it has lasted that long, so that one over in a minute interrupts nobody;
+  its end is then not announced either. Critical is announced at once, and
+  the steps above, the log and the notification never wait.
 
 The events are `pressure` (a change of level, with the probe and its
 reading), `pressure-shed` (each thing stopped), `limit` (each step down, and
@@ -859,6 +876,7 @@ rename, under an exclusive `flock` on `lock`.
 | `emulator-health.json` | each emulator's last measured memory and uptime, its restart state, when its lease was last released, and whether it was shut down for going unused |
 | `roster.json` | where each roster emulator stood at the last sweep; `roster-<serial>.log` is the output of its start command |
 | `disk.json`, `cleanup.json` | the disk monitor's last state, and which warnings it has given; the running clean-up's PID and progress |
+| `simulators.json` | when each simulator was last seen used other than through its lease: by a build, or until it was released (`any`: by a build that names none) |
 | `pressure.json` | the pressure monitor's level and since when, what it has stopped and lowered, when each shed command last ran, each probe's reading at the last pass, a rising probe's recent readings |
 | `dashboard.json` | the running web dashboard's process and port |
 | `dashboard.out` | the output of a dashboard that `panopticon watch` started |
@@ -922,6 +940,7 @@ disk.go          the disk hold, the monitor's check and its warnings, the clean-
 merged.go        merged pull requests' worktrees: the line, the sweep, the git remover
 reclaim.go       the continuous clean-up: build output, build cache, subagent worktrees, run files, tool caches
 disk_trend.go    free-space samples and the rate; the ledger of folder sizes
+simulator.go     shutting down an idle simulator under pressure, and what counts as using one
 serve.go         the services: tuner (and its rule, tuneRule), recycler loop, roster loop, pressure loop, disk monitor, merged clean-up, reclaim, ledger
 service.go       the launchd job
 snapshot.go      the read-only board for the TUI and the dispatcher
