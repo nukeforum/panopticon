@@ -70,12 +70,12 @@ func (m *Model) applyStallClaim(msg stallClaimMsg) {
 }
 
 // stallNotePending reports whether j's outcome is still to go on its ticket: a stalled
-// job that claimed one and has ended. clearCheckedOff keeps such a job until it is noted.
+// job that claimed one and has ended. clearFinished keeps such a job until it is noted.
 func stallNotePending(j core.Job) bool {
 	return j.Kind == "stalled" && j.Ticket != 0 && !j.TicketNoted && j.IsTerminal()
 }
 
-// stallNote is an outcome note owed for a stalled job whose record is gone (dropJob).
+// stallNote is an outcome note owed for a stalled job whose record is gone (oweStallNote).
 type stallNote struct {
 	job core.Job
 	how string
@@ -83,7 +83,7 @@ type stallNote struct {
 
 // stallOutcomeCmds comments the outcome of every stalled job that ended since the last
 // call on its ticket, marking each noted first so it is noted once, and sends the notes
-// dropJob queued. watch calls it after each artifact sweep.
+// oweStallNote queued. watch calls it after each artifact sweep.
 func (m *Model) stallOutcomeCmds() []tea.Cmd {
 	var cmds []tea.Cmd
 	for _, n := range m.stallNotes {
@@ -126,7 +126,13 @@ func (m *Model) applyStallNote(msg stallNoteMsg) {
 // ticket yet (stallOutcomeCmds sends it).
 func (m *Model) dropJob(j core.Job) {
 	m.jobs.Drop(j)
+	m.oweStallNote(j, "cleared by the user while "+string(j.State))
+}
+
+// oweStallNote queues the outcome note of a stalled job whose record is being cleared, if
+// its outcome is not on its ticket yet; how says how it ended.
+func (m *Model) oweStallNote(j core.Job, how string) {
 	if j.Kind == "stalled" && j.Ticket != 0 && !j.TicketNoted {
-		m.stallNotes = append(m.stallNotes, stallNote{job: j, how: "cleared by the user while " + string(j.State)})
+		m.stallNotes = append(m.stallNotes, stallNote{job: j, how: how})
 	}
 }

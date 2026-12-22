@@ -195,9 +195,15 @@ func (a *App) dispositionOf(n int) (DispRec, bool) {
 		// lag). Not a disposition: leave it unresolved so Derive keeps its state.
 		return DispRec{}, false
 	}
-	disp := "closed"
-	if v.MergedAt != nil || v.State == "MERGED" {
+	disp := ""
+	switch {
+	case v.MergedAt != nil || v.State == "MERGED":
 		disp = "merged"
+	case v.State == "CLOSED":
+		disp = "closed"
+	default:
+		// No state, or an unknown one, says nothing: unresolved, as a failed lookup.
+		return DispRec{}, false
 	}
 	return DispRec{Number: n, Title: v.Title, URL: v.URL, Disposition: disp, Base: v.Base,
 		Branch: v.Branch, Head: v.Head}, true

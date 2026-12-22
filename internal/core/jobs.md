@@ -1,6 +1,6 @@
 # Auto-remediation (Jobs)
 
-Code: `jobs.go` (model, store, eligibility, auto-clear), `rebase.go` (session
+Code: `jobs.go` (model, store, eligibility, auto-clear), `jobprs.go` (which jobs' PRs are merged or closed), `rebase.go` (session
 prompts and status parsing), `stalledjob.go` (the stalled kind: its key, seed,
 contract, playbook and prstall ticket), `mux.go` (session command lines), `jobs_cmd.go`
 (`panopticon jobs` / `cancel`). Where the sessions run and how you drive them —
@@ -226,15 +226,47 @@ before per-kind memos know, and its earlier ones of other kinds are
 `cleared["<pr>/<kind>"]`. Such a binary reads the first, ignores the others
 and writes them back; a file it wrote needs no conversion.
 
+**A merged or closed PR's job is cleared, whatever its state.** Its question,
+unreviewed work or failure is moot, so `watch` removes the record,
+`needs_input`, `ready_review`, `failed`, `cancelled` and `retried` ones
+included, also one left from before `watch` started. The session and status
+file go with it, as in auto-clear. The status line says which, why, and what
+the job was: `cleared #N: PR merged (job was: needs input, its question is
+dropped)`. Nothing in the worktree is touched, so unpushed work stays there.
+
+- **Only on GitHub's word.** A PR that is missing from the gather may still be
+  open (an OTHERS PR often is), so each successful gather asks GitHub about
+  every job PR it did not list (`JobPRs`, off the UI thread), unless the
+  [disposition check](README.md#native-gather-the-only-collector) just
+  answered. A failed gather, a failed lookup or an answer without a known state
+  clears nothing.
+- **Few lookups.** `MERGED` is final and asked once. An unlisted PR that is
+  open is asked about again after 30 minutes. A failed lookup waits 5 minutes,
+  doubling up to 80. `CLOSED` is asked again on each gather while the job is
+  still there, since a closed PR can be reopened; a PR back in the list is open.
+  The answers live in memory: a restart asks again.
+- **What waits.** A `queued`, `running` or `pushing` job with a live session (or
+  one about to be launched again) is left until it ends or waits for you, then
+  cleared within a second. So is the session you are typing into on the Jobs
+  tab, until you leave it. An ended stalled job first gets its outcome on its
+  ticket; one that was waiting gets a note there that the PR's end cleared it.
+- **No memo.** A merged PR never comes back, and one that is closed and
+  reopened starts over: the question or unfinished work went with the record,
+  so nothing holds off a new job, a stalled one included. (A `pushed` or `noop`
+  job is checked off, and leaves its memo as above.)
+
+`panopticon jobs` only reads: without a running `watch` it still lists such a
+job, and the next `watch` clears it on its first collect. `poll` clears none.
+
 The status file is also removed whenever a new session starts, so it can't
 inherit the previous session's report.
 
 **A Rex tab is never forgotten while it may be open.** A job record that
-holds a Rex block (`rexBlockId`) and is removed (auto-clear, `x`, `X`) or
+holds a Rex block (`rexBlockId`) and is removed (auto-clear, a merged or closed PR, `x`, `X`) or
 replaced (a new job for the PR while the old job's tab is still open) leaves
 the block on `rexOrphans` in `jobs.json`: PR, kind, claude session, branch,
 worktree, block and Rex session, and why the record went. The store enforces
-this itself (`ClearCheckedOff`, `Drop`, `Put`); the only way a block ID
+this itself (`ClearCheckedOff`, `ClearEnded`, `Drop`, `Put`); the only way a block ID
 leaves the store is `RexBlockGone`, once Rex reported the program's exit,
 closed the block, or no longer lists it. `watch` closes the block straight
 away where it can and, on every collect, tries again to close each block on
@@ -353,7 +385,8 @@ the stall verdicts the gather computes off the UI thread. `poll` starts no job.
   between, the job stops (cancelled, saying why) and the ticket is not
   touched. A claim that fails otherwise (agentbus down) shows on the status
   line and the job runs on. When the job ends (pushed, nothing to do, failed,
-  cancelled, or cleared with `x` before it ended) it comments its outcome
+  cancelled, or cleared before it ended, with `x` or because the PR was merged
+  or closed) it comments its outcome
   there once: `panopticon's stalled job ended: …`, its summary and who the PR
   waits on. A checked-off job is not auto-cleared before that comment is sent.
 - **Seed.** `Resolve stalled PR #N (<url>)…`, then stage 1's blockers,

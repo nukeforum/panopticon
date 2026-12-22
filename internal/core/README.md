@@ -234,10 +234,10 @@ EligibleJobs() → dispatch                              — watch only
 - **Disposition** (merged/closed): `gh pr view <n> --repo <repo> --json
   state,mergedAt,title,url,baseRefName`, run only for stored PR numbers absent from the
   live set (stubbable via `PANOPTICON_DISPOSITION_CMD`). 🔀 merged / 🚪
-  closed, notified and pruned. A PR whose lookup fails, or that is still
-  `OPEN` (it only fell out of this tick's live set, e.g. search-index lag),
-  is neither notified nor pruned: its stored state is carried forward and
-  the lookup retried next tick, so a blip can't swallow a merged
+  closed, notified and pruned. A PR whose lookup fails or names no known
+  state, or that is still `OPEN` (it only fell out of this tick's live set,
+  e.g. search-index lag), is neither notified nor pruned: its stored state is
+  carried forward and the lookup retried next tick, so a blip can't swallow a merged
   notification.
 - **Transient retry.** Every `gh` call (including login and disposition)
   is retried up to twice (after 1s, then 3s) when its stderr looks like a
@@ -560,7 +560,8 @@ render.go       poll stdout render + key block + link/green
 text.go         asciiize / trunc / wrap / display-width helpers
 util.go         itoa helper
 commands.go     start / poll / stop / cron hint / poll beg-eligibility report
-jobs.go         Job model (incl. beg fields) + JobStore + dispatch eligibility (skips held/draft PRs) + ended jobs' memos, one per PR and kind (ClearCheckedOff, remember, clearedBlocks)
+jobs.go         Job model (incl. beg fields) + JobStore + dispatch eligibility (skips held/draft PRs) + ended jobs' memos, one per PR and kind (ClearCheckedOff, ClearEnded, remember, clearedBlocks)
+jobprs.go       which jobs' PRs GitHub says are merged or closed (JobPRs), with the lookups bounded
 holds.go        auto-remediation holds: holds.json store, SetHolds (read-modify-write under holds.lock), ReadHolds/IsHeld/HeldSet, the hold/unhold/holds commands
 dropped.go      pinned merged/closed rows: dropped.json store (atomic), Add/Clear/List
 rebase.go       job session prompts (SeedFor: the task; SystemPromptFor: the panopticon contract), NormalizeStatus, readJobStatus/ApplyReportedStatus (artifact sweep), workDir; no git

@@ -298,13 +298,12 @@ type ClearedJob struct {
 // RexOrphans until the teardown (or a later retry) confirms it gone.
 func (s *JobStore) ClearCheckedOff(keep func(int) bool) []Job {
 	var out []Job
-	for k, j := range s.Jobs {
+	for _, j := range s.Jobs {
 		if !j.IsCheckedOff() || (keep != nil && keep(j.Number)) {
 			continue
 		}
 		s.remember(j, nowUTC())
-		s.orphanRexBlock(j, "auto-cleared ("+string(j.State)+")")
-		delete(s.Jobs, k)
+		s.remove(j.Number, "auto-cleared ("+string(j.State)+")")
 		out = append(out, j)
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].Number < out[b].Number })
@@ -387,10 +386,26 @@ func (s *JobStore) Drop(j Job) {
 	if j.Kind == "stalled" {
 		s.remember(j, nowUTC())
 	}
-	if cur, ok := s.Get(j.Number); ok {
-		s.orphanRexBlock(cur, "cleared ("+string(cur.State)+")")
+	cur, _ := s.Get(j.Number)
+	s.remove(j.Number, "cleared ("+string(cur.State)+")")
+}
+
+// ClearEnded removes the job record of a PR that ended (how: "merged" or "closed"),
+// whatever the job's state. It leaves no memo, for a stalled job either: a merged PR never
+// comes back, and one that is closed and reopened starts over, as the job's question or
+// unfinished work went with the record. Memos the PR already has stay. The record's Rex
+// block, if any, stays on RexOrphans until the caller's teardown confirms it gone.
+func (s *JobStore) ClearEnded(number int, how string) {
+	s.remove(number, "cleared (its PR was "+how+")")
+}
+
+// remove deletes the PR's record, keeping its Rex block, if it still has one, on
+// RexOrphans (why: how the record went).
+func (s *JobStore) remove(number int, why string) {
+	if j, ok := s.Get(number); ok {
+		s.orphanRexBlock(j, why)
 	}
-	delete(s.Jobs, itoa(j.Number))
+	delete(s.Jobs, itoa(number))
 }
 
 // clearedBlocks reports whether an ended job's memo c still holds off a new intent of

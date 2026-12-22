@@ -40,12 +40,13 @@ type quitMsg struct{}
 type collectDoneMsg struct {
 	rm           core.RenderModel
 	newStored    core.PriorState
-	approvedSelf []int             // SELF PRs now APPROVED — the beg-clear trigger set
-	mergedSelf   []core.DispRec    // SELF PRs that merged this tick — reported to the ticketing provider
-	worktrees    map[string]string // branch -> worktree path (from the configured clone)
-	leases       map[string]string // worktree path -> why it is leased (core.WorktreeLeases)
-	atcSnap      *atc.Snapshot     // the ATC board, when ATC is in use on this machine
-	stall        core.StallRun     // the gather's stall verdicts and, when on, the ticket upkeep's result
+	approvedSelf []int              // SELF PRs now APPROVED — the beg-clear trigger set
+	mergedSelf   []core.DispRec     // SELF PRs that merged this tick — reported to the ticketing provider
+	worktrees    map[string]string  // branch -> worktree path (from the configured clone)
+	leases       map[string]string  // worktree path -> why it is leased (core.WorktreeLeases)
+	atcSnap      *atc.Snapshot      // the ATC board, when ATC is in use on this machine
+	jobPRs       map[int]core.JobPR // what GitHub said of the jobs' PRs the gather did not list
+	stall        core.StallRun      // the gather's stall verdicts and, when on, the ticket upkeep's result
 	err          error
 	reason       string
 }
@@ -142,7 +143,12 @@ type Model struct {
 	// worktreeStatusCmd each successful gather starts.
 	wtStatus map[string]wtstatus.Verdict
 
-	jobs      *core.JobStore
+	jobs *core.JobStore
+	// jobPRs is GitHub's last answer about each job's PR that the last successful gather
+	// did not list (core.App.JobPRs): clearFinished clears the jobs of merged and closed
+	// ones. Replaced whole by each successful gather, never changed in place, because the
+	// next collect reads it off the UI thread.
+	jobPRs    map[int]core.JobPR
 	viewing   bool
 	actionMsg string // persistent job-status hint (bottom of the Jobs panel)
 
@@ -388,6 +394,10 @@ func (m Model) collectCmd() tea.Cmd {
 	app := m.app
 	st := m.stored
 	env := m.atc
+	jobNums, jobPRs := make([]int, 0, len(m.jobs.Jobs)), m.jobPRs // read here too: the UI thread owns the store
+	for _, j := range m.jobs.List() {
+		jobNums = append(jobNums, j.Number)
+	}
 	keepStallTickets := app.StallTickets // read here, on the UI thread: the settings screen writes it
 	return func() tea.Msg {
 		facts, err := app.Gather()
@@ -397,7 +407,8 @@ func (m Model) collectCmd() tea.Cmd {
 		mc := app.ComputeMergedClosed(facts.PRs, st)
 		rm := core.Derive(facts, st, mc)
 		done := collectDoneMsg{rm: rm, newStored: core.StateToPrior(rm.State), approvedSelf: core.ApprovedSelfPRs(facts),
-			mergedSelf: core.MergedSelf(mc, st), worktrees: core.WorktreeMap(app.ClonePath)}
+			mergedSelf: core.MergedSelf(mc, st), worktrees: core.WorktreeMap(app.ClonePath),
+			jobPRs: app.JobPRs(jobNums, facts.PRs, mc, jobPRs, time.Now())}
 		// Who is working in a worktree: ATC knows, where it is in use, and it is not
 		// fooled by an idle Gradle daemon, a parked shell or an emulator helper. Without
 		// it, fall back to any process whose cwd is inside the worktree.
@@ -760,6 +771,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.app.FireNotifications(msg.rm)
 			_ = m.app.WriteState(msg.rm)
 			m.stored = msg.newStored
+			m.jobPRs = msg.jobPRs // for sweepArtifacts below
 			// Auto-clear beg flags for PRs that are now APPROVED (operate on the live
 			// store to avoid clobbering concurrent UI toggles), then persist + notify.
 			if cleared := m.begs.ClearFor(msg.approvedSelf); len(cleared) > 0 {

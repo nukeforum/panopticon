@@ -68,7 +68,7 @@ var helpSections = []helpSection{
 		return []string{
 			"A job starts when a SELF PR needs one, one per PR, up to max jobs: rebase for a merge conflict, ci for a failing check (it fixes the branch, or retries a flaky build), feedback for requested changes, stalled for a stalled PR an agent can move (it follows the playbook file and claims the PR's stall ticket; a ticket another agent claimed keeps it off). review starts when a PR you reviewed gets a new commit (auto-review). g starts one by hand. A held or draft PR gets none, nor does one whose worktree another session is using.",
 			"autofix decides how far a job goes: off starts none; confirm (the default) prepares the change and stops; auto pushes it. The session reports its state: ⏸ needs input (only when you must decide or act), 📄 ready (" + push + " pushes it, or posts the review), ✅ pushed or nothing to do (cleared on the next tick), ⚠ failed.",
-			clear + " From a shell, panopticon jobs lists them and panopticon cancel <n> cancels one. Docs: internal/core/jobs.md.",
+			clear + " A job is cleared by itself once its PR is merged or closed. From a shell, panopticon jobs lists them and panopticon cancel <n> cancels one. Docs: internal/core/jobs.md.",
 		}
 	}},
 	{group: grpATC, title: "ATC tab", intro: func(Model) []string {

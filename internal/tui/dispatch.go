@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -188,9 +189,10 @@ func (m Model) manualStartJob(prNum int, force bool) (tea.Model, tea.Cmd) {
 // sweepArtifacts is the per-tick notification-artifact sweep: for each known job it reads
 // the job's status file (if the watched session wrote one) and folds {glyph, summary,
 // state} onto the job via ApplyReportedStatus. This is the sole status home — the mux
-// side-list and the SELF-row inline glyph both read the folded JobStore.
+// side-list and the SELF-row inline glyph both read the folded JobStore. It first clears
+// the finished jobs (clearFinished).
 func (m *Model) sweepArtifacts() {
-	changed := m.clearCheckedOff()
+	changed := m.clearFinished()
 	for _, j := range m.jobs.List() {
 		wasNeedsInput := j.State == core.JobNeedsInput
 		if nj, ok := m.app.ApplyReportedStatus(j); ok {
@@ -233,40 +235,77 @@ func (m *Model) applyCancelRequests() {
 	}
 }
 
-// clearCheckedOff auto-clears jobs that were ALREADY checked off (pushed / nothing to do)
-// before this sweep — so a ✅ stays visible for one full cycle — dropping each one's live
-// session and status file, and leaving a memo so a later dispatch waits for new activity
-// (core.ClearCheckedOff / EligibleJobs). The session the user is typing into (TERMINAL
-// focus) is kept until they leave it. A cleared job's Rex tab that cannot be closed stays
-// on RexOrphans (retryRexOrphans) and its failure is what the status line shows. Reports
-// whether the store changed.
-func (m *Model) clearCheckedOff() bool {
+// clearFinished clears the jobs nobody needs any more: those that were ALREADY checked off
+// (pushed / nothing to do) before this sweep, so a ✅ stays visible for one full cycle, and
+// those whose PR GitHub says is merged or closed (endedJobs), whatever their state. It
+// drops each one's live session and status file. A checked-off job leaves a memo so a
+// later dispatch waits for new activity (core.ClearCheckedOff / EligibleJobs); an ended
+// PR's job leaves none (core.ClearEnded). Two jobs wait: the one whose session the user is
+// typing into (TERMINAL focus), until they leave it, and a stalled one whose outcome is not
+// on its ticket yet, for stallOutcomeCmds. A cleared job's Rex tab that cannot be closed
+// stays on RexOrphans (retryRexOrphans) and its failure is what the status line shows.
+// Reports whether the store changed.
+func (m *Model) clearFinished() bool {
 	typing := -1
 	if m.activeTab == tabJobs && m.muxTermFocus {
 		if s := m.focusedSession(); s != nil {
 			typing = s.num
 		}
 	}
-	// A stalled job whose outcome is not on its ticket yet waits for stallOutcomeCmds.
-	cleared := m.jobs.ClearCheckedOff(func(n int) bool {
+	keep := func(n int) bool {
 		j, _ := m.jobs.Get(n)
 		return n == typing || stallNotePending(j)
-	})
+	}
+	var notes []string
+	cleared := m.jobs.ClearCheckedOff(keep)
+	if len(cleared) > 0 {
+		nums := make([]int, 0, len(cleared))
+		for _, j := range cleared {
+			nums = append(nums, j.Number)
+		}
+		notes = append(notes, "auto-cleared checked-off "+joinHashNums(nums))
+	}
+	for _, j := range m.endedJobs(keep) {
+		how := m.jobPRs[j.Number].Ended()
+		state := strings.ReplaceAll(string(j.State), "_", " ")
+		m.jobs.ClearEnded(j.Number, how)
+		m.oweStallNote(j, fmt.Sprintf("cleared because the PR was %s (it was: %s)", how, state))
+		note := fmt.Sprintf("cleared #%d: PR %s (job was: %s", j.Number, how, state)
+		if j.State == core.JobNeedsInput {
+			note += ", its question is dropped"
+		}
+		notes = append(notes, note+")")
+		cleared = append(cleared, j)
+	}
 	if len(cleared) == 0 {
 		return false
 	}
-	nums := make([]int, 0, len(cleared))
-	for _, j := range cleared {
-		nums = append(nums, j.Number)
-	}
 	// Said before the teardown, so a tab that cannot be closed has the last word.
-	m.setTransient("auto-cleared checked-off " + joinHashNums(nums))
+	m.setTransient(strings.Join(notes, " · "))
 	for _, j := range cleared {
 		m.app.RemoveStatusFile(j.Number)
 		m.host.stop(m, j)
 	}
 	m.clampMuxSel()
 	return true
+}
+
+// endedJobs are the jobs to clear because GitHub said their PR is merged or closed
+// (jobPRs), without those keep exempts. One whose session is working (queued / running /
+// pushing, with a live session or one about to be launched again) is left until it ends or
+// waits for the user.
+func (m *Model) endedJobs(keep func(int) bool) []core.Job {
+	var out []core.Job
+	for _, j := range m.jobs.List() {
+		if m.jobPRs[j.Number].Ended() == "" || keep(j.Number) {
+			continue
+		}
+		if j.InProgressProcessState() && (m.jobSessionLive(j) || m.relaunchPending(j.Number)) {
+			continue
+		}
+		out = append(out, j)
+	}
+	return out
 }
 
 // syncDropped mirrors the pinned merged/closed rows into the render model the frame reads.

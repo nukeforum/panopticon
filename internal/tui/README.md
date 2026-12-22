@@ -357,7 +357,8 @@ Any other value is an error.
     into the job's tab and presses Enter.
   - `x` closes the tab and clears the job.
 
-  `panopticon cancel` and checked-off auto-clear also close the tab. If the
+  `panopticon cancel`, checked-off auto-clear and the clearing of a merged or
+  closed PR's job also close the tab. If the
   close fails, the status line says so (after the "cleared" or "cancelled"
   note, not under it); a cancelled job keeps its block, and a cleared one's
   block goes on `rexOrphans` for the retry. With no
@@ -484,8 +485,8 @@ model.go      Model + messages + NewModel/Init/Update (tick + collect dispatch) 
 bindings.go   the key table (bindings), keyContext, the tip line (tips, fitTips) and pinning it to the window's foot (pinFooter)
 help.go       the help overlay's sections and helpPanel, KeyReference for --help, helpRow/helpPara
 keys.go       key/mouse routing, section/row navigation, hold toggle (context-sensitive h, via core.SetHolds), unseen tracking, help/error overlay keys
-dispatch.go   Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, holds re-read, checked-off clear, dropped sync
-stalledjob.go stalled jobs' prstall tickets: the claim at start (a ticket another agent claimed stops the job), the outcome note at the end, and x's memo (dropJob)
+dispatch.go   Jobs-tab auto-create/manual start, artifact sweep, cancel-request apply, holds re-read, clearing checked-off jobs and those of merged/closed PRs (clearFinished), dropped sync
+stalledjob.go stalled jobs' prstall tickets: the claim at start (a ticket another agent claimed stops the job), the outcome note at the end or when the job is cleared (oweStallNote), and x's memo (dropJob)
 begflow.go    beg toggle/prompt, clock-driven beg compose/draft staging, d beg-review panel, B trigger
 tickets.go    the ticketing provider: start/switch/stop, merged-PR Record (a failed one waits in core's tickets-pending.json, retried each tick while the provider runs and on its next start), Work off the UI thread (stale-result guard), J panel (items, actions), the provider's settings rows
 queueflow.go  per-tick auto-enqueue (in-flight dedupe, attempt log prune/record, notify)
