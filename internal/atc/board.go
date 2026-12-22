@@ -253,23 +253,23 @@ func (b *Board) slotQueue() []Dict {
 }
 
 // emulatorIdle is the seconds since serial was last used by anyone; 0 while a build is
-// running on it. Released, it has no lease to tell, and its last use is kept elsewhere.
+// running on it. Its lease does not tell all of it: a release removes the lease, and a
+// test on a simulator may take none. What was noted of those counts too.
 func (b *Board) emulatorIdle(serial string) float64 {
-	lease, ok := b.leases[serial]
-	if !ok || len(lease) == 0 {
-		used, known := b.e.simulatorUses()[serial]
-		if state := b.e.loadHealth()[serial]; has(state, "last_used") {
-			used, known = num(state, "last_used"), true
+	last := math.Inf(-1)
+	if lease := b.leases[serial]; len(lease) > 0 {
+		if b.building(str(lease, "dir")) {
+			return 0
 		}
-		if !known {
-			return math.Inf(1)
-		}
-		return b.now - used
+		last = num(lease, "last_seen")
 	}
-	if b.building(str(lease, "dir")) {
-		return 0
+	if state := b.e.loadHealth()[serial]; has(state, "last_used") {
+		last = max(last, num(state, "last_used"))
 	}
-	return b.now - num(lease, "last_seen")
+	if used, noted := b.e.simulatorUses()[serial]; noted {
+		last = max(last, used)
+	}
+	return b.now - last
 }
 
 // namedEmulators is the emulators a queued build's command named.

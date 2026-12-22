@@ -56,3 +56,21 @@ func TestABuildJumpsTheLineForADeviceLongUnusedNotOneJustReleased(t *testing.T) 
 		})
 	}
 }
+
+// The lease may be hours old while tests that took none have just run on the simulator.
+func TestATestThatTookNoLeaseCountsAsUseOfTheSimulator(t *testing.T) {
+	e, w := fixture(t)
+	w.sims = []string{simA}
+	bash(t, e, "sess-1", "xcrun simctl launch "+simA+" com.example.app", e.Home)
+	w.now += 4 * 3600
+	w.procs, w.folders = []string{"xcodebuild test -destination id=" + simA}, map[int]string{0: e.Home}
+	look(t, e)
+	w.procs = nil
+	w.now += 300
+	e.locked(func() error {
+		if idle := e.newBoard().emulatorIdle(simA); idle != 300 {
+			t.Errorf("idle for %v s, want 300", idle)
+		}
+		return nil
+	})
+}
