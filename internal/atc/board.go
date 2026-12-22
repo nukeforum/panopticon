@@ -149,6 +149,18 @@ func (b *Board) between(owner, dir string) {
 	b.grants = grants
 }
 
+// ownSlot is 1 when owner's last build in dir still holds a slot with no build running (it
+// ended before anything saw it run, say), which owner's next build there takes over
+// (grantSlot), so it needs no other. Call it after freeSlots, which drops the lapsed ones.
+func (b *Board) ownSlot(owner, dir string) int {
+	for _, grant := range b.grants {
+		if str(grant, "dir") == dir && !b.building(dir) && kin(str(grant, "session"), owner) {
+			return 1
+		}
+	}
+	return 0
+}
+
 // grantSlot holds a slot for owner's build in dir, which is let through. It takes the place
 // of an earlier one there: a folder's builds are counted as one (runningBuilds), and a
 // tool that builds itself for a second at each run would otherwise hold a slot per run.

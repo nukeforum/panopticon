@@ -407,7 +407,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 					}
 					b.dequeue(LaneSlot, placeOwner(laneMine, session))
 					b.laneBuilds().set(buildDir, b.now)
-				case (mine != nil && has(mine, "offered")) || (mine == nil && b.freeSlots() > len(waiting)):
+				case (mine != nil && has(mine, "offered")) || (mine == nil && b.freeSlots()+b.ownSlot(session, buildDir) > len(waiting)):
 					if mine != nil {
 						b.log("granted-from-queue", F("worktree", BuildSlot), F("session", me))
 					}

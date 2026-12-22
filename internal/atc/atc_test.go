@@ -1300,16 +1300,51 @@ func TestRepeatedShortBuildsInOneFolderHoldOneSlot(t *testing.T) {
 	if reason := bash(t, e, "sess-2", build, beta); reason != "" {
 		t.Fatalf("two builds let through in one folder hold two slots: %s", reason)
 	}
-	// The one slot is held, though: with beta's that is the limit. A refused build of
-	// sess-1's own must not give it up either, since its last may still be starting.
-	if reason := bash(t, e, "sess-1", build, alpha); !strings.Contains(reason, "build limit reached") {
-		t.Fatalf("a build is over the limit: %q", reason)
-	}
-	if err := e.locked(func() error { b := e.newBoard(); b.dequeue(BuildSlot, "sess-1"); b.save(); return nil }); err != nil {
-		t.Fatal(err)
-	}
+	// The slot is held, though: with beta's that is the limit for anyone else.
 	if reason := bash(t, e, "sess-3", build, gamma); !strings.Contains(reason, "build limit reached") {
 		t.Fatalf("the slot of a build still starting is given away: %q", reason)
+	}
+	// Now that sess-3 waits, sess-1's next build goes behind it, and does not give up the
+	// slot its last one holds: that build may still be starting.
+	if reason := bash(t, e, "sess-1", build, alpha); !strings.Contains(reason, "You are #2 of 2") {
+		t.Fatalf("a build passes the line in the slot its session's last one left: %q", reason)
+	}
+	if err := e.locked(func() error {
+		b := e.newBoard()
+		if free := b.freeSlots(); free != 0 {
+			t.Errorf("a refused build gave up its session's slot: %d free", free)
+		}
+		b.save()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildIsNotRefusedForTheSlotOfItsSessionsLastOne(t *testing.T) {
+	e, w := fixture(t)
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	alpha, elsewhere := worktree(e, "alpha"), t.TempDir()
+	const build = "./gradlew assembleDebug"
+	for _, dir := range []string{alpha, elsewhere} {
+		// The build dies within seconds, before anything has seen it run, and is started again.
+		if reason := bash(t, e, "sess-1", build, dir); reason != "" {
+			t.Fatal(reason)
+		}
+		w.now += 8
+		if reason := bash(t, e, "sess-1", build, dir); reason != "" {
+			t.Fatalf("a build in %s is refused for the slot its session's last one there holds: %s", dir, reason)
+		}
+		// Another session's build in that folder is another build.
+		if reason := bash(t, e, "sess-2", build, dir); reason == "" {
+			t.Fatalf("another session builds in %s in a slot that is not its own", dir)
+		}
+		if err := e.locked(func() error { b := e.newBoard(); b.dequeue(BuildSlot, "sess-2"); b.save(); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		w.now += e.Builds.GrantPendingSeconds
 	}
 }
 
