@@ -14,7 +14,7 @@ Purpose: source material for the prompt panopticon gives an agent session so tha
 ## 1. Gather (one GraphQL call)
 
 ```
-pullRequest(number:N){ author{login} isDraft baseRefName headRefName headRefOid
+pullRequest(number:N){ author{login} body isDraft baseRefName headRefName headRefOid
   mergeStateStatus reviewDecision mergeQueueEntry{state position}
   commits(last:1){nodes{commit{statusCheckRollup{state}}}}
   reviewRequests(first:10){nodes{requestedReviewer{... on User{login} ... on Team{slug}}}}
@@ -46,6 +46,13 @@ Also gather:
 - A Danger CHANGES_REQUESTED (FUE2 E2E, line-count limit and similar): see section 3.
 - A human CHANGES_REQUESTED: that person must re-review. That's a human ask.
 - Never re-trigger claude[bot]. Never approve. Never dismiss without the user's OK.
+- **A release-freeze hold** ("hold until after the 12-13 freeze"): often nobody lifts it when the freeze ends. Until the freeze date has passed, it waits on the holder. Once it has, draft an ask to the holder to confirm that the hold is lifted (a human-facing post, section 5). Don't treat it as lifted yourself.
+
+**The PR description:** read it too. panopticon's classification doesn't.
+- **CodeRabbit's "Breaking Change Documentation" pre-merge check fails:** first rule out stale parent commits (section 7), which fail the same check and need a rebase, not text. If the PR itself removes or moves public `:kokolib` symbols, add a "Breaking changes" section to the description that lists each old name -> new name (or "removed"), then ask CodeRabbit again as above if its change request stands. Declining the check ("kokolib isn't published") didn't clear it on one PR; on android#44466 CodeRabbit approved anyway, and then the check holds nothing.
+- **"Decision for the owner" with no owner named:** find the epic or program owner, in Jira or on the program's status page. If you find one, it's a human ask to that person (section 5). If you don't, it's a decision for the user. Don't guess a name.
+- **Stale text** ("Stacked on #N" after #N merged or the base moved): check #N's state and the PR's current base, then fix the description. It misleads reviewers and triage. If #N was squash-merged, check for its stale commits too (section 7).
+- Change only the part that is wrong or missing, and keep the rest of the description as it is.
 
 ## 3. Danger blockers: who clears what (from history)
 
@@ -56,7 +63,7 @@ Also gather:
   - Draft the clearance ask with evidence: what changed in onboarding/, why no creator or joiner flow is affected, and which FUE2 tests do or don't exercise it.
   - The ask goes on the PR. Slack #core-exp-activation-onboarding-public is optional, and the user isn't a member of it.
 - **Line-count (danger-loc-check) on a doc-only PR:** the user must OK the dismissal.
-- Danger's screenshot warning is not blocking. Mention it only.
+- **Advisories that never block:** mention them only. They are URLs in tests outside `PlatformEnvironments.kt`, "Robolectric test added", no screenshots for UI files, and the size warning (over 500 lines). A line-count **review** that requests changes (`danger-loc-check`) does block: on a doc-only PR see above, otherwise the user decides whether to split the PR or dismiss the review.
 
 ## 4. Fixing (class b)
 
@@ -105,6 +112,7 @@ Related: don't infer "hold this commit back" from sub-agent prose. A sub-agent s
 - **kokolib `UncaughtExceptionsBeforeTest`** carrying suppressed NPEs that read `Cannot read field "mQueue" because "looper" is null`, from `HarmonyImpl` / `CasperRemoteFlagProvider` / `SharedSettingsProvider.initFlagsKit`. This is a leak from `PushHandlerTest`, tracked as MOB-96350 (agentbus #170). The victim test varies, for example LaunchSettingsComposeViewTest or DeepLinkUtilImplTest.
 - **R8 NPE** in `minifyL360SafetyCenterReleaseWithR8` on play-services-ads (zzawi): requeue once before investigating.
 - **Stale parent commits after a squash merge** (learned on android#43664): when a stacked PR's parent was squash-merged, a child branch still carrying the parent's pre-squash commits shows the parent's files again in its diff. CodeRabbit then fails checks such as "Breaking Change Documentation" on changes already on the default branch. Spot it by comparing the child's commits with the parent's squash commit (`git cherry` or `git range-diff`). The fix is a rebase onto the default branch, which is a force-push: ask the user. Don't paper over it with description text.
+- **"Claude PR Steward stopped watching"** (on many PRs since 2026-12-13; the org settings no longer cover it): not a blocker. Don't wait for the steward to act.
 - **Flaky tests in general:** prove the cause from the test XML's leaked or suppressed exceptions. Under the user's rule #3, file a pre-existing flake as an agentbus ticket with a Jira, after searching for an existing one.
 
 ## 8. Report format (what the session should end with)
@@ -127,13 +135,13 @@ For each PR:
 ## 10. When run as a panopticon `stalled` job (design approved 2026-12-21)
 
 Staged rollout, owned by panopticon-dev:
-1. Deterministic Go classification (who/what/since) → `stalled.json`, watch, and the prstall ticket body. No sessions.
+1. Deterministic Go classification (who/what/since) → `stalled.json`, watch, and the prstall ticket body if stall tickets are on. No sessions.
 2. `kind:"stalled"` sessions, started only when stage 1 finds something actionable.
 3. Executable decisions plus rule #1's timeout.
 
 What the session should do:
 - **Start:** run `agentbus rules` and follow rules #1–#4 as the user's instructions. Read this file. Use stage 1's classification as the starting point, but re-verify against the live PR.
-- **Ownership:** the job owns the PR's prstall ticket. Announce on agentbus before any GitHub write, and check `agentbus read --peek` first so you don't duplicate a peer.
+- **Ownership:** the job owns the PR's stalled work, and its prstall ticket if it has one. Usually it has none: stall tickets (`stallTickets`) were turned off on 2026-12-22. Announce on agentbus before any GitHub write, and check `agentbus read --peek` first so you don't duplicate a peer.
 - **Priority:** rebase > ci > feedback > stalled. If a feedback job is due (open class b threads), report that instead of fixing inline, unless the contract says this job covers it.
 - **Bounded bot rounds:** after replying to a CodeRabbit thread or posting `@coderabbitai review`, wait for its reply as long as panopticon's contract says (1 hour by default). Iterate at most the contract's number of rounds (3 by default), then hand back with the remaining finding as a decision.
 - **Stacked PRs:** if the base PR is the blocker, say so and stop. The base gets its own job.
