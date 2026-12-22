@@ -31,7 +31,7 @@ var wrappers = map[string]bool{
 // opensCommand are the shell words a command can follow on the same line: a brace group
 // or function body, the end of a function's `()`, and the keywords of a compound command.
 var opensCommand = map[string]bool{
-	"{": true, "}": true, ")": true, "!": true,
+	"{": true, "}": true, ")": true, "){": true, "!": true,
 	"if": true, "then": true, "elif": true, "else": true, "while": true, "until": true, "do": true,
 }
 

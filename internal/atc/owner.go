@@ -87,7 +87,9 @@ func (b *Board) claim(key, owner string) bool {
 }
 
 // handBack gives what a finished sub-agent holds to its session, so that the session, or
-// the next sub-agent it starts, carries on where this one stopped.
+// the next sub-agent it starts, carries on where this one stopped. A device its script is
+// still driving stays its own: the script outlives the turn that started it, and would
+// share the device with whichever sub-agent came next.
 func (b *Board) handBack(owner string) {
 	session := sessionOf(owner)
 	var keys []string
@@ -99,6 +101,9 @@ func (b *Board) handBack(owner string) {
 	sort.Strings(keys)
 	for _, key := range keys {
 		lease := b.leases[key]
+		if b.scriptRuns(lease) {
+			continue
+		}
 		lease["session"], lease["name"] = session, b.name(session)
 		b.log("handed-back", F("worktree", key), F("session", b.name(session)), F("previous", b.name(owner)))
 	}

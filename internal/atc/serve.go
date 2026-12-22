@@ -50,6 +50,7 @@ func (e *Env) Serve(out io.Writer) error {
 	go every(e.Recycle.SweepSeconds, "RECYCLER", func() error { return e.RecycleSweep(say, false) })
 	if e.Builds.WatchSeconds > 0 {
 		go every(e.Builds.WatchSeconds, "BUILDS", e.BuildWatch)
+		go every(e.Builds.WatchSeconds, "SCRIPTS", e.ScriptWatch)
 	}
 	if len(e.Devices.Roster) > 0 {
 		go every(rosterSweepSeconds, "ROSTER", func() error { return e.RosterSweep(say) })

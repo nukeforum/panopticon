@@ -159,11 +159,12 @@ func gradleQuery(args []string) bool {
 // a name ending in .sh, or a path to a file that starts with a shell's #! line. A script
 // kept without the extension hides a build as well as one with it.
 func (e *Env) shellScript(word, command, cwd string) (text string, script bool) {
-	text = e.scriptText(word, command, cwd)
-	if strings.HasSuffix(pyBase(word), ".sh") {
-		return text, true
+	named := strings.HasSuffix(pyBase(word), ".sh")
+	if !named && !strings.Contains(word, "/") {
+		return "", false // a command: no need to look for it on disk
 	}
-	if !strings.Contains(word, "/") || !shellShebangRE.MatchString(text) {
+	text = e.scriptText(word, command, cwd)
+	if !named && !shellShebangRE.MatchString(text) {
 		return "", false
 	}
 	return text, true
@@ -175,10 +176,12 @@ func (e *Env) nestedScripts(text, cwd string, depth int) string {
 	found := ""
 	if depth > 0 && text != "" {
 		body := stripHeredocs(text)
+		read := map[string]bool{} // each is looked up on disk once, however often it is run
 		for _, c := range firstWords(body) {
-			if e.isBuildCommand(pyBase(c.word)) {
+			if read[c.word] || e.isBuildCommand(pyBase(c.word)) {
 				continue
 			}
+			read[c.word] = true
 			if inner, script := e.shellScript(c.word, body, cwd); script {
 				if inner != "" && inner != text {
 					found += "\n" + inner + e.nestedScripts(inner, cwd, depth-1)

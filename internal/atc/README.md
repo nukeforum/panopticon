@@ -29,7 +29,7 @@ the worktree and build-limit rules apply to any repository.
 | Resource | Rule |
 |---|---|
 | Worktree | One session at a time. The first session to write in a worktree (an edit, a git state change, a build) holds it; the lease lapses 30 minutes after that session's last write there, or at once when the session exits. A running build keeps the lease alive. Reads are never restricted. See [What counts as a write](#what-counts-as-a-write-in-a-worktree). |
-| Emulator | One session at a time may drive it (install, input, `am start`, UI automation). Reading from it (`logcat`, `dumpsys`) is not restricted. An emulator held by a session that is itself waiting for a build slot is given up after 5 minutes, unless the waiting build's command names that emulator: then it stays with the session until the build has run or left the line. |
+| Emulator | One session at a time may drive it (install, input, `am start`, UI automation). Reading from it (`logcat`, `dumpsys`) is not restricted. A script that drives one counts, and keeps the lease while it runs: see [Scripts that drive an emulator](#scripts-that-drive-an-emulator). An emulator held by a session that is itself waiting for a build slot is given up after 5 minutes, unless the waiting build's command names that emulator: then it stays with the session until the build has run or left the line. |
 | Simulator | The same as an emulator, by its identifier: one session at a time may drive it (`simctl boot`, `install`, `launch`, `erase`…, or tests run through `xcodebuild`); looking at it is not restricted. See [Xcode builds and simulators](#xcode-builds-and-simulators). |
 | Build slots | At most `builds.limit` builds run at once (default 4), Gradle's and Xcode's together. One more slot is kept for builds that only name tasks in light modules (`:module:task`), so a quick module test does not wait behind full builds. |
 | Disk | Under `disk.critical_gb` free, no new build starts until a clean-up has run. The worktree of a merged pull request is removed once nothing uses it. See [Disk space](#disk-space). |
@@ -80,6 +80,26 @@ folder (`~/…`, `$HOME/…`, `${HOME}/…`, `"$HOME"/…`, `"${HOME}"/…`), or
 the one it is run in. A sub-agent's shell stays where its session started, so
 its commands usually name the worktree (`cd ~/<root>/<worktree> && git commit
 …`).
+
+### Scripts that drive an emulator
+
+A command that runs a shell or Python script (`bash rep.sh`, `python3
+drive.py`) often names neither adb nor the emulator, so the hook reads the
+script, and the shell scripts it runs or sources. When it changes a device
+through adb or one of `devices.tool_patterns`, the emulator is leased as if the
+command had driven it. Which emulator is, in this order: the one among the
+script's arguments; the one the script sets a variable to or passes to `adb
+-s`; the one the command does; the one the script falls back on
+(`${1:-emulator-5554}`). When that gives several, or none, nothing is leased.
+
+The lease remembers the script. While it runs, the service keeps the lease
+fresh (it looks every `builds.watch_seconds`), so a long run does not lose its
+emulator halfway, and a sub-agent that ends its turn with the script still
+running keeps the emulator until the script is done.
+
+Not seen: a script in another language, one that finds its emulator at run
+time, and one started by a program other than the shell. `panopticon atc
+emulators` then calls the emulator free. Put its serial on the command line.
 
 ### Xcode builds and simulators
 
@@ -149,6 +169,7 @@ the sub-agent in the hook's input):
   back what a sub-agent holds. The lease moves to whoever used it last, logged
   as `passed`.
 - When a sub-agent finishes, what it held passes to its session (`handed-back`),
+  except an emulator [its script](#scripts-that-drive-an-emulator) is still driving,
   so the next sub-agent can carry on in the same worktree. The lease keeps the
   time of its last write, so it lapses 30 minutes after the sub-agent's last
   write there, as it would have for the sub-agent. A sub-agent that
@@ -300,7 +321,7 @@ through and the services do not start; the event log says so once
 | `builds.xcode.process_pattern` | `^(?:xcodebuild\|swift-build)$` | The program name of a running Xcode build. `""`: none is looked for. |
 | `builds.lane_slots` | 1 | Slots kept for module builds. |
 | `builds.grant_pending_seconds`, `builds.grant_gap_seconds` | 60, 30 | How long a build let through holds its slot before its process shows up, and after its process has gone. One command can run several builds in a row (a script that builds a tool, then the app); without the gap the slot was offered to the next in line between two of them, and that session was then refused. A session starting its own next build does not wait the gap out. A folder holds one slot, however many builds are let through in it, and a session's next build there takes over the one its last build left. |
-| `builds.watch_seconds` | 10 | How often the service looks for builds that have ended, to record how long each ran, and for the ones running, so that a short build's slot is freed soon after it. See [Build times](#build-times). 0 for never. |
+| `builds.watch_seconds` | 10 | How often the service looks for builds that have ended, to record how long each ran, and for the ones running, so that a short build's slot is freed soon after it; and for scripts that drive an emulator. See [Build times](#build-times). 0 for never. |
 | `builds.hook_deadline_seconds` | 20 | A build the hook cannot judge within this long is refused and told to retry. Keep it under the hook's `timeout` in `settings.json`. 0 for no deadline. |
 | `builds.heavy_modules` | `[]` | Modules whose tasks do not qualify for the module-build slot. |
 | `devices.run_directory` | — | A folder under a root holding one sub-folder per emulator serial; working in `…/<run_directory>/emulator-5554` counts as using that emulator. |
@@ -570,6 +591,7 @@ between passes is in `reclaim.json`.
 |---|---|---|
 | Tuner | minute | Samples builds, queue length and CPU idle into `tune.log`; raises the build limit by one when the machine has spent a full window at the limit with builds waiting and CPU to spare. Up only, and not under [pressure](#pressure). |
 | Recycler | `recycle.sweep_seconds` | Measures each emulator's host memory and uptime; restarts one that is due and that nobody is using or waiting for, and notes the others so their holders are told. |
+| Scripts | `builds.watch_seconds` | Keeps the lease on an emulator fresh while the script it was taken for runs. See [Scripts that drive an emulator](#scripts-that-drive-an-emulator). |
 | Builds | `builds.watch_seconds` | Logs how long each build ran once it has ended. See [Build times](#build-times). |
 | Roster | 30 s | Starts a roster emulator that has been gone for the grace. Only runs when `devices.roster` is set. See [The roster](#the-roster). |
 | Emulators | 30 s | Shuts down the free emulator unused longest when more are running than `devices.max_emulators`, and one unused for `devices.idle_seconds`. Only runs when either is set. See [The limit on emulators](#the-limit-on-emulators) and [Idle emulators](#idle-emulators). |
@@ -579,7 +601,7 @@ between passes is in `reclaim.json`.
 | Reclaim | `disk.reclaim.seconds` | Removes stale build output, build-cache entries, finished subagent worktrees, old run files and caches of unused tool versions. See [Continuous clean-up](#continuous-clean-up). |
 | Ledger | half an hour | Measures folder sizes when a measurement is due and no build is running. See [Where the space goes](#where-the-space-goes). |
 
-One failed pass is printed (`TUNER error`, `BUILDS error`, `RECYCLER error`, `ROSTER error`, `EMULATORS error`, `PRESSURE error`, `DISK error`,
+One failed pass is printed (`TUNER error`, `BUILDS error`, `SCRIPTS error`, `RECYCLER error`, `ROSTER error`, `EMULATORS error`, `PRESSURE error`, `DISK error`,
 `CLEANUP error`, `RECLAIM error`, `LEDGER error`) and
 does not stop the loop. `panopticon atc service install` writes a launchd job
 (`~/Library/LaunchAgents/com.panopticon.atc.plist`) that starts `serve` at
@@ -866,7 +888,7 @@ rename, under an exclusive `flock` on `lock`.
 
 | File | Holds |
 |---|---|
-| `leases.json` | worktree or emulator → holding session, its name, last activity, the worktree's path |
+| `leases.json` | worktree or emulator → holding session, its name, last activity, the worktree's path, the script driving the emulator and when it was last seen |
 | `queues.json` | resource → the sessions in line, in order, with tickets and offers |
 | `build-grants.json` | builds let through that still hold a slot: not yet shown by `ps`, running, or only just ended |
 | `module-builds.json` | builds running in the module-build slot |
@@ -940,6 +962,7 @@ disk.go          the disk hold, the monitor's check and its warnings, the clean-
 merged.go        merged pull requests' worktrees: the line, the sweep, the git remover
 reclaim.go       the continuous clean-up: build output, build cache, subagent worktrees, run files, tool caches
 disk_trend.go    free-space samples and the rate; the ledger of folder sizes
+driver.go        scripts that drive an emulator: which one, and keeping its lease while they run
 simulator.go     shutting down an idle simulator under pressure, and what counts as using one
 serve.go         the services: tuner (and its rule, tuneRule), recycler loop, roster loop, pressure loop, disk monitor, merged clean-up, reclaim, ledger
 service.go       the launchd job

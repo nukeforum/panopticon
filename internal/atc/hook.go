@@ -122,6 +122,7 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 	var what, command, cwd string
 	var buildsIn string // the worktree a wrapper script changes into before it builds
 	var plugged pluginVerdict
+	scripts := map[string]string{} // the script that drives each device
 	switch call.Tool {
 	case "Edit", "Write", "NotebookEdit":
 		path := call.ToolInput.FilePath
@@ -176,6 +177,14 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				if !targets.has(serial) {
 					targets.set(serial, "")
 				}
+			}
+		}
+		for _, d := range e.drivers(command, call.ToolInput.Command, cwd) {
+			for _, serial := range sortedKeys(d.serials) {
+				if !targets.has(serial) {
+					targets.set(serial, "")
+				}
+				serials[serial], scripts[serial] = true, d.script
 			}
 		}
 		// Simulators, the same way: the ones the command names are leased when it drives
@@ -331,6 +340,11 @@ func (e *Env) PreToolUse(in io.Reader) (output string, err error) {
 				lease := Dict{"session": session, "name": me, "last_seen": b.now, "dir": nil}
 				if dir != "" {
 					lease["dir"] = dir
+				}
+				if script := scripts[key]; script != "" {
+					lease["script"], lease["script_seen"] = script, b.now
+				} else if hadPrevious && str(previous, "session") == session && b.scriptRuns(previous) {
+					lease["script"], lease["script_seen"] = previous["script"], previous["script_seen"]
 				}
 				waiting := b.queue(key)
 				var noted any = 0
