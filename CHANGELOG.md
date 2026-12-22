@@ -64,6 +64,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   chained in front of the build has to be made again (df00400).
 
 ### Fixed
+- Jobs: a gather that was already running when a PR's job ended no longer
+  starts another job on that PR, nor adds it to the merge queue: it may have
+  read the PR as it was before the job's work. A rebase was started again
+  seconds after one had pushed. The next gather decides; a manual start (`g`)
+  works at once (030cd37).
 - ATC: a build waiting for an emulator moved ahead of the others in line the
   moment that emulator was released, as if it had gone unused for long. Only
   the time since its last use counts now (13a9fe6).
