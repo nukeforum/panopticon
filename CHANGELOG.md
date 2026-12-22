@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 2026-12-22
 
+### Added
+- ATC: a build started by a tool that is not the shell (one an MCP server
+  offers, say) takes a build slot. Such a call never reached the hook as a
+  command, so it ran past the limit. `builds.tool_patterns` names the tools,
+  and the hook's matcher has to include them; a call to one waits in the same
+  line as a build command and is refused in a worktree that is already
+  building. Its worktree is the one a path in its input names, else the
+  session's (ef74f33).
+
 ### Fixed
 - Jobs: a job's Rex tab is no longer lost when its record goes while the tab
   is open. Auto-clear and `x` removed the record before closing the tab, so a
