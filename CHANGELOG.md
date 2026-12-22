@@ -28,6 +28,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   has a stall ticket (fc22dc3).
 - Jobs: `panopticon jobs` says when your edited stalled playbook is not based
   on the version panopticon ships (d37d3b9).
+- CI jobs: the session first checks the failure against the playbook's list of
+  known failures that aren't the PR's (section 7 of
+  `$PANOPTICON_DIR/playbooks/stalled.md`, now also written for ci jobs), before
+  it retries, builds or changes code. The list gains four: the screenshot job's
+  merge conflict that cancels lint, the test build and unit tests; Kotlin's
+  incremental-compile internal error; the build-cache lock timeout; and
+  GitHub's burst limit on GraphQL. The playbook's part on fixing gains two
+  test-writing pitfalls: warnings as errors, and Robolectric's default text
+  measurement (800be1c).
 
 ### Fixed
 - ATC: a build of a few seconds no longer holds its slot for a minute when no
