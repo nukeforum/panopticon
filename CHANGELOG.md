@@ -56,6 +56,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   chained in front of the build has to be made again (df00400).
 
 ### Fixed
+- ATC: a running `gradlew --status` (or `--stop`, `--version`) is not counted as
+  a build. ATC's own clean-up of idle daemons runs one (8739902).
+- ATC: while memory pressure keeps emulators from starting, none is logged as
+  "started again"; whether one is wanted is judged once it is calm, and not at
+  all if another has come free by then (8e06227).
 - ATC: while an Xcode build ran, every hook call asked `lsof` for its folder,
   which takes seconds on a busy machine, with ATC's state locked. Sessions
   queued up behind it and builds were refused ("in use by other sessions for
