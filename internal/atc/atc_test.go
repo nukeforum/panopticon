@@ -1348,6 +1348,68 @@ func TestBuildIsNotRefusedForTheSlotOfItsSessionsLastOne(t *testing.T) {
 	}
 }
 
+func TestAdbBehindAFunctionOrVariableDrivesTheEmulator(t *testing.T) {
+	e, _ := fixture(t)
+	const def = `a() { adb -s emulator-5554 "$@"; }; `
+	drives := []string{
+		def + "a install -r app.apk 2>&1 | tail -2",
+		def + "ls x | head -3; a shell input tap 1 2",
+		def + "for i in 1 2; do a shell am start -n x; done",
+		def + "if a shell input tap 1 2; then echo ok; fi",
+		def + `echo "$(a shell pm clear x)"`,
+		"a(){ adb -s emulator-5554 $*; }\na install app.apk",
+		`A="adb -s emulator-5554"; $A install app.apk`,
+		`A='adb -s emulator-5554' && ${A} shell input tap 1 2`,
+		`ADB=/sdk/platform-tools/adb; "$ADB" -s emulator-5554 install app.apk`,
+		`e() { adb -s emulator-5554 shell input "$@"; }; e tap 1 2`,
+		`bash -c "adb -s emulator-5554 install app.apk"`,
+		`eval 'adb -s emulator-5554 install app.apk'`,
+		`x="$(adb -s emulator-5554 shell am start -n y)"`,
+		`adb -s emulator-5554 shell "input tap 1 2"`,
+		"# don't stop\nadb -s emulator-5554 install app.apk\necho 'done'",
+	}
+	for _, command := range drives {
+		if _, driving, _ := e.deviceTargets(command, e.Home); !driving {
+			t.Errorf("%q drives the emulator", command)
+		}
+	}
+	looks := []string{
+		def + "a logcat -d | tail -5",
+		def + "a exec-out screencap -p > s.png",
+		def + "echo a install",
+		`A="adb -s emulator-5554"; $A logcat -d`,
+		`agentbus send peer "your adb -s emulator-5554 install app.apk was let through"`,
+		`grep -rn 'adb -s emulator-5554 install' docs`,
+		`git commit -m "adb shell input tap on emulator-5554 is gated"`,
+	}
+	for _, command := range looks {
+		if _, driving, _ := e.deviceTargets(command, e.Home); driving {
+			t.Errorf("%q only looks at the emulator, or mentions it", command)
+		}
+	}
+}
+
+func TestARefusedBuildSaysNothingInItsCommandRan(t *testing.T) {
+	e, _ := fixture(t)
+	if err := e.setBuildLimit(1); err != nil {
+		t.Fatal(err)
+	}
+	bash(t, e, "sess-1", "./gradlew assembleDebug", worktree(e, "alpha"))
+	const told = "nothing in this command ran: redo any edits it contained in their own command first"
+	if reason := bash(t, e, "sess-2", "sed -i s/a/b/ x.kt && ./gradlew assembleDebug", worktree(e, "beta")); !strings.Contains(reason, told) {
+		t.Errorf("a refused build is not told that its edits were lost: %q", reason)
+	}
+	if err := e.locked(func() error {
+		b := e.newBoard()
+		if reason := b.laneDenial("sess-3"); !strings.Contains(reason, told) {
+			t.Errorf("a refused module build is not told that its edits were lost: %q", reason)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWhichGitCommandsChangeAWorktree(t *testing.T) {
 	writes := []string{
 		"git commit -m x", "git -C /w/alpha push origin HEAD", "git push", "git push --force-with-lease",

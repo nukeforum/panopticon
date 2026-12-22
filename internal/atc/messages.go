@@ -115,7 +115,7 @@ func (b *Board) slotDenial(session string, emulators []string) string {
 	if len(emulators) > 0 {
 		kept = " (" + strings.Join(emulators, ", ") + ")"
 	}
-	return fmt.Sprintf("ATC: build limit reached. %s Your build was not started; you now hold ticket %s. To be told when a "+
+	return fmt.Sprintf("ATC: build limit reached. %s Your build was not started, and nothing in this command ran: redo any edits it contained in their own command first. You now hold ticket %s. To be told when a "+
 		"slot is yours, run `%s wait %s` with run_in_background: true."+waitAlone+" It exits when a slot is reserved for you; then run this "+
 		"same build within %s. Any worktree this command needed is leased to you while you wait, and so is an emulator you hold "+
 		"that this command named%s. Other emulators are different: while you are in this line, one you hold but have not used "+
@@ -134,7 +134,7 @@ func (b *Board) laneDenial(session string) string {
 	e := b.e
 	entry := b.enqueue(LaneSlot, session)
 	ticket := str(entry, "ticket")
-	return fmt.Sprintf("ATC: build limit reached. %s Your build was not started; you now hold ticket %s. This build qualifies "+
+	return fmt.Sprintf("ATC: build limit reached. %s Your build was not started, and nothing in this command ran: redo any edits it contained in their own command first. You now hold ticket %s. This build qualifies "+
 		"for the module-build line because every task names a module and none is in %s; that line is separate from the general "+
 		"build line and is served by its own slot. To be told when the slot is yours, run `%s wait %s` with run_in_background: "+
 		"true."+waitAlone+" It exits when the slot is reserved for you; then run this same build within %s. Do other work that needs no build "+

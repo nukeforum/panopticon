@@ -258,6 +258,55 @@ func assignmentAt(s string, at int) (end int, a assignment, ok bool) {
 	return valueEnd, assignment{s[at:nameEnd], s[valueStart:valueEnd]}, true
 }
 
+var (
+	adbFunctionRE = regexp.MustCompile(`(\w+)\s*\(\)\s*\{([^}]*\badb\s[^}]*)\}`)
+	adbVariableRE = regexp.MustCompile(`(?:^|[\s;&(])(\w+)=(?:"((?:[^"\s]*/)?adb(?:\s[^"\n]*)?)"|'((?:[^'\s]*/)?adb(?:\s[^'\n]*)?)'|([^\s;&|"']*/adb|adb)(?:$|[\s;&|]))`)
+	allArgumentRE = regexp.MustCompile(`"\$[@*]"|\$[@*]`)
+	mentionsAdbRE = regexp.MustCompile(`\badb\s`)
+)
+
+// adbCommands is command with its adb invocations in plain sight, for adbRE to find. A
+// session that works on one device names it once, in a function or a variable, and then
+// runs `a install app.apk` or `$A install app.apk`: such a call is written out. And a
+// quoted text that only mentions adb (a message, a search pattern) loses the word; text a
+// shell will run keeps it, as in maskQuoted. So does one over several lines, since an
+// apostrophe in a comment would otherwise hide the commands up to the next one.
+func adbCommands(command string) string {
+	if !strings.Contains(command, "adb") {
+		return command
+	}
+	full := command
+	for _, m := range adbVariableRE.FindAllStringSubmatch(command, -1) {
+		name, value := m[1], m[2]+m[3]+m[4]
+		use := regexp.MustCompile(`"\$` + name + `"|"\$\{` + name + `\}"|\$\{` + name + `\}|\$` + name + `\b`)
+		full = use.ReplaceAllLiteralString(full, value)
+	}
+	calls := ""
+	for _, m := range adbFunctionRE.FindAllStringSubmatch(full, -1) {
+		name, body := m[1], m[2]
+		if !allArgumentRE.MatchString(body) {
+			continue // what it does is all in its body
+		}
+		call := regexp.MustCompile(`(?:^|[;&|\n({]|\b(?:do|then|else|if|elif|while|until)\s|!\s)[ \t]*` + name + `[ \t]+([^;&|\n]*)`)
+		for _, c := range call.FindAllStringSubmatch(full, -1) {
+			calls += "\n" + allArgumentRE.ReplaceAllLiteralString(body, c[1])
+		}
+	}
+	var out strings.Builder
+	last := 0
+	for _, m := range quotedRE.FindAllStringIndex(full, -1) {
+		text := full[m[0]:m[1]]
+		out.WriteString(full[last:m[0]])
+		if !strings.Contains(text, "\n") && !strings.Contains(text, "$(") && !strings.Contains(text, "`") && !runsItsArgumentRE.MatchString(full[:m[0]]) {
+			text = mentionsAdbRE.ReplaceAllString(text, "")
+		}
+		out.WriteString(text)
+		last = m[1]
+	}
+	out.WriteString(full[last:])
+	return out.String() + calls
+}
+
 // scriptText is the contents of the script word names, if it can be found: wrappers
 // hide what a command runs.
 func (e *Env) scriptText(word, command, cwd string) string {

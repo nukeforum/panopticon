@@ -504,7 +504,7 @@ func (e *Env) deviceTargets(command, cwd string) (serials map[string]bool, drivi
 	}
 	gradleDevice := e.gradleDeviceTask(command)
 	direct := gradleDevice || e.patterns.deviceTool.MatchString(command)
-	for _, m := range adbRE.FindAllStringSubmatch(command, -1) {
+	for _, m := range adbRE.FindAllStringSubmatch(adbCommands(command), -1) {
 		if adbDrives(pyStrip(m[1])) {
 			direct = true
 		}

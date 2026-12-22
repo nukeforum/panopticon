@@ -49,6 +49,16 @@ to watch it: a loop that polls for it with `pgrep -f` matches its own command
 line and never ends. `panopticon atc status` lists any process still waiting
 for a ticket that is in no line (`stale waiter: …`).
 
+A refused Bash command runs none of its parts: an edit chained in front of a build
+is lost with it and has to be made again, in a command of its own. The refusal of a
+build says so.
+
+`adb` is recognised as a command on the line, inside what a shell is told to run
+(`bash -c "adb …"`), and behind a function or variable the same command defines
+(`a() { adb -s emulator-5554 "$@"; }; a install app.apk`, `A="adb -s …"; $A install …`).
+In any other quoted text, such as a message or a search pattern, it is a mention and
+needs no lease.
+
 ### What counts as a write in a worktree
 
 An `Edit`, `Write` or `NotebookEdit` of a file in it; a Gradle or Xcode build run there;
