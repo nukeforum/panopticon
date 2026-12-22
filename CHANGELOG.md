@@ -64,6 +64,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   chained in front of the build has to be made again (df00400).
 
 ### Fixed
+- ATC: a script that drives an emulator (`bash rep.sh`, `python3 drive.py`)
+  takes its lease, and keeps it while it runs. The emulator was called free
+  and given to another session halfway through. A sub-agent that ends its turn
+  with such a script running keeps the emulator too (b0973ee).
+- ATC: a build in a function written without spaces (`gw(){ ./gradlew …; }`)
+  is seen as a build (b0973ee).
 - ATC: a running `gradlew --status` (or `--stop`, `--version`) is not counted as
   a build. ATC's own clean-up of idle daemons runs one (8739902).
 - ATC: while memory pressure keeps emulators from starting, none is logged as
