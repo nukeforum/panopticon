@@ -130,7 +130,7 @@ func (a *App) printPlaybookBehind() {
 		fmt.Fprintf(a.Out, "\nStalled playbook: %s\n", err)
 	} else if behind {
 		fmt.Fprintf(a.Out, "\nYour edited stalled playbook is not based on the shipped version: %s\n"+
-			"        to update it, move it aside; the next stalled job writes the shipped one, and your edits can go into that\n", a.StalledPlaybookPath())
+			"        to update it, move it aside; the next stalled or ci job writes the shipped one, and your edits can go into that\n", a.StalledPlaybookPath())
 	}
 }
 

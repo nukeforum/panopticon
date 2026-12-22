@@ -285,6 +285,10 @@ func (w WaitingOn) Line() string {
 //go:embed playbooks/stalled.md
 var defaultStalledPlaybook []byte
 
+// knownFailuresSection is the heading of the playbook section that CI jobs read too
+// (App.knownFailures).
+const knownFailuresSection = "7. Recognize known non-PR failures"
+
 // playbookHeaderRe is a written copy's first line: the hash of the text it was written with.
 var playbookHeaderRe = regexp.MustCompile(`^<!-- panopticon:shipped sha256=([0-9a-f]{64})[^\n]*-->\n`)
 
@@ -322,7 +326,8 @@ func readPlaybookCopy(b []byte) (unedited bool, base string) {
 	return false, ""
 }
 
-// StalledPlaybookPath is the playbook file a stalled job's session follows.
+// StalledPlaybookPath is the playbook file a stalled job's session follows, and a CI
+// job's reads one section of (knownFailuresSection).
 func (a *App) StalledPlaybookPath() string {
 	return filepath.Join(a.Dir, "playbooks", "stalled.md")
 }

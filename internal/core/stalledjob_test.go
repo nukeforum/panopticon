@@ -518,7 +518,8 @@ func TestJobsListPlaybookBehind(t *testing.T) {
 		t.Errorf("current: %s", got)
 	}
 	writePlaybook(t, a.StalledPlaybookPath(), []byte("my playbook"))
-	if got := list(); !strings.Contains(got, "not based on the shipped version: "+a.StalledPlaybookPath()) {
+	if got := list(); !strings.Contains(got, "not based on the shipped version: "+a.StalledPlaybookPath()) ||
+		!strings.Contains(got, "the next stalled or ci job writes the shipped one") {
 		t.Errorf("behind: %s", got)
 	}
 }

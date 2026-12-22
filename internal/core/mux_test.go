@@ -212,6 +212,31 @@ func TestSystemPromptRetryAndNeedsInput(t *testing.T) {
 	}
 }
 
+// TestSystemPromptKnownFailures: a CI job, and no other kind, is pointed at the playbook's
+// known-failures section before it builds or retries, and at that section alone; the
+// shipped playbook has the section under that heading.
+func TestSystemPromptKnownFailures(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	for _, kind := range []string{"rebase", "ci", "feedback", "stalled", "review"} {
+		sys := a.SystemPromptFor(Job{Number: 9, Kind: kind, Branch: "b", Base: "main"})
+		if got := strings.Contains(sys, knownFailuresSection); got != (kind == "ci") {
+			t.Errorf("%s: names the known-failures section = %v:\n%s", kind, got, sys)
+		}
+		if kind != "ci" {
+			continue
+		}
+		for _, want := range []string{a.StalledPlaybookPath(), "Before you retry a build, run one or change code", "only that section",
+			"this contract wins", "If the file or the section is missing, go on without it"} {
+			if !strings.Contains(sys, want) {
+				t.Errorf("ci prompt lacks %q:\n%s", want, sys)
+			}
+		}
+	}
+	if n := strings.Count(string(defaultStalledPlaybook), "\n## "+knownFailuresSection); n != 1 {
+		t.Errorf("the shipped playbook has %d sections headed %q, want 1", n, knownFailuresSection)
+	}
+}
+
 // TestNewSessionIDShape: NewSessionID returns a v4-shaped UUID string (8-4-4-4-12).
 func TestNewSessionIDShape(t *testing.T) {
 	id := NewSessionID()

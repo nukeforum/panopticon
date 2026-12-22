@@ -160,6 +160,16 @@ const emptyCommitRetry = `To retry an infra or flaky failure when none of your t
 	`you may push an empty commit to the head branch (git commit --allow-empty, then a plain git push, never forced), ` +
 	`whatever the push rule above says; then report "retried". `
 
+// knownFailures points a CI job at the playbook's list of failures that aren't the PR's.
+// The list stays in that file, which the user can edit: it is about one repo's builds,
+// and stalled jobs read it too.
+func (a *App) knownFailures() string {
+	return fmt.Sprintf("Before you retry a build, run one or change code, read the section %q of %s, and only that section "+
+		"(the rest is for another kind of job): it lists failures that look like the PR's fault but aren't, and what to do about each. "+
+		"If one matches, do what it says instead of fixing the PR; where it and this contract differ, this contract wins. "+
+		"If the file or the section is missing, go on without it. ", knownFailuresSection, a.StalledPlaybookPath())
+}
+
 // SystemPromptFor returns the panopticon contract appended to a job session's system
 // prompt (claude --append-system-prompt), for new and resumed sessions alike.
 func (a *App) SystemPromptFor(j Job) string {
@@ -205,6 +215,7 @@ func (a *App) SystemPromptFor(j Job) string {
 	statuses := `"prepared" | "pushed" | "nothing_to_do" | "needs_input" | "failed"`
 	related, retried := "", ""
 	if j.Kind == "ci" {
+		b.WriteString(a.knownFailures())
 		b.WriteString(emptyCommitRetry)
 		retried = `"retried" once you have retried the failing build, `
 		statuses = `"prepared" | "pushed" | "retried" | "nothing_to_do" | "needs_input" | "failed"`

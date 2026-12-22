@@ -2,7 +2,9 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -176,6 +178,46 @@ func TestCreateStalledJobSession(t *testing.T) {
 	msg, ok := cmds[len(cmds)-1]().(stallClaimMsg)
 	if !ok || msg.ticket != 11 || msg.err != nil || len(f.comments[11]) != 1 {
 		t.Fatalf("claim %+v %v", msg, f.comments)
+	}
+}
+
+// TestCreateJobSessionPlaybook: a ci job reads a section of the playbook file, so it is put
+// in place for one as for a stalled job, and not for the kinds that don't read it. A failed
+// write shows on the status line and the job starts anyway.
+func TestCreateJobSessionPlaybook(t *testing.T) {
+	for _, c := range []struct {
+		kind    string
+		blocked bool // the playbook can't be written
+		want    bool // the file is there afterwards
+	}{
+		{kind: "ci", want: true},
+		{kind: "ci", blocked: true},
+		{kind: "rebase"},
+		{kind: "feedback"},
+		{kind: "review"},
+	} {
+		t.Run(fmt.Sprintf("%s blocked=%v", c.kind, c.blocked), func(t *testing.T) {
+			m, _ := stalledModel(t)
+			p := m.app.StalledPlaybookPath()
+			if c.blocked { // a file where its folder should be
+				if err := os.WriteFile(filepath.Dir(p), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.createJobSession(core.JobIntent{Number: 5, Kind: c.kind})
+			for _, s := range m.muxSessions {
+				defer s.close()
+			}
+			if j, _ := m.jobs.Get(5); j.Kind != c.kind || j.State != core.JobRunning {
+				t.Errorf("job %+v", j)
+			}
+			if _, err := os.Stat(p); (err == nil) != c.want {
+				t.Errorf("playbook there = %v, want %v (%v)", err == nil, c.want, err)
+			}
+			if got := strings.Contains(m.transientMsg, "#5 stalled playbook: "); got != c.blocked {
+				t.Errorf("status line %q, want the failed write there = %v", m.transientMsg, c.blocked)
+			}
+		})
 	}
 }
 

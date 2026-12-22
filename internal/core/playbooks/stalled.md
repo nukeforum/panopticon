@@ -71,6 +71,8 @@ Follow the user's CLAUDE.md:
 - Root-cause fix, a regression test, and a **saboteur**: the new test must fail without the fix. Report that evidence.
 - Test state coverage: empty, error, boundary, ordering.
 - No Mockito in new test files (mockk is fine).
+- The android repo's Kotlin modules compile with warnings as errors, tests included (`allWarningsAsErrors` in build-logic's `KotlinJvmBasePlugin`). A platform-type warning in a throwaway repro test fails the build and costs a whole wait for a build slot, so write those without warnings too.
+- A Robolectric test of text width or overlap passes without the fix under the default graphics mode, which measures text at about 1 px per character. Give it `@GraphicsMode(GraphicsMode.Mode.NATIVE)` and a size qualifier, as `RoundupStatTitleFitTest` in `:timeline` does (`@Config(qualifiers = "w480dp-h800dp")`). The first regression test on android#44939 proved nothing for this reason.
 - One Gradle build per Bash command when files change between builds (ATC slots). A final `--continue` gate covers module unit tests plus ktlint, and lint where applicable.
 - Reread the full diff before committing.
 - Keep docs in step: if the change makes a doc, KDoc or test plan wrong, fix it in the same PR. pr-review-watcher caught stale `test-plan.md` on #43424 after the PR was queued, which was too late.
@@ -109,11 +111,19 @@ Related: don't infer "hold this commit back" from sub-agent prose. A sub-agent s
 
 ## 7. Recognize known non-PR failures (don't "fix" the PR)
 
+Look here before you spend a build slot or change code. panopticon's `ci` jobs read this section too, and only this one.
+
+- **Buildkite's screenshot job failed, and `android-lint`, `debug-android-test-build` and `unit-tests` show errors with it:** look for `CONFLICT (content)` in the screenshot job's log first. That job trial-merges the last develop baseline and exits 1 on a conflict; `cancel_on_build_failing` then cancels the other three, which GitHub shows as errors, not as compile or lint failures (android#43424, #44376, #45006, #45024). A retry fails the same way. The branch has to take in develop:
+  - GitHub reports the PR as conflicting (`gh api repos/<owner>/<repo>/pulls/<N>`: `mergeable` is false; while it is null, ask again): that is panopticon's rebase job, which starts once no other job is active on the PR. Change nothing and don't retry. A `ci` job reports `nothing_to_do` and names the conflict in its summary; a stalled job says a rebase is due.
+  - GitHub reports it as mergeable: no rebase job will start. A `ci` job brings develop into the branch itself, as a change, and reports that as its contract says. On a stacked PR (base not develop) the base has to take develop in first: say so and change nothing.
+- **Kotlin internal error in an incremental compile** (`FqNames can't be derived from DirtyData`, `ClasspathChangesComputer`), usually after merging develop into a worktree that was already built: local build state, not a source error. Run it once more; if it fails again, clean that module.
+- **`Timeout waiting to lock Build cache`:** other builds on the machine hold the cache. Run it again later; change nothing.
+- **`gh` says `API rate limit already exceeded` while `gh api rate_limit` shows budget left:** GitHub's secondary (burst) limit on GraphQL, from many agents at once. REST still works (`gh api repos/<owner>/<repo>/pulls/<N>`, `.../commits/<sha>/check-runs`). Use it, and space out `gh pr view` loops.
 - **kokolib `UncaughtExceptionsBeforeTest`** carrying suppressed NPEs that read `Cannot read field "mQueue" because "looper" is null`, from `HarmonyImpl` / `CasperRemoteFlagProvider` / `SharedSettingsProvider.initFlagsKit`. This is a leak from `PushHandlerTest`, tracked as MOB-96350 (agentbus #170). The victim test varies, for example LaunchSettingsComposeViewTest or DeepLinkUtilImplTest.
 - **R8 NPE** in `minifyL360SafetyCenterReleaseWithR8` on play-services-ads (zzawi): requeue once before investigating.
 - **Stale parent commits after a squash merge** (learned on android#43664): when a stacked PR's parent was squash-merged, a child branch still carrying the parent's pre-squash commits shows the parent's files again in its diff. CodeRabbit then fails checks such as "Breaking Change Documentation" on changes already on the default branch. Spot it by comparing the child's commits with the parent's squash commit (`git cherry` or `git range-diff`). The fix is a rebase onto the default branch, which is a force-push: ask the user. Don't paper over it with description text.
 - **"Claude PR Steward stopped watching"** (on many PRs since 2026-12-13; the org settings no longer cover it): not a blocker. Don't wait for the steward to act.
-- **Flaky tests in general:** prove the cause from the test XML's leaked or suppressed exceptions. Under the user's rule #3, file a pre-existing flake as an agentbus ticket with a Jira, after searching for an existing one.
+- **Flaky tests in general:** prove the cause from the test XML's leaked or suppressed exceptions. A stalled job then does the filing (a `ci` job only names the flake in its summary): under the user's rule #3, file a pre-existing flake as an agentbus ticket with a Jira, after searching for an existing one.
 
 ## 8. Report format (what the session should end with)
 

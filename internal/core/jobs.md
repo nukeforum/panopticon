@@ -295,6 +295,16 @@ Buildkite MCP server, for example).
   session brings the base in instead, as a change.
 - **needs_input** at any point → parks the question on the Jobs tab.
 
+Some failures look like the branch's fault but aren't: a cancelled job shown as
+an error, a known flake, a local build-cache error. The list of them is section
+7 of the [playbook file](#the-playbook-file), shared with stalled jobs. The
+contract has the session read that section, and only that one, before it
+retries, builds or changes code, and go on without it if the file is missing.
+The list is about one repo's builds, so it stays in the file, where you can
+edit it, and out of the prompt. One case ends without a retry: the failing job
+hit a merge conflict that GitHub also reports. The session then reports
+`nothing_to_do`, which frees the PR for its rebase job.
+
 Reading the builds needs Buildkite tools in your Claude setup; panopticon
 never calls Buildkite itself — the session does.
 
@@ -384,7 +394,7 @@ keeps panopticon from starting.
 
 ### The playbook file
 
-When a stalled job is dispatched, `EnsureStalledPlaybook` writes the shipped
+When a stalled or ci job is dispatched, `EnsureStalledPlaybook` writes the shipped
 playbook to `$PANOPTICON_DIR/playbooks/stalled.md` if there is no file, or if
 the one there is an unedited copy of an older version. The write is a rename,
 so a session reading the file sees one version or the other. A written copy
@@ -396,7 +406,7 @@ that line are recognized by their hash (`headerlessPlaybooks`).
 Any other file is yours and is never changed: an edited copy, an empty file, a
 symlink. `panopticon jobs` says so when yours wasn't edited from the shipped
 version, so newer rules may be missing from it. To update it, move it aside,
-let the next stalled job write the shipped one, and put your edits into that.
+let the next stalled or ci job write the shipped one, and put your edits into that.
 A file that can't be read or replaced shows on the status line, and the job
 starts with what is there.
 
