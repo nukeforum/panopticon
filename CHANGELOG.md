@@ -26,6 +26,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   slot, not one each. A tool that builds itself for a second at every run was
   never seen building, so each run held a slot for a minute, and other builds
   were refused with slots free (c6ec082).
+- Stall blockers: a review bot that keeps disputing a fix until it is checked
+  on real hardware is no longer "another round" for an agent. On android#43664
+  CodeRabbit asked, after the author's emulator runs, to "confirm that a real
+  BLE ring failure during Find counts `recordTileRingError` once", which no
+  session can do, so the PR looked agent-actionable for good. The blockers'
+  second read now reads the last comment of only the threads a review bot
+  still disputes, and one that asks for verification on a real device (real or
+  physical device or hardware, BLE-capable, real BLE, on-device tests, with a
+  verify, run, test or confirm in the same sentence) makes the thread a
+  `device-check` blocker: yours, not an agent's. Only the finding is kept in
+  `stalled.json`; an open ticket gets a `blockers changed` comment (392cd3c).
 - Jobs: a job's Rex tab is no longer lost when its record goes while the tab
   is open. Auto-clear and `x` removed the record before closing the tab, so a
   failed close forgot the tab for good (and the "auto-cleared" note hid the
