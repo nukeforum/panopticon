@@ -22,6 +22,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   versions are (1470553).
 
 ### Fixed
+- ATC: a build that dies within seconds and is started again is no longer
+  refused for the slot the first one still holds. It takes that slot over,
+  unless others are waiting in line (d9e78de).
 - ATC: builds let through one after another in the same folder hold one build
   slot, not one each. A tool that builds itself for a second at every run was
   never seen building, so each run held a slot for a minute, and other builds
