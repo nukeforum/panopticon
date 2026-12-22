@@ -312,7 +312,7 @@ func (e *Env) RecycleSweep(out io.Writer, report bool) (err error) {
 				continue
 			}
 			if idled := num(health[serial], "idled"); idled > 0 {
-				health[serial] = Dict{"idled": idled}
+				health[serial] = Dict{"idled": idled, "idled_after": health[serial]["idled_after"], "idled_why": health[serial]["idled_why"]}
 			} else {
 				delete(health, serial)
 			}

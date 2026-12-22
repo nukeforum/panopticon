@@ -463,7 +463,7 @@ func (e *Env) shedEmulator(out io.Writer) (serial string, err error) {
 	}
 	// Left to the roster, it would be started again once the pressure had been calm, wanted
 	// or not, and four of them coming back at once is what brought the pressure back.
-	e.staysDown(serial)
+	e.staysDown(serial, idle, "to free memory")
 	must(e.logEvent("pressure-shed", F("what", "emulator"), F("worktree", serial), F("avd", procs[serial].avd), F("idle_seconds", int(idle))))
 	fmt.Fprintf(out, "PRESSURE: shut down %s (%s), unused for %s.\n", serial, procs[serial].avd, minutes(idle))
 	return serial, nil

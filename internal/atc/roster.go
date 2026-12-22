@@ -157,7 +157,7 @@ func (e *Env) RosterSweep(out io.Writer) (err error) {
 		}
 		// Shut down for going unused: it stays down until it is wanted (wakeIdled).
 		if delete(is, "idle"); num(health[serial], "idled") > 0 {
-			is["idle"] = true
+			is["idle"], is["idle_after"], is["idle_why"] = true, health[serial]["idled_after"], health[serial]["idled_why"]
 			continue
 		}
 		// Under pressure, and until it has been calm for a while, nothing is started.
@@ -333,7 +333,15 @@ func (e *Env) rosterText(serial string, is Dict, now float64) string {
 		return "coming up; adb does not list it as ready yet"
 	}
 	if truthy(is["idle"]) {
-		return "DOWN; shut down after going unused for " + minutes(e.Devices.IdleSeconds) +
+		why := str(is, "idle_why")
+		if why != "" {
+			why += " "
+		}
+		unused := "" // not noted before a version that does
+		if after := num(is, "idle_after"); after > 0 {
+			unused = " for " + minutes(after)
+		}
+		return "DOWN; shut down " + why + "after going unused" + unused +
 			". ATC starts it again when a command names it or when no running emulator is free"
 	}
 	if truthy(is["pressure"]) {

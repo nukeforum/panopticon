@@ -2,6 +2,7 @@ package atc
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -938,8 +939,8 @@ func TestNoEmulatorIsWokenUnderPressureOrBeforeTheCalmPeriodIsOver(t *testing.T)
 // The emulator woken for whoever comes next may not start; then another is woken.
 func TestAnotherEmulatorIsWokenWhenTheFirstDoesNotStart(t *testing.T) {
 	e, w := idling(t)
-	e.staysDown(rosterA)
-	e.staysDown(rosterB)
+	e.staysDown(rosterA, 7200, "")
+	e.staysDown(rosterB, 7200, "")
 	w.devices = nil
 	w.startErr = errors.New("no such avd")
 	sweeps(t, e, w, e.Devices.RosterGraceSeconds+600)
@@ -947,6 +948,32 @@ func TestAnotherEmulatorIsWokenWhenTheFirstDoesNotStart(t *testing.T) {
 	for _, serial := range []string{rosterA, rosterB} {
 		if !strings.Contains(log, `"event": "roster-woken", "worktree": "`+serial+`"`) {
 			t.Errorf("%s was not woken though nothing had started:\n%s", serial, log)
+		}
+	}
+}
+
+// Shut down for memory after 25 minutes unused, it was said to have gone unused for the
+// two hours that devices.idle_seconds allows.
+func TestTheBoardSaysWhyAnEmulatorShutDownForPressureIsDown(t *testing.T) {
+	e, w := idling(t)
+	e.Pressure.Probes = []PressureProbe{{Name: "memory", Command: []string{memProbe}, Warning: over(2)}}
+	w.plugins = map[string]string{memProbe: "2\n"}
+	use(t, e, "sess-2", rosterB)
+	use(t, e, "sess-1", rosterA)
+	release(t, e, rosterA)
+	w.now += 25 * 60
+	pressure(t, e)
+	if shutDown(w) != rosterA {
+		t.Fatalf("shut down %q, want %s", shutDown(w), rosterA)
+	}
+	want := "DOWN; shut down to free memory after going unused for 25m."
+	for _, step := range []string{"at once", "after a recycler pass"} {
+		sweeps(t, e, w, 60)
+		if text := e.rosterText(rosterA, e.loadRoster()[rosterA], w.now); !strings.HasPrefix(text, want) {
+			t.Errorf("%s: %q, want %q", step, text, want)
+		}
+		if err := e.RecycleSweep(io.Discard, false); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
