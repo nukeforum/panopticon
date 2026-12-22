@@ -71,7 +71,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   works at once (030cd37).
 - ATC: a build waiting for an emulator moved ahead of the others in line the
   moment that emulator was released, as if it had gone unused for long. Only
-  the time since its last use counts now (13a9fe6).
+  the time since its last use counts now, a test that took no lease included
+  (13a9fe6, e953b7d).
 - ATC: a script that drives an emulator (`bash rep.sh`, `python3 drive.py`)
   takes its lease, and keeps it while it runs. The emulator was called free
   and given to another session halfway through. A sub-agent that ends its turn
