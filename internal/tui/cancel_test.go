@@ -7,14 +7,15 @@ import (
 )
 
 // A dispatched job must carry the PR's head/base from the gathered row, so the seed
-// prompt names real branches instead of `head "", base ""`.
+// prompt names real branches instead of `head "", base ""`, and its head commit, which
+// ci and rebase memos are checked against.
 func TestCreateJobSessionCarriesHeadAndBase(t *testing.T) {
 	a, _ := seedMuxApp(t, "sleep 30")
 	a.AutoFix, a.MaxJobs = "confirm", 2
 	m := NewModel(a, 0, 600)
 	m.width, m.height = 120, 40
 	m.cached = core.RenderModel{DirtySelf: []int{37},
-		Table1: []core.Row{{Number: 36, Branch: "other", Base: "main"}, {Number: 37, Branch: "feat-37", Base: "develop"}}}
+		Table1: []core.Row{{Number: 36, Branch: "other", Base: "main"}, {Number: 37, Branch: "feat-37", Base: "develop", HeadOid: "oid-37"}}}
 
 	(&m).dispatchJobs()
 	defer func() {
@@ -28,6 +29,9 @@ func TestCreateJobSessionCarriesHeadAndBase(t *testing.T) {
 	}
 	if j.Branch != "feat-37" || j.Base != "develop" {
 		t.Errorf("job must carry head/base from its row, got branch=%q base=%q", j.Branch, j.Base)
+	}
+	if j.HeadOid != "oid-37" {
+		t.Errorf("job must carry its row's head commit, got %q", j.HeadOid)
 	}
 	if stored, _ := a.LoadJobs().Get(37); stored.Base != "develop" {
 		t.Errorf("persisted job lost its base: %+v", stored)

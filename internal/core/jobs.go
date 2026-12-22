@@ -44,6 +44,7 @@ type Job struct {
 	State     JobState `json:"state"`
 	Workspace string   `json:"workspace,omitempty"` // where the SESSION set up its isolated work (agent-reported)
 	Branch    string   `json:"branch"`              // headRefName (hint for the prompt)
+	HeadOid   string   `json:"headOid,omitempty"`   // the PR's head commit when the job started ("" unknown)
 	Base      string   `json:"base"`                // baseRefName (hint for the prompt)
 	SessionID string   `json:"sessionId"`
 	// Model is the claude --model the session was started with (App.ModelFor its kind at
@@ -185,9 +186,13 @@ func (s *JobStore) ReconcileOrphanedJobs(live func(Job) bool) []int {
 	return reconciled
 }
 
-// JobStore is the persisted set of jobs keyed by PR number (jobs.json). Cleared holds a
-// memo of the last auto-cleared checked-off job per PR, so re-dispatch after the clear
-// still waits for something new (see clearedBlocks). RexOrphans holds the Rex blocks
+// JobStore is the persisted set of jobs keyed by PR number (jobs.json). Cleared holds the
+// memos of ended jobs whose record is gone, at most one per PR and kind, so re-dispatch
+// still waits for something new (see clearedBlocks) whatever other kinds ran since. Read
+// and write it through memo, remember and forget: a PR's latest memo is under its number,
+// which is all that binaries before per-kind memos read or write, and its earlier memos
+// of other kinds are under "<number>/<kind>" (memoKey), which those binaries ignore and
+// write back unchanged. RexOrphans holds the Rex blocks
 // whose job record is gone (cleared, or replaced by a newer job for the PR) while the
 // block may still be running: watch keeps closing them until Rex reports them gone.
 type JobStore struct {
@@ -268,19 +273,26 @@ func (s *JobStore) NoteRexOrphanFailure(blockID, why string) {
 	}
 }
 
-// ClearedJob is the memo left behind when a checked-off job auto-clears (and, for a
-// stalled job, whenever it is cleared: see Drop).
+// ClearedJob is the memo an ended job leaves when its record goes: when it auto-clears
+// checked off, when a job of another kind replaces it (put), and, for a stalled job,
+// whenever it is cleared (Drop).
 type ClearedJob struct {
 	Kind      string   `json:"kind"`
 	State     JobState `json:"state"`
 	FailSig   string   `json:"failSig,omitempty"`
 	StallKey  string   `json:"stallKey,omitempty"`
 	StartedAt string   `json:"startedAt"`
-	ClearedAt string   `json:"clearedAt"`
+	// ClearedAt is when the record was cleared or, for one a job of another kind
+	// replaced, when it was last updated (its end).
+	ClearedAt string `json:"clearedAt"`
+	// HeadOid, on a rebase or ci memo, is the PR's head commit when the first job of
+	// another kind since then started ("" while none did, or unknown). Once the head is
+	// another commit, the memo no longer blocks (clearedBlocks).
+	HeadOid string `json:"headOid,omitempty"`
 }
 
 // ClearCheckedOff removes every checked-off (pushed / noop) job from the store, leaving a
-// ClearedJob memo per PR, and returns the removed jobs sorted by PR number. keep, when
+// ClearedJob memo for each, and returns the removed jobs sorted by PR number. keep, when
 // non-nil, exempts a PR (e.g. the session the user is typing into right now). The caller
 // tears down any live session and persists the store; a cleared job's Rex block stays on
 // RexOrphans until the teardown (or a later retry) confirms it gone.
@@ -290,7 +302,7 @@ func (s *JobStore) ClearCheckedOff(keep func(int) bool) []Job {
 		if !j.IsCheckedOff() || (keep != nil && keep(j.Number)) {
 			continue
 		}
-		s.remember(j)
+		s.remember(j, nowUTC())
 		s.orphanRexBlock(j, "auto-cleared ("+string(j.State)+")")
 		delete(s.Jobs, k)
 		out = append(out, j)
@@ -299,13 +311,72 @@ func (s *JobStore) ClearCheckedOff(keep func(int) bool) []Job {
 	return out
 }
 
-// remember leaves j's memo for its PR.
-func (s *JobStore) remember(j Job) {
+// memoKey is the Cleared key of PR number's memo of a kind that is not its latest.
+func memoKey(number int, kind string) string {
+	return itoa(number) + "/" + kind
+}
+
+// memo returns the PR's memo of the kind. The one under the bare number is the newer
+// where both are of the kind (an older binary wrote it over this one's file).
+func (s *JobStore) memo(number int, kind string) (ClearedJob, bool) {
+	if c, ok := s.Cleared[itoa(number)]; ok && c.Kind == kind {
+		return c, true
+	}
+	c, ok := s.Cleared[memoKey(number, kind)]
+	return c, ok && c.Kind == kind
+}
+
+// forget drops the PR's memo of the kind, and no other.
+func (s *JobStore) forget(number int, kind string) {
+	if c, ok := s.Cleared[itoa(number)]; ok && c.Kind == kind {
+		delete(s.Cleared, itoa(number))
+	}
+	delete(s.Cleared, memoKey(number, kind))
+}
+
+// remember leaves j's memo, dated at, as its PR's latest. It replaces the memo of j's
+// kind and keeps the other kinds', except those a push by j made moot.
+func (s *JobStore) remember(j Job, at string) {
+	s.forget(j.Number, j.Kind)
+	s.forgetIfPushed(j)
 	if s.Cleared == nil {
 		s.Cleared = map[string]ClearedJob{}
 	}
+	if last, ok := s.Cleared[itoa(j.Number)]; ok && last.Kind != "" {
+		s.Cleared[memoKey(j.Number, last.Kind)] = last
+	}
 	s.Cleared[itoa(j.Number)] = ClearedJob{Kind: j.Kind, State: j.State, FailSig: j.FailSig, StallKey: j.StallKey,
-		StartedAt: j.StartedAt, ClearedAt: nowUTC()}
+		StartedAt: j.StartedAt, ClearedAt: at}
+}
+
+// headKinds are the kinds whose memo is about one head commit: a conflict, or a set of
+// failing checks. A new head makes it moot.
+var headKinds = []string{"rebase", "ci"}
+
+// forgetIfPushed drops the PR's headKinds memos when j pushed.
+func (s *JobStore) forgetIfPushed(j Job) {
+	if j.State != JobPushed {
+		return
+	}
+	for _, k := range headKinds {
+		s.forget(j.Number, k)
+	}
+}
+
+// noteHead records j's starting head on the PR's headKinds memos that have none, so a
+// push during or after j shows even when j does not report it (a stalled job that pushed
+// and then ended "nothing to do", a cancelled one).
+func (s *JobStore) noteHead(j Job) {
+	for _, k := range headKinds {
+		if c, ok := s.memo(j.Number, k); ok && c.HeadOid == "" && j.HeadOid != "" {
+			c.HeadOid = j.HeadOid
+			key := itoa(j.Number)
+			if s.Cleared[key].Kind != k {
+				key = memoKey(j.Number, k)
+			}
+			s.Cleared[key] = c
+		}
+	}
 }
 
 // Drop removes j's PR's job record, as `x` on the Jobs tab does. A stalled job leaves
@@ -314,7 +385,7 @@ func (s *JobStore) remember(j Job) {
 // stored record's Rex block, if it still has one, stays on RexOrphans.
 func (s *JobStore) Drop(j Job) {
 	if j.Kind == "stalled" {
-		s.remember(j)
+		s.remember(j, nowUTC())
 	}
 	if cur, ok := s.Get(j.Number); ok {
 		s.orphanRexBlock(cur, "cleared ("+string(cur.State)+")")
@@ -322,40 +393,56 @@ func (s *JobStore) Drop(j Job) {
 	delete(s.Jobs, itoa(j.Number))
 }
 
-// clearedBlocks reports whether an auto-cleared memo still holds off a new intent of the
-// given kind for the PR:
+// clearedBlocks reports whether an ended job's memo c still holds off a new intent of
+// the given kind for the PR. A memo holds off only its own kind:
 //   - feedback after a feedback job: only once a human posted new activity
 //     (othersAt) after that job started — review decisions and unresolved threads
 //     linger after a push, so the bare signal would re-dispatch every tick;
-//   - ci after a noop ci job on the SAME failing-check signature: blocked (a push
-//     re-runs CI, so a pushed fix may re-triage);
-//   - rebase after a noop rebase: the usual per-PR debounce from the clear;
 //   - review after a review job: only once a commit landed (commitAt) after that job
 //     started — a review the user chose not to post leaves the 🔁 signal standing;
 //   - stalled after a stalled job, in any end state: while the PR's stall key (sig) is
-//     the one that job started under.
+//     the one that job started under;
+//   - ci after a ci job that did not push, on the SAME failing-check signature (sig):
+//     blocked;
+//   - rebase after a rebase that did not push: the usual per-PR debounce from the clear;
+//   - feedback or review after one that failed or was cancelled (a job of another kind
+//     replaced its record): that debounce, as while its record was there.
 //
-// A pushed rebase / ci memo never blocks — the push changed the head, so a still-dirty
-// or still-failing PR is a genuinely new problem.
-func clearedBlocks(c ClearedJob, kind, sig, othersAt, commitAt string, now time.Time) bool {
+// Jobs of other kinds that ran since change nothing for feedback, review and stalled:
+// their activity time, commit time and key say by themselves whether something is new.
+// A rebase or ci memo is about one head commit, so it stops blocking once the head
+// moved under a job of another kind: a reported push drops the memo (forgetIfPushed), and
+// an unreported one shows as a head (the PR's current one) other than the memo's HeadOid.
+// With no other job since, a head the user moved does not count. A pushed rebase / ci
+// memo never blocks — the push changed the head, so a still-dirty or still-failing PR is
+// a genuinely new problem.
+func clearedBlocks(c ClearedJob, kind, sig, othersAt, commitAt, head string, now time.Time) bool {
 	if c.Kind != kind {
 		return false
 	}
+	recent := func() bool {
+		t, err := time.Parse(time.RFC3339, c.ClearedAt)
+		return err == nil && now.Sub(t) <= jobDebounce
+	}
+	headMoved := c.HeadOid != "" && head != "" && c.HeadOid != head
+	unfinished := c.State == JobFailed || c.State == JobCancelled
 	switch kind {
 	case "feedback":
+		if unfinished {
+			return recent()
+		}
 		return othersAt == "" || othersAt <= c.StartedAt
 	case "review":
+		if unfinished {
+			return recent()
+		}
 		return commitAt == "" || commitAt <= c.StartedAt
 	case "ci":
-		return c.State == JobNoop && c.FailSig == sig
+		return IsTerminal(c.State) && c.State != JobPushed && c.FailSig == sig && !headMoved
 	case "stalled":
 		return c.StallKey == sig
 	case "rebase":
-		if c.State != JobNoop {
-			return false
-		}
-		t, err := time.Parse(time.RFC3339, c.ClearedAt)
-		return err == nil && now.Sub(t) <= jobDebounce
+		return IsTerminal(c.State) && c.State != JobPushed && !headMoved && recent()
 	}
 	return false
 }
@@ -399,8 +486,9 @@ func (s *JobStore) HasActiveJob(number int) bool {
 	return ok && j.IsActive()
 }
 
-// Put upserts a job (stamping UpdatedAt). A live job record supersedes any
-// auto-cleared memo for the PR. A record it replaces whose Rex block j does not carry (a
+// Put upserts a job (stamping UpdatedAt). The record supersedes the PR's memo of its own
+// kind; the other kinds' memos stay, and an ended job of another kind that it replaces
+// leaves its own (see put). A record it replaces whose Rex block j does not carry (a
 // new job for the PR while the old one's tab is still open) leaves that block on
 // RexOrphans: forgetting a block that is gone takes RexBlockGone.
 func (s *JobStore) Put(j Job) {
@@ -417,9 +505,14 @@ func (s *JobStore) Put(j Job) {
 
 // put is Put without the Rex block check.
 func (s *JobStore) put(j Job) {
+	if old, ok := s.Get(j.Number); ok && old.Kind != j.Kind && old.IsTerminal() {
+		s.remember(old, old.UpdatedAt)
+	}
+	s.forget(j.Number, j.Kind)
+	s.forgetIfPushed(j)
+	s.noteHead(j)
 	j.UpdatedAt = nowUTC()
 	s.Jobs[itoa(j.Number)] = j
-	delete(s.Cleared, itoa(j.Number))
 }
 
 // ActiveCount counts in-flight (IsActive) jobs, as if every waiting job's session were
@@ -550,7 +643,8 @@ func ciEligible(j Job, exists bool, sig string) bool {
 // considered after every SELF kind; at most one intent per PR; one active job per
 // PR; global MaxJobs cap; AutoFix off disables everything. A terminal feedback (or review) job is held off re-dispatch by
 // the shared per-PR backoff (eligibleForDispatch) so a PR that still shows the signal
-// is not re-queued every tick.
+// is not re-queued every tick. A kind whose job record is gone is held off by its memo
+// (clearedBlocks), whatever other kinds ran on the PR since.
 //
 // A PR that is HELD is excluded from every kind — panopticon takes NO automated
 // remediation for it regardless of updates. The effective hold predicate is
@@ -586,9 +680,14 @@ func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 		}
 	}
 	skip := func(n int) bool { return held[n] || draftSelf[n] || leased[n] }
+	// A record of the kind itself decides for its kind; no record, or one of another
+	// kind, leaves that to the kind's memo.
 	blocked := func(n int, kind, sig, commitAt string) bool {
-		c, ok := s.Cleared[itoa(n)]
-		return ok && clearedBlocks(c, kind, sig, rm.OthersActivityAt[n], commitAt, now)
+		if j, ok := s.Get(n); ok && j.Kind == kind {
+			return false
+		}
+		c, ok := s.memo(n, kind)
+		return ok && clearedBlocks(c, kind, sig, rm.OthersActivityAt[n], commitAt, rm.HeadOf(n), now)
 	}
 
 	active := s.SlotsTaken(live)
@@ -606,7 +705,7 @@ func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 		if exists && j.IsActive() {
 			continue // one active job per PR
 		}
-		if !eligibleForDispatch(j, exists, now) || (!exists && blocked(n, "rebase", "", "")) {
+		if !eligibleForDispatch(j, exists, now) || blocked(n, "rebase", "", "") {
 			continue
 		}
 		out = append(out, JobIntent{Number: n, Kind: "rebase"})
@@ -627,7 +726,7 @@ func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 			continue
 		}
 		sig := SignatureOf(cf.Checks)
-		if !ciEligible(j, exists, sig) || (!exists && blocked(n, "ci", sig, "")) {
+		if !ciEligible(j, exists, sig) || blocked(n, "ci", sig, "") {
 			continue
 		}
 		out = append(out, JobIntent{Number: n, Kind: "ci", FailSig: sig, BuildURLs: cf.URLs})
@@ -646,7 +745,7 @@ func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 		if exists && j.IsActive() {
 			continue // one active job per PR
 		}
-		if !eligibleForDispatch(j, exists, now) || (!exists && blocked(n, "feedback", "", "")) {
+		if !eligibleForDispatch(j, exists, now) || blocked(n, "feedback", "", "") {
 			continue
 		}
 		out = append(out, JobIntent{Number: n, Kind: "feedback"})
@@ -666,7 +765,7 @@ func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 		if exists && j.IsActive() {
 			continue
 		}
-		if !stalledEligible(j, exists, sc.Key, now) || (!exists && blocked(n, "stalled", sc.Key, "")) {
+		if !stalledEligible(j, exists, sc.Key, now) || blocked(n, "stalled", sc.Key, "") {
 			continue
 		}
 		out = append(out, JobIntent{Number: n, Kind: "stalled", Stalled: sc})
@@ -690,7 +789,7 @@ func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 		if exists && j.IsActive() {
 			continue
 		}
-		if !eligibleForDispatch(j, exists, now) || (!exists && blocked(n, "review", "", rc.LastCommitAt)) {
+		if !eligibleForDispatch(j, exists, now) || blocked(n, "review", "", rc.LastCommitAt) {
 			continue
 		}
 		out = append(out, JobIntent{Number: n, Kind: "review"})

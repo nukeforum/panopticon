@@ -207,6 +207,16 @@ type ReviewCandidate struct {
 	LastCommitAt string
 }
 
+// HeadOf returns a SELF PR's head commit from the last gather, "" when it is not known.
+func (rm RenderModel) HeadOf(n int) string {
+	for _, r := range rm.Table1 {
+		if r.Number == n {
+			return r.HeadOid
+		}
+	}
+	return ""
+}
+
 // PRBranches returns the head and base branch of a PR from the last gather — a SELF row
 // or a re-review candidate — for a job's prompt; "" when the PR is neither.
 func (rm RenderModel) PRBranches(n int) (head, base string) {

@@ -190,7 +190,8 @@ collect cycle, then the next artifact sweep clears it — job record, live
 session and status file — exactly like `x` on the Jobs tab (the session you're
 typing into in TERMINAL focus is kept until you leave it). A small memo
 (`cleared` in `jobs.json`) is left so the PR can get a fresh session for
-*new* activity rather than the lingering signal: a cleared **feedback** job
+*new* activity rather than the lingering signal. There is one per PR and
+**kind**, and it holds off only its own kind: a cleared **feedback** job
 re-dispatches only once a human reviews/comments after that job started
 (`CHANGES_REQUESTED` and unresolved threads outlive a push); a cleared
 **review** job re-dispatches only once a commit lands after that job started
@@ -198,8 +199,34 @@ re-dispatches only once a human reviews/comments after that job started
 job blocks the same failing-check signature; a **noop rebase** uses the
 30-minute debounce from the clear; a **stalled** job's memo, left whenever it
 is cleared, blocks while the PR's stall key is the one it started under. A
-pushed rebase/ci memo never blocks. The
-status file is also removed whenever a new session starts, so it can't
+pushed rebase/ci memo never blocks.
+
+Storing a job drops the memo of its own kind and leaves the others, except
+that a push makes a ci or rebase memo moot. (With one memo per PR, a stalled and a feedback job that both found
+nothing to do erased each other's, and kept restarting each other.) So:
+
+| Memo of | After a job of another kind that did not push | After one that pushed |
+|---|---|---|
+| feedback, review, stalled | still blocks, by its own rule | the same: its activity time, commit time or stall key says whether something is new |
+| ci, rebase | still blocks, by its own rule | dropped: it was about the old head |
+
+A push a job did not report counts too: the ci or rebase memo notes the PR's
+head commit when the first job of another kind starts after it (`headOid`,
+from the job's own), and stops blocking once the head is another one. A head
+you moved with no job in between does not lift it.
+
+An ended job that is not cleared but **replaced** by a job of another kind
+leaves a memo too, dated when it ended. A `retried`, `failed` or `cancelled`
+ci memo blocks its signature, as the record did; a `failed` or `cancelled`
+rebase, feedback or review memo blocks for the 30-minute debounce. And a
+leftover ended record of one kind never bypasses another kind's memo.
+
+In the file a PR's latest memo is `cleared["<pr>"]`, the only one binaries
+before per-kind memos know, and its earlier ones of other kinds are
+`cleared["<pr>/<kind>"]`. Such a binary reads the first, ignores the others
+and writes them back; a file it wrote needs no conversion.
+
+The status file is also removed whenever a new session starts, so it can't
 inherit the previous session's report.
 
 **A Rex tab is never forgotten while it may be open.** A job record that
@@ -302,8 +329,8 @@ the stall verdicts the gather computes off the UI thread. `poll` starts no job.
   the review decision; whether the PR is in the merge queue; and a hook for
   stage 3's answered decisions (empty for now). While the key is unchanged the
   PR gets no new stalled job: not while the ended job is in the store, in any
-  end state, and not after it is cleared by auto-clear, `x` or `X`, which leave
-  a memo with the key. A stall needs an hour of quiet, so even the session's
+  end state, and not after it is cleared by auto-clear, `x` or `X`, or replaced
+  by a job of another kind, which leave a memo with the key. A stall needs an hour of quiet, so even the session's
   own posts start a new job at most once per stall.
 - **Its prstall ticket.** The dispatch read takes the PR's open stall ticket
   and its assignee from agentbus (`agentbus --json service tickets prstall`,

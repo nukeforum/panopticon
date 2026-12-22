@@ -560,7 +560,7 @@ render.go       poll stdout render + key block + link/green
 text.go         asciiize / trunc / wrap / display-width helpers
 util.go         itoa helper
 commands.go     start / poll / stop / cron hint / poll beg-eligibility report
-jobs.go         Job model (incl. beg fields) + JobStore + dispatch eligibility (skips held/draft PRs) + checked-off auto-clear memo (ClearCheckedOff)
+jobs.go         Job model (incl. beg fields) + JobStore + dispatch eligibility (skips held/draft PRs) + ended jobs' memos, one per PR and kind (ClearCheckedOff, remember, clearedBlocks)
 holds.go        auto-remediation holds: holds.json store, SetHolds (read-modify-write under holds.lock), ReadHolds/IsHeld/HeldSet, the hold/unhold/holds commands
 dropped.go      pinned merged/closed rows: dropped.json store (atomic), Add/Clear/List
 rebase.go       job session prompts (SeedFor: the task; SystemPromptFor: the panopticon contract), NormalizeStatus, readJobStatus/ApplyReportedStatus (artifact sweep), workDir; no git

@@ -102,6 +102,7 @@ func (m *Model) createJobSession(intent core.JobIntent) []tea.Cmd {
 		SessionID: core.NewSessionID(), Model: m.app.ModelFor(intent.Kind),
 	}
 	j.Branch, j.Base = m.cached.PRBranches(j.Number)
+	j.HeadOid = m.cached.HeadOf(j.Number)
 	if j.Kind == "stalled" {
 		j.StallKey, j.Blockers, j.Ticket, j.TicketErr = intent.Stalled.Key, intent.Stalled.Blockers, intent.Stalled.Ticket, intent.Stalled.TicketErr
 		// The session reads the playbook file: put the shipped one there if there is none.
