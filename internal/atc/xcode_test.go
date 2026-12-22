@@ -2,6 +2,7 @@ package atc
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -171,6 +172,7 @@ func TestRunningXcodeBuilds(t *testing.T) {
 	}
 	// The folders cannot be read at all: each still counts as a build.
 	w.folders = nil
+	os.Remove(e.foldersPath())
 	if builds, _ := e.runningBuilds(0); len(builds) != 5 {
 		t.Errorf("without lsof every build still counts, apart: %+v", builds)
 	}
@@ -183,6 +185,40 @@ func TestRunningXcodeBuilds(t *testing.T) {
 	if e.patterns = p; len(mustBuilds(t, e)) != 1 {
 		t.Error("with no process pattern only Gradle's builds are listed")
 	}
+}
+
+func TestAnXcodeBuildsFolderIsAskedForOnce(t *testing.T) {
+	e, w := fixture(t)
+	alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+	in := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, b := range mustBuilds(t, e) {
+			got = append(got, b.dir)
+		}
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Fatalf("builds run in %v, want %v", got, want)
+		}
+	}
+	w.procs = []string{"xcodebuild -scheme App test"}
+	in("pid 7000") // it could not be read this time, which is not remembered
+	w.folders = map[int]string{0: alpha}
+	in(alpha)
+	asked := w.lookups
+	for range 5 {
+		in(alpha)
+	}
+	if w.lookups != asked {
+		t.Fatalf("a running build's folder is asked for again, %d times", w.lookups-asked)
+	}
+	// Another build starts: only that one is new.
+	w.procs = append(w.procs, "swift-build -c release")
+	w.folders = map[int]string{1: beta}
+	in(alpha, beta)
+	// An hour on, another process has the first one's id.
+	w.now += 3600
+	w.folders = map[int]string{0: beta, 1: beta}
+	in(beta)
 }
 
 func mustBuilds(t *testing.T, e *Env) []build {

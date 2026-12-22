@@ -2,6 +2,7 @@ package atc
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -190,7 +191,6 @@ func (e *Env) xcodeProcesses(ps string, builds []build, index map[string]int) []
 		return builds
 	}
 	var found []build
-	var pids []string
 	for _, line := range strings.Split(ps, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 3 || !pattern.MatchString(pyBase(fields[2])) {
@@ -201,12 +201,11 @@ func (e *Env) xcodeProcesses(ps string, builds []build, index map[string]int) []
 			continue
 		}
 		found = append(found, build{pid: fields[0], elapsed: fields[1], tasks: invocation(c), tool: pyBase(fields[2])})
-		pids = append(pids, fields[0])
 	}
 	if len(found) == 0 {
 		return builds
 	}
-	folders := e.workingFolders(pids)
+	folders := e.buildFolders(found)
 	for _, b := range found {
 		b.dir = "pid " + b.pid
 		if folder := folders[b.pid]; folder != "" {
@@ -238,10 +237,49 @@ func (e *Env) skipsXcode(c simpleCommand) bool {
 	return onlyCleans(c)
 }
 
-// workingFolders is the folder each of the processes is working in, by process id.
+func (e *Env) foldersPath() string { return e.path("xcode-folders.json") }
+
+// buildFolder is the folder a running build works in, as once read, and when the build
+// started: a process id comes round again.
+type buildFolder struct {
+	Dir     string  `json:"dir"`
+	Started float64 `json:"started"`
+}
+
+// buildFolders is the folder each build works in, by process id. It is asked of the
+// machine once per build and remembered: lsof takes seconds on a busy machine, and most
+// callers hold the lock that every session's hook waits on.
+func (e *Env) buildFolders(builds []build) map[string]string {
+	known, kept := map[string]buildFolder{}, map[string]buildFolder{}
+	readJSON(e.foldersPath(), &known)
+	folders, started := map[string]string{}, map[string]float64{}
+	var unread []string
+	for _, b := range builds {
+		elapsed, err := parseElapsed(b.elapsed)
+		started[b.pid] = e.Now() - elapsed
+		if was, ok := known[b.pid]; ok && err == nil && math.Abs(was.Started-started[b.pid]) < 5 {
+			folders[b.pid], kept[b.pid] = was.Dir, was
+		} else {
+			unread = append(unread, b.pid)
+		}
+	}
+	if len(unread) == 0 {
+		return folders
+	}
+	for pid, dir := range e.workingFolders(unread) {
+		folders[pid], kept[pid] = dir, buildFolder{dir, started[pid]}
+	}
+	// Two writers may each lose what the other read; it is then read once more. Not being
+	// able to keep it costs time, not correctness.
+	_ = writeFile(e.foldersPath(), encode(kept, true))
+	return folders
+}
+
+// workingFolders is the folder each of the processes is working in, by process id. The
+// options keep lsof from looking up names of hosts and ports, and from calls that block.
 func (e *Env) workingFolders(pids []string) map[string]string {
 	folders := map[string]string{}
-	out, err := e.Run(4*time.Second, "lsof", "-a", "-d", "cwd", "-Fpn", "-p", strings.Join(pids, ","))
+	out, err := e.Run(4*time.Second, "lsof", "-n", "-P", "-w", "-b", "-a", "-d", "cwd", "-Fpn", "-p", strings.Join(pids, ","))
 	if err != nil {
 		return folders
 	}

@@ -95,8 +95,8 @@ match`, …), nor is an `xcodebuild` whose only action is `clean`.
 
 A running build is a process whose program matches
 `builds.xcode.process_pattern` (`xcodebuild`, `swift-build`); the tools above
-all end in one. Its worktree is the one its working folder is in (read with
-`lsof`), since the command line does not say. Several such processes in one
+all end in one. Its worktree is the one its working folder is in (read once,
+with `lsof`), since the command line does not say. Several such processes in one
 folder are one build. A build started from the Xcode app is not seen: it runs
 no such process.
 
@@ -853,6 +853,7 @@ rename, under an exclusive `flock` on `lock`.
 | `build-grants.json` | builds let through that still hold a slot: not yet shown by `ps`, running, or only just ended |
 | `module-builds.json` | builds running in the module-build slot |
 | `builds-running.json` | the builds seen running at the service's last look, each with when it started |
+| `xcode-folders.json` | the folder each running Xcode build works in, read once per build |
 | `config.json` | the build limit in force |
 | `emulator-health.json` | each emulator's last measured memory and uptime, its restart state, when its lease was last released, and whether it was shut down for going unused |
 | `roster.json` | where each roster emulator stood at the last sweep; `roster-<serial>.log` is the output of its start command |

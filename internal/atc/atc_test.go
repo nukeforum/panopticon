@@ -49,6 +49,7 @@ type machine struct {
 	// Xcode: the folder each process in procs works in, by its place there; nil when the
 	// folders cannot be read. sims: the booted simulators; noSims: simctl does not answer.
 	folders map[int]string
+	lookups int // how often the folders were asked for
 	sims    []string
 	noSims  bool
 }
@@ -196,6 +197,7 @@ func (w *machine) run(_ time.Duration, argv ...string) (string, error) {
 		return out, nil
 	}
 	if argv[0] == "lsof" && len(argv) > 2 && argv[len(argv)-2] == "-p" {
+		w.lookups++
 		if w.folders == nil {
 			return "", fmt.Errorf("lsof: no such process")
 		}
