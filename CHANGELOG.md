@@ -40,6 +40,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   verify, run, test or confirm in the same sentence) makes the thread a
   `device-check` blocker: yours, not an agent's. Only the finding is kept in
   `stalled.json`; an open ticket gets a `blockers changed` comment (392cd3c).
+- Jobs: a job that ended with nothing new to do no longer runs again because a
+  job of another kind ran on the PR in between. A PR kept one memo of its last
+  ended job, and any new job erased it: on android#43664 a stalled job ran
+  again under an unchanged stall key after a feedback job, and the two could
+  keep restarting each other. `cleared` in `jobs.json` now holds one memo per
+  PR and kind, also for an ended job that another kind's job replaces. A ci or
+  rebase memo still gives way once another job pushed or the head moved under
+  it. Older binaries can read the file, and theirs loads unchanged (51a1ece).
 - Jobs: a job's Rex tab is no longer lost when its record goes while the tab
   is open. Auto-clear and `x` removed the record before closing the tab, so a
   failed close forgot the tab for good (and the "auto-cleared" note hid the
