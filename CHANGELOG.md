@@ -38,7 +38,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   test-writing pitfalls: warnings as errors, and Robolectric's default text
   measurement (800be1c).
 
+### Changed
+- ATC: the refusal of a build says that nothing in its command ran, so an edit
+  chained in front of the build has to be made again (df00400).
+
 ### Fixed
+- ATC: `adb` run through a function or variable the command defines (`a() { adb
+  -s <serial> "$@"; }; a install …`) needs the emulator's lease like any other;
+  it slipped past. A quoted text that only mentions such a command, as in a
+  message or a search, is no longer refused (df00400).
 - ATC: a build of a few seconds no longer holds its slot for a minute when no
   hook call happened to run beside it. The service, which looks at the running
   builds every `builds.watch_seconds`, now marks the slot as used, so it is
