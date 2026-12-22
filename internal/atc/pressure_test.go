@@ -905,6 +905,36 @@ func contains(list []string, want string) bool {
 	return false
 }
 
+// Whether an emulator is wanted is judged once one may be started, not under pressure:
+// woken then it was only held back, and started later though another had come free.
+func TestNoEmulatorIsWokenUnderPressureOrBeforeTheCalmPeriodIsOver(t *testing.T) {
+	e, w := idling(t)
+	e.Devices.IdleSeconds = 0
+	e.Pressure.Probes = []PressureProbe{{Name: "memory", Command: []string{memProbe}, Warning: over(2)}}
+	e.Pressure.Emulators = true
+	w.plugins = map[string]string{memProbe: "2\n"}
+	w.now += 2 * e.Recycle.QuietSeconds
+	pressure(t, e)
+	w.now += e.Pressure.Seconds
+	pressure(t, e)
+	const woken = `"event": "roster-woken"`
+	rosterSweep(t, e)
+	w.plugins[memProbe] = "1\n"
+	pressure(t, e)
+	rosterSweep(t, e)
+	if log := events(t, e); strings.Contains(log, woken) {
+		t.Fatalf("an emulator is woken while none may be started:\n%s", log)
+	}
+	// One comes free before the calm period is over: no other is wanted.
+	attach(w, rosterA, "00:30")
+	w.now += e.Pressure.CalmSeconds + 60
+	pressure(t, e)
+	sweeps(t, e, w, e.Devices.RosterGraceSeconds+120)
+	if log := events(t, e); strings.Contains(log, woken) || len(w.started) != 0 {
+		t.Fatalf("an emulator is started though one is free: %q\n%s", startedSerials(w), log)
+	}
+}
+
 // The emulator woken for whoever comes next may not start; then another is woken.
 func TestAnotherEmulatorIsWokenWhenTheFirstDoesNotStart(t *testing.T) {
 	e, w := idling(t)

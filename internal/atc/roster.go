@@ -149,7 +149,7 @@ func (e *Env) RosterSweep(out io.Writer) (err error) {
 	var procs map[string]emulator
 	present := len(e.emulatorsPresent(listed, health, after, now))
 	pressed := e.pressureHold() != ""
-	health = e.wakeIdled(out, listed, listedAt, after, health)
+	health = e.wakeIdled(out, listed, listedAt, after, health, pressed)
 	for _, entry := range e.Devices.Roster {
 		serial, is := entry.Serial, after[entry.Serial]
 		if state := str(is, "state"); state != rosterDown && state != rosterFailed && state != rosterElsewhere {
@@ -218,7 +218,10 @@ func (e *Env) RosterSweep(out io.Writer) (err error) {
 //
 // Up again means up in a listing made after it was shut down (listedAt): the idle sweep
 // runs beside the roster's, and one it shut down after the roster listed it is not back.
-func (e *Env) wakeIdled(out io.Writer, listed map[string]string, listedAt float64, roster, health map[string]Dict) map[string]Dict {
+//
+// While nothing may be started for pressure (pressed) none is woken: whether one is
+// wanted is judged when it can be started, and one may well be free by then.
+func (e *Env) wakeIdled(out io.Writer, listed map[string]string, listedAt float64, roster, health map[string]Dict, pressed bool) map[string]Dict {
 	idled := false
 	for _, state := range health {
 		idled = idled || num(state, "idled") > 0
@@ -256,7 +259,7 @@ func (e *Env) wakeIdled(out io.Writer, listed map[string]string, listedAt float6
 				coming = true
 			}
 		}
-		if !free && !coming {
+		if !free && !coming && !pressed {
 			for _, entry := range e.Devices.Roster {
 				if num(health[entry.Serial], "idled") > 0 {
 					delete(health[entry.Serial], "idled")

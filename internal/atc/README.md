@@ -664,7 +664,8 @@ is listed as down for that reason, and comes back when it is wanted:
   ATC is starting it, and the roster starts it at its next sweep.
 - **No running emulator is free.** Every one is held or has a line, and none
   is booting: the roster starts the first one it shut down, after the grace,
-  so that a session looking for an emulator finds one.
+  so that a session looking for an emulator finds one. Under
+  [pressure](#pressure) that waits until emulators may be started again.
 
 Both are logged as `roster-woken`, with which it was. An emulator that is not
 on the roster stays down, as with the limit. Its data is kept.
