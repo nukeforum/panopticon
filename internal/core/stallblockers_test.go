@@ -108,6 +108,16 @@ func TestStallBlockers(t *testing.T) {
 		{"b: the bot answered your fix back", func(p *StallPR) {
 			p.Threads = []StallThread{th("T", "a/B.kt", "coderabbitai", "me", "coderabbitai")}
 		}, "needs-fix awaiting-reply-bot user +agent", "coderabbitai still disputes the fix on B.kt"},
+		{"the bot asks for verification on a real device: a person must run it", func(p *StallPR) {
+			t := th("T", "a/B.kt", "coderabbitai", "me", "coderabbitai")
+			t.DeviceCheck = true
+			p.Threads = []StallThread{t}
+		}, "device-check awaiting-reply-bot user", "coderabbitai asks for verification on a real device on B.kt: a person must run it"},
+		{"a person asking for a device check is still a reply to draft", func(p *StallPR) {
+			t := th("T", "a/B.kt", "alice", "me", "alice")
+			t.DeviceCheck = true // never set for a person's thread; the person case wins anyway
+			p.Threads = []StallThread{t}
+		}, "needs-reply awaiting-reply user +agent +draft", "reply to alice on B.kt"},
 		// c: a person answered the author back.
 		{"c: a person answered your reply", func(p *StallPR) { p.Threads = []StallThread{th("T", "a/B.kt", "alice", "me", "alice")} },
 			"needs-reply awaiting-reply user +agent +draft", "reply to alice on B.kt"},

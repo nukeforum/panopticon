@@ -18,13 +18,14 @@ import (
 // list stays the summary and the blockers are its detail.
 
 // Blocker classes. The playbook's thread classes are a (addressed), a′ (moot), b (needs a
-// fix), c (needs a reply or decision) and d (Danger CODEOWNERS ack); the rest are its
-// review and approval blockers.
+// fix), c (needs a reply or decision) and d (Danger CODEOWNERS ack), and device-check
+// is a b thread no agent can clear; the rest are its review and approval blockers.
 const (
 	StallBlockAddressed   = "addressed"    // a: the author answered last; verify the fix at the head and resolve
 	StallBlockMoot        = "moot"         // a′: the thread's file is no longer in the PR's diff; resolve
 	StallBlockNeedsFix    = "needs-fix"    // b: an open finding the author hasn't fixed or answered
 	StallBlockNeedsReply  = "needs-reply"  // c: a person answered the author back; a reply needs the user's OK
+	StallBlockDevice      = "device-check" // a bot still disputes the fix until it is verified on a real device
 	StallBlockCodeowners  = "codeowners"   // d: Danger asks a code owner to review an ownership change
 	StallBlockOwnThread   = "own-thread"   // the author's own note nobody else commented on
 	StallBlockApprovals   = "approvals"    // GitHub still requires approval, or too few are counted
@@ -225,6 +226,20 @@ func stallOwnNote(pr StallPR, t StallThread) bool {
 	return t.Opener == pr.Author && t.LastAuthor == pr.Author && !t.Replied
 }
 
+// stallBotDisputed reports whether t is an unresolved thread a review bot still
+// disputes: the author spoke on it, a bot is its other side, and a review bot spoke
+// last. The second pass reads such a thread's last comment (stallDeviceCheck); threads
+// whose file left the diff are moot first and aren't read.
+func stallBotDisputed(pr StallPR, t StallThread) bool {
+	if t.Resolved || t.ID == "" || stallOwnNote(pr, t) || t.LastAuthor == pr.Author || !stallReviewBot(t.LastAuthor) {
+		return false
+	}
+	if pr.FilesComplete && t.Path != "" && !containsStr(pr.Files, t.Path) {
+		return false
+	}
+	return containsStr(t.Voices, pr.Author) && stallAutomated(stallThreadOther(pr, t))
+}
+
 // stallThreadCode is the reason code an unresolved thread gives (see stallReasons).
 func stallThreadCode(pr StallPR, t StallThread) string {
 	if stallOwnNote(pr, t) {
@@ -342,6 +357,11 @@ func stallThreadBlocker(pr StallPR, t StallThread, inDiff map[string]bool) Stall
 	case !authorSpoke:
 		b.Class, b.Actionable = StallBlockNeedsFix, true
 		b.What = "fix or answer " + other + "'s finding on " + file
+	case stallAutomated(other) && t.DeviceCheck:
+		// The bot's answer asks for verification on real hardware (stallDeviceCheck): no
+		// agent session can run it, so it waits on a person with the device.
+		b.Class = StallBlockDevice
+		b.What = other + " asks for verification on a real device on " + file + ": a person must run it"
 	case stallAutomated(other):
 		// The bot answered the author's reply: it doesn't accept the fix yet.
 		b.Class, b.Actionable = StallBlockNeedsFix, true

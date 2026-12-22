@@ -94,8 +94,12 @@ so a thread longer than 10 comments still has it), the latest opinions' bodies,
 the newest 100 PR comments with their edit times, and each person's newest
 review (`reviews(author:<login>, last:1)`, for every reviewer the gather saw
 but the author, review bots and script reporters, the 10 most recent at most),
-plus the default branch's rulesets (one REST call, `rules/branches/<branch>`).
-It keeps no body, only what the blockers read from them.
+and the last comment of each thread a review bot still disputes
+(`stallBotDisputed`: unresolved, still in the diff, you spoke on it, a bot is
+its other side and a review bot spoke last; read by node id,
+`node(id:){comments(last:1)}`, and no other thread's), plus the default
+branch's rulesets (one REST call, `rules/branches/<branch>`). It keeps no body,
+only what the blockers read from them.
 
 **The rulesets are read on every gather** that has a stalled PR, even when
 every stalled PR's bodies are reused (below): nothing caches them between
@@ -138,6 +142,7 @@ one blocker, judged in this order:
 | `codeowners` | d | a person other than you (not a bot) answered | user | yes: resolve or follow up |
 | `addressed` | a | you spoke last | user | yes: verify the fix at the head and resolve |
 | `needs-fix` | b | you haven't spoken on it | user | yes: fix or answer |
+| `device-check` | — | a review bot answered your reply back, and its last comment asks for verification on a real device (below) | user | no: a person with the device must run it |
 | `needs-fix` | b | a bot or script answered your reply back (it doesn't accept the fix) | user | yes: another round |
 | `needs-reply` | c | a person answered your reply back, or replied on your own thread | user | yes, a draft: the reply needs your OK |
 
@@ -145,6 +150,29 @@ A thread you answered last is `addressed` even if your answer declined the
 finding (Go can't tell a fix from a decline): the session that verifies it at
 the head turns a decline into a decision. Only the newest 10 comments of a
 thread are read, as for the reasons.
+
+A bot that keeps disputing a fix until someone checks it on hardware
+(CodeRabbit on android#43664: "confirm that a real BLE ring failure during
+Find counts `recordTileRingError` once", after the author's emulator runs) is
+`device-check`, not another round: no agent session has the device. Its last
+comment asks for that (`stallDeviceCheck`) when one sentence of it both names
+real hardware (a real, physical or actual device, hardware, phone or handset;
+on a device; on hardware; BLE-capable; real BLE or Bluetooth; an on-device
+test, run or check) and asks to verify, run, test, exercise, confirm, validate
+or repeat. A sentence that also names an emulator or simulator (an agent can
+run that) or says the check isn't needed doesn't count, nor does a bare
+"device" ("when device access is available"). Quotes, code, URLs and HTML
+comments are left out first, then the first 4,000 bytes of what is left are
+read (CodeRabbit often opens a reply with a long "Analysis chain" of the
+scripts it ran). Only the finding is kept (`bodies.deviceChecks`: thread id →
+the comment's time), and it holds only while that comment is still the
+thread's last, so the bot's next reply is judged afresh. Without the finding
+(no second read, a read from before it existed, or a newer comment) the
+thread is `needs-fix`, as before. Of the 21 disputed threads on 100 of
+your 101 open PRs (all life360/android, 2026-12-22) it found only the
+android#43664 one. Its blocker
+changes the blockers key, so an open ticket gets a `blockers changed` comment
+when a thread turns into, or out of, a device check.
 
 A person's review-level comment (the body of their newest review, not its
 threads) is a blocker too, under the `awaiting-reply` code, when it asks
@@ -204,8 +232,9 @@ Which Danger report goes to which team is data, in `StallDangerRules`, and
 nothing else knows it. The second read takes bodies only down to what the
 blockers use: a thread's Danger kind and owner, an opinion's Danger kind,
 CodeRabbit's paused and withheld states, the CodeRabbit commands and
-mentions in people's comments, and whether a person's review body asks a
-question or requests something.
+mentions in people's comments, whether a person's review body asks a
+question or requests something, and whether a bot's last reply on a disputed
+thread asks for verification on a real device.
 
 ## Stalled jobs
 
@@ -227,7 +256,8 @@ to what the upkeep reads. See [jobs.md](jobs.md#stalled-prs-kindstalled).
   verdict}]}`; a verdict also records the `head` it judged, and a stalled
   one its `blockers`, which an older file lacks; a stalled record with
   blockers also keeps what its second read found, `bodies` (Danger kinds,
-  comment times, marks and mentions, review notes: no body text), and
+  comment times, marks and mentions, review notes, device checks: no body
+  text), and
   `bodiesRead`, for the next gather's reuse). It is
   rewritten each gather, and read first for the previous verdicts. A corrupt
   one is not a stop-the-run file: the gather reports it (stderr in `poll`,
@@ -338,3 +368,14 @@ and 526,250 with them (about 0.6 KB per PR). Reading every author's newest
 reviews instead would have added 111 KB (`last:10`), 163 KB (`last:20`) or
 309 KB (`last:100`), nearly all of it CodeRabbit's review bodies, which
 `reviews(author:)` per person never fetches. A reused read costs nothing.
+
+The disputed threads' last comments add one connection each (one request).
+Measured on life360/android: android#43664's second read is 57,842 bytes, and
+its one disputed thread's last comment adds 803 (1.4%). Across 100 of the 101
+open SELF PRs there were 21 disputed threads, whose last comments came to 188 KB
+in all if every one of those PRs were stalled at once: a median of about
+2.2 KB, but one CodeRabbit reply (android#45233) carried 134 KB of learnings.
+GraphQL can't clip a body, so a reply that long is read whole, once per
+unreused read of a stalled PR. Reading the last comment of every thread
+under `reviewThreads(first:100)` instead would carry every thread's newest
+CodeRabbit comment, not only the disputed ones.

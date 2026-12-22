@@ -77,6 +77,8 @@ Write a deterministic test for each, using the test dispatcher without `runCurre
 
 **Bot threads:** reply `@coderabbitai Done in <sha> — <what changed, which test proves it>`. Do **not** resolve a CodeRabbit thread whose last CodeRabbit comment says "I'm not marking the finding addressed yet". Let CodeRabbit verify and resolve it.
 
+**Device checks (class `device-check`):** the bot asks for verification on a real device (BLE, physical hardware). No session can run that: don't argue another round or re-run emulator checks it already rejected. List it in `waiting_on` as the user's, with the exact checks the bot asks for, and leave the thread open.
+
 ## 5. Human-facing posts
 
 - Anything addressed to a human goes to the user for approval first, with the exact text: replies to reviewers, team asks, pings for a second approval. The rest is pre-approved:

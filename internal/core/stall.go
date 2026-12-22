@@ -175,6 +175,10 @@ type StallThread struct {
 	// Owner the code owner a CODEOWNERS report names: both from the second pass.
 	Report string `json:"report,omitempty"`
 	Owner  string `json:"owner,omitempty"`
+	// DeviceCheck is true when the last comment, a review bot's on a thread it still
+	// disputes, asks for verification on a real device (stallDeviceCheck): from the
+	// second pass.
+	DeviceCheck bool `json:"deviceCheck,omitempty"`
 }
 
 // StallEvent is a top-level PR comment. Edited, Marks and Mentions come only from the

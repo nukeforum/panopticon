@@ -14,8 +14,9 @@ import (
 // The stall blockers' second pass. Stall detection reads no comment or review body, so
 // the batched SELF query that runs every gather fetches none. Only when a PR is judged
 // stalled are the stalled PRs read again, here: the bodies the blockers need (each
-// review thread's opening comment, the latest opinions, the newest 100 PR comments, and
-// each person's newest review) and the default branch's ruleset (how many approvals,
+// review thread's opening comment, the latest opinions, the newest 100 PR comments,
+// each person's newest review, and the last comment of each thread a review bot still
+// disputes) and the default branch's ruleset (how many approvals,
 // which teams must review which paths). The bodies are read down to what
 // stallblockers.go uses and not kept; what they say is kept in stalled.json, so a PR
 // with nothing new isn't read again (stallBodiesReusable).
@@ -33,6 +34,10 @@ type StallBodies struct {
 	// ReviewNotes are the people's newest reviews whose bodies ask or request something
 	// (stallReviewNoteKind), oldest first.
 	ReviewNotes []StallReviewNote `json:"reviewNotes,omitempty"`
+	// DeviceChecks are the threads a review bot still disputes (stallBotDisputed) whose
+	// last comment, the bot's, asks for verification on a real device
+	// (stallDeviceCheck), by thread id: when that comment was made.
+	DeviceChecks map[string]time.Time `json:"deviceChecks,omitempty"`
 }
 
 // StallThreadReport is the Danger report a thread opens with, and the code owner a
@@ -78,6 +83,9 @@ func (b StallBodies) apply(pr StallPR) StallPR {
 		if r, ok := b.Threads[t.ID]; ok && t.ID != "" {
 			pr.Threads[i].Report, pr.Threads[i].Owner = r.Report, r.Owner
 		}
+		// Only while that comment is still the thread's last: a later one is a new round.
+		at, ok := b.DeviceChecks[t.ID]
+		pr.Threads[i].DeviceCheck = ok && t.ID != "" && at.Equal(t.LastAt)
 	}
 	pr.Opinions = append([]StallReview(nil), pr.Opinions...)
 	for i, o := range pr.Opinions {
@@ -95,7 +103,8 @@ func (b StallBodies) apply(pr StallPR) StallPR {
 const stallBodiesBatch = selfBatchSize
 
 // stallMaxReviewers bounds the people whose newest review one PR's second pass reads;
-// stallMaxReviewBody is how much of a review body is read for what it asks.
+// stallMaxReviewBody is how much of a review body, or of a bot's reply on a disputed
+// thread, is read for what it asks.
 const (
 	stallMaxReviewers  = 10
 	stallMaxReviewBody = 4000
@@ -133,11 +142,21 @@ func stallReviewers(pr StallPR) []string {
 // comment comes from comments(first:1), so it is read even on a thread longer than the
 // first pass's newest 10. Each reviewer's newest review is its own reviews(author:,
 // last:1) (aliased rv0, rv1, …): reading the newest reviews of all authors would carry
-// CodeRabbit's long review bodies.
+// CodeRabbit's long review bodies. Each thread a review bot still disputes
+// (stallBotDisputed) gets its last comment read by node id (aliased dc<PR>_0, …), and
+// no other thread's.
 func buildStallBodiesGraphQL(owner, name string, prs []StallPR) string {
 	var sb strings.Builder
 	sb.WriteString("query{")
 	for _, pr := range prs {
+		n := 0
+		for _, t := range pr.Threads {
+			if stallBotDisputed(pr, t) {
+				fmt.Fprintf(&sb, `dc%d_%d: node(id:%q){... on PullRequestReviewThread{id comments(last:1){nodes{author{login __typename} createdAt body}}}} `,
+					pr.Number, n, t.ID)
+				n++
+			}
+		}
 		var rv strings.Builder
 		for i, who := range stallReviewers(pr) {
 			fmt.Fprintf(&rv, `rv%d: reviews(author:%q,last:1){nodes{id author{login __typename} state submittedAt body}} `, i, who)
@@ -183,6 +202,18 @@ type ghStallBodiesPR struct {
 	} `json:"comments"`
 }
 
+// ghStallDisputed is one dc alias: a disputed thread's last comment.
+type ghStallDisputed struct {
+	ID       string `json:"id"`
+	Comments struct {
+		Nodes []struct {
+			Author    ghAuthor `json:"author"`
+			CreatedAt string   `json:"createdAt"`
+			Body      string   `json:"body"`
+		} `json:"nodes"`
+	} `json:"comments"`
+}
+
 // ghStallReviews is one rv alias: a reviewer's newest review.
 type ghStallReviews struct {
 	Nodes []struct {
@@ -195,19 +226,52 @@ type ghStallReviews struct {
 }
 
 // parseStallBodies reads a second-pass response, keyed by PR number. A null
-// pullRequest is omitted (FetchStallBodies fails on a missing PR).
+// pullRequest is omitted (FetchStallBodies fails on a missing PR); a null or empty
+// disputed thread, or one whose last comment isn't a review bot's, gives no finding.
 func parseStallBodies(raw []byte) (map[int]StallBodies, error) {
 	var resp struct {
-		Data map[string]struct {
-			PullRequest json.RawMessage `json:"pullRequest"`
-		} `json:"data"`
+		Data map[string]json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, err
 	}
 	out := map[int]StallBodies{}
-	for alias, node := range resp.Data {
-		if !strings.HasPrefix(alias, "sb") || len(node.PullRequest) == 0 || string(node.PullRequest) == "null" {
+	checks := map[int]map[string]time.Time{}
+	for alias, v := range resp.Data {
+		if !strings.HasPrefix(alias, "dc") || string(v) == "null" {
+			continue
+		}
+		num, err := strconv.Atoi(strings.TrimPrefix(alias[:max(strings.IndexByte(alias, '_'), 0)], "dc"))
+		if err != nil {
+			return nil, fmt.Errorf("alias %s: %v", alias, err)
+		}
+		var t ghStallDisputed
+		if err := json.Unmarshal(v, &t); err != nil {
+			return nil, err
+		}
+		if len(t.Comments.Nodes) == 0 || t.ID == "" {
+			continue
+		}
+		last := t.Comments.Nodes[len(t.Comments.Nodes)-1]
+		if !stallReviewBot(stallLogin(last.Author)) || !stallDeviceCheck(last.Body) {
+			continue
+		}
+		if checks[num] == nil {
+			checks[num] = map[string]time.Time{}
+		}
+		checks[num][t.ID] = parseStallTime(last.CreatedAt)
+	}
+	for alias, v := range resp.Data {
+		var node struct {
+			PullRequest json.RawMessage `json:"pullRequest"`
+		}
+		if !strings.HasPrefix(alias, "sb") {
+			continue
+		}
+		if err := json.Unmarshal(v, &node); err != nil {
+			return nil, err
+		}
+		if len(node.PullRequest) == 0 || string(node.PullRequest) == "null" {
 			continue
 		}
 		var pr ghStallBodiesPR
@@ -218,7 +282,7 @@ func parseStallBodies(raw []byte) (map[int]StallBodies, error) {
 		if err := json.Unmarshal(node.PullRequest, &fields); err != nil {
 			return nil, err
 		}
-		b := StallBodies{Threads: map[string]StallThreadReport{}, Reports: map[string]string{}}
+		b := StallBodies{Threads: map[string]StallThreadReport{}, Reports: map[string]string{}, DeviceChecks: checks[pr.Number]}
 		for _, t := range pr.ReviewThreads.Nodes {
 			if len(t.Comments.Nodes) == 0 {
 				continue
@@ -284,6 +348,55 @@ var (
 	stallRequestRe  = regexp.MustCompile(`(?i)\b(please|could you|can you|would you|needs? to|must|holding off|blocking)\b`)
 )
 
+// stallProse is what a body says in its own words: body without quotes, code, URLs and
+// HTML comments.
+func stallProse(body string) string {
+	for _, re := range []*regexp.Regexp{stallFenceRe, stallHTMLNoteRe, stallInlineRe, stallQuoteRe, stallURLRe} {
+		body = re.ReplaceAllString(body, " ")
+	}
+	return body
+}
+
+// stallReadable is body's first stallMaxReviewBody bytes: all of it the blockers read.
+func stallReadable(body string) string {
+	if len(body) > stallMaxReviewBody {
+		return body[:stallMaxReviewBody]
+	}
+	return body
+}
+
+// The device-verification heuristic (stallDeviceCheck): a sentence that names real
+// hardware and asks for it to be exercised.
+var (
+	stallDeviceRe = regexp.MustCompile(`(?i)\b(?:real|physical|actual)[ -](?:devices?|hardware|phones?|handsets?)\b|` +
+		`\bon a (?:real |physical )?device\b|\bon (?:real |physical )?hardware\b|\bBLE-capable\b|\breal (?:BLE|Bluetooth)\b|` +
+		`\bon-device (?:test|testing|verification|validation|run|check)s?\b`)
+	stallVerifyRe   = regexp.MustCompile(`(?i)\b(?:verif(?:y|ies|ied|ying|ication)|re-?run|run|test(?:s|ed|ing)?|exercis(?:e|es|ed|ing)|confirm(?:s|ed|ing)?|validat(?:e|es|ed|ing|ion)|repeat)\b`)
+	stallEmulatorRe = regexp.MustCompile(`(?i)\b(?:emulators?|simulators?)\b`)
+	stallNoNeedRe   = regexp.MustCompile(`(?i)\b(?:no need|not (?:necessary|needed|required)|unnecessary|(?:don't|doesn't|do not|does not) need)\b`)
+	stallSentenceRe = regexp.MustCompile(`[.!?;](?:\s|$)|\n`)
+)
+
+// stallDeviceCheck reports whether a review bot's reply asks for verification only a
+// person with real hardware can run ("confirm that a real BLE ring failure during Find
+// counts it once"): one sentence must name real hardware (real or physical device,
+// hardware, phone or handset; on a device; on hardware; BLE-capable; real BLE or
+// Bluetooth; an on-device test, run or check) and ask to verify, run, test, exercise,
+// confirm, validate or repeat. A sentence that also names an emulator or simulator
+// (an agent can run that) or says the check isn't needed doesn't count. Quotes, code,
+// URLs and HTML comments are left out first, and only the first stallMaxReviewBody
+// bytes of what is left are read: CodeRabbit's replies often open with a long
+// "Analysis chain" of the scripts it ran, which would push its ask past the clip.
+func stallDeviceCheck(body string) bool {
+	body = stallReadable(stallProse(body))
+	for _, s := range stallSentenceRe.Split(body, -1) {
+		if stallDeviceRe.MatchString(s) && stallVerifyRe.MatchString(s) && !stallEmulatorRe.MatchString(s) && !stallNoNeedRe.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
 // stallReviewNoteKind is what a person's review body asks of the author: a question
 // (a "?" ending a sentence), a request (please, could you, needs to, must, holding
 // off, blocking), or "" for none (an empty body, praise, a summary). Quotes, code, URLs
@@ -294,12 +407,7 @@ func stallReviewNoteKind(state, body string) string {
 	if state != "COMMENTED" && state != "APPROVED" {
 		return ""
 	}
-	if len(body) > stallMaxReviewBody {
-		body = body[:stallMaxReviewBody]
-	}
-	for _, re := range []*regexp.Regexp{stallFenceRe, stallHTMLNoteRe, stallInlineRe, stallQuoteRe, stallURLRe} {
-		body = re.ReplaceAllString(body, " ")
-	}
+	body = stallProse(stallReadable(body))
 	switch {
 	case stallNonBlockRe.MatchString(body):
 		return ""

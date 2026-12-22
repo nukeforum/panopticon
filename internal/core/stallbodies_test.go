@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -262,4 +263,239 @@ func stallNumbers(prs []StallPR) []int {
 		out[i] = pr.Number
 	}
 	return out
+}
+
+// CodeRabbit's replies on android#43664's DeviceFocusHiltBridgeModule.kt thread
+// (PRRT_kwDONdXxn87ALbDA), after the author's emulator runs: each asks for checks only
+// someone with a real Tile can run.
+const (
+	stallLiveDeviceReply = "<!-- coderabbit-ai-generated:v1 -->\n\n@bzweber_life360 The reported pet-tracker run on `6dea5894217` covers pause/resume and logout. " +
+		"The base crashed during logout, so a complete logout comparison is unavailable.\n\n" +
+		"Before merging, verify Tile BLE focus, Find, and Ring → Stop on the current head against the base. " +
+		"Also confirm that a real BLE ring failure during Find counts `recordTileRingError` once. Legacy `tile-action` ring events remain unverified.\n\n" +
+		"I am not marking this finding as addressed yet.\n\n<sub><i>You are interacting with an AI system.</i></sub>\n\n<!-- This is an auto-generated reply by CodeRabbit -->"
+	stallLiveBLECapable = "@bzweber_life360 The reported Tile GPS and pet GPS results match the base for the paths exercised.\n\n" +
+		"Tile BLE, Ring → Stop, and `recordTileRingError` during Find remain unverified. Before merging, use a BLE-capable setup to run those cases " +
+		"and compare the events and counts with the baseline. Confirm that a ring error during Find is counted once.\n\nI am not marking the finding as addressed yet."
+	stallLiveRealBLE = "@bzweber_life360 The reported Tile BLE run covers focus, Find, and Ring → Stop, but it predates the per-subscription change.\n\n" +
+		"Before merging, repeat those paths on the current PR head and compare their events and counts with the base. " +
+		"Also exercise a real BLE ring failure during Find and confirm `recordTileRingError` is counted once."
+)
+
+// Which bot replies ask for verification only a person with real hardware can run.
+func TestStallDeviceCheck(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		want bool
+	}{
+		{stallLiveDeviceReply, true},
+		{stallLiveBLECapable, true},
+		{stallLiveRealBLE, true},
+		{"Please test this on a physical device before merging.", true},
+		{"Verify the crash no longer reproduces on a real device", true},
+		{"Run the on-device tests for the camera flow.", true},
+		{"Confirm on real hardware that the scan stops.", true},
+		// No device wording: another round for an agent.
+		{"The null check still misses the empty list. Please handle it and add a test.", false},
+		{"I am not marking this finding as addressed yet.", false},
+		{"", false},
+		{"  \n", false},
+		// Device wording without an ask, or an ask an agent can run.
+		{"This only matters on a real device.", false},
+		{"Run it on an emulator or a real device and attach the logs.", false},
+		// One sentence must carry both: the device and the ask.
+		{"Please run the unit tests again. The crash only shows on a real device.", false},
+		{"The emulator run covers the GPS path. Verify the BLE path on a real device.", true},
+		{"No need to verify on a real device; the unit test covers it.", false},
+		{"Confirm that hardware acceleration stays off for this view.", false},
+		{"Verify the on-device cache is cleared on logout.", false},
+		// Quoted, code and HTML-comment wording is not the bot's ask.
+		{"> Please verify on a real device.\nThanks, the fix looks right now.", false},
+		{"```\n// verify on a real device\n```\nLooks good.", false},
+		{"Looks good; `verifyOnRealDevice()` is fine, and so is `confirm on a real device`.", false},
+		{"<!-- verify on a real device -->Looks good.", false},
+		{"See https://example.com/verify-on-a-real-device for the checklist.", false},
+		// Only the first stallMaxReviewBody bytes of the prose are read, after the code
+		// (CodeRabbit's "Analysis chain" scripts) is left out.
+		{strings.Repeat("a", stallMaxReviewBody) + " Verify on a real device.", false},
+		{"```shell\n" + strings.Repeat("rg -n foo\n", stallMaxReviewBody/10) + "```\nVerify on a real device.", true},
+	} {
+		if got := stallDeviceCheck(c.body); got != c.want {
+			t.Errorf("%q: %v, want %v", c.body, got, c.want)
+		}
+	}
+}
+
+// stallLiveDevicePR is android#43664 as the first pass sees it: CodeRabbit's finding on
+// DeviceFocusHiltBridgeModule.kt, the author's replies, CodeRabbit's last reply.
+func stallLiveDevicePR() (StallPR, time.Time) {
+	last := time.Date(2026, 12, 21, 16, 28, 59, 0, time.UTC)
+	pr := approvedPR()
+	pr.CommittedAt = last.Add(-2 * time.Hour)
+	pr.Threads = []StallThread{{ID: "PRRT_kwDONdXxn87ALbDA", Path: "kokolib/src/main/java/com/life360/koko/dagger/DeviceFocusHiltBridgeModule.kt",
+		Opener: "coderabbitai", LastAuthor: "coderabbitai", LastAt: last, Replied: true, Voices: []string{"coderabbitai", "me"}}}
+	return pr, last
+}
+
+// The live case end to end: the second pass reads only that thread's last comment,
+// finds the device ask, and the thread waits on a person, not an agent; its key differs
+// from the agent-actionable "another round" it was, so an open ticket gets a "blockers
+// changed" comment.
+func TestStallDeviceCheckLiveCase(t *testing.T) {
+	pr, last := stallLiveDevicePR()
+	q := buildStallBodiesGraphQL("life360", "android", []StallPR{pr})
+	if want := `dc1_0: node(id:"PRRT_kwDONdXxn87ALbDA"){... on PullRequestReviewThread{id comments(last:1){`; !strings.Contains(q, want) {
+		t.Fatalf("query lacks %s:\n%s", want, q)
+	}
+	body, _ := json.Marshal(stallLiveDeviceReply)
+	raw := []byte(`{"data":{"dc1_0":{"id":"PRRT_kwDONdXxn87ALbDA","comments":{"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"},"createdAt":"2026-12-21T16:28:59Z","body":` +
+		string(body) + `}]}},"sb1":{"pullRequest":{"number":1,"reviewThreads":{"nodes":[]},"latestOpinionatedReviews":{"nodes":[]},"comments":{"nodes":[]}}}}}`)
+	got, err := parseStallBodies(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]time.Time{"PRRT_kwDONdXxn87ALbDA": last}; !reflect.DeepEqual(got[1].DeviceChecks, want) {
+		t.Fatalf("device checks %+v", got[1].DeviceChecks)
+	}
+	now := last.Add(2 * time.Hour)
+	v := AssessStall(pr, now, time.Hour)
+	before := v
+	before.Blockers = stallBlockers(pr, v, testStallRules)
+	entries := []StallEntry{{PR: pr, Verdict: v}}
+	if err := addStallBlockers(entries, nil, now, func([]StallPR) (map[int]StallBodies, error) { return got, nil },
+		func(string) (StallRules, error) { return testStallRules, nil }); err != nil {
+		t.Fatal(err)
+	}
+	after := entries[0].Verdict
+	b := after.Blockers[0]
+	if blockerKeys(after) != "device-check awaiting-reply-bot user" || b.Thread != "PRRT_kwDONdXxn87ALbDA" || !b.Since.Equal(last) ||
+		b.What != "coderabbitai asks for verification on a real device on DeviceFocusHiltBridgeModule.kt: a person must run it" {
+		t.Fatalf("blockers %+v", after.Blockers)
+	}
+	if after.Actionable() {
+		t.Fatalf("no agent can run it: %+v", after.Blockers)
+	}
+	if blockerKeys(before) != "needs-fix awaiting-reply-bot user +agent" || StallBlockersKey(before) == StallBlockersKey(after) {
+		t.Fatalf("without the finding it is another round, under another key: %s", blockerKeys(before))
+	}
+}
+
+// Without the second pass's finding, or with one for an older comment (the bot spoke
+// again since), a disputed thread is another round, as before. A reply that isn't a
+// review bot's, an empty thread and a null node give no finding.
+func TestStallDeviceCheckMissingKeepsAnotherRound(t *testing.T) {
+	pr, last := stallLiveDevicePR()
+	now := last.Add(2 * time.Hour)
+	v := AssessStall(pr, now, time.Hour)
+	for name, b := range map[string]StallBodies{
+		"no finding":            {},
+		"an older comment's":    {DeviceChecks: map[string]time.Time{"PRRT_kwDONdXxn87ALbDA": last.Add(-time.Hour)}},
+		"another thread's":      {DeviceChecks: map[string]time.Time{"PRRT_other": last}},
+		"an empty findings map": {DeviceChecks: map[string]time.Time{}},
+	} {
+		entries := []StallEntry{{PR: pr, Verdict: v}}
+		if err := addStallBlockers(entries, nil, now, func([]StallPR) (map[int]StallBodies, error) { return map[int]StallBodies{1: b}, nil },
+			func(string) (StallRules, error) { return testStallRules, nil }); err != nil {
+			t.Fatal(err)
+		}
+		if got := blockerKeys(entries[0].Verdict); got != "needs-fix awaiting-reply-bot user +agent" ||
+			!strings.Contains(entries[0].Verdict.Blockers[0].What, "still disputes the fix") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	body, _ := json.Marshal("Please verify on a real device.")
+	raw := []byte(`{"data":{
+  "dc1_0":{"id":"T1","comments":{"nodes":[{"author":{"login":"me","__typename":"User"},"createdAt":"2026-12-21T16:28:59Z","body":` + string(body) + `}]}},
+  "dc1_1":{"id":"T2","comments":{"nodes":[]}},
+  "dc1_2":null,
+  "dc1_3":{"id":"T3","comments":{"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"},"createdAt":"2026-12-21T16:28:59Z","body":"Please add a test."}]}},
+  "sb1":{"pullRequest":{"number":1,"reviewThreads":{"nodes":[]},"latestOpinionatedReviews":{"nodes":[]},"comments":{"nodes":[]}}}}}`)
+	got, err := parseStallBodies(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got[1].DeviceChecks) != 0 {
+		t.Fatalf("findings %+v", got[1].DeviceChecks)
+	}
+}
+
+// The second pass reads the last comment of only the threads a review bot still
+// disputes; the first pass reads no body at all.
+func TestStallBodiesQueryReadsOnlyDisputedThreads(t *testing.T) {
+	old := stallT0.Add(-time.Hour)
+	th := func(id, path string, resolved bool, voices ...string) StallThread {
+		return StallThread{ID: id, Path: path, Resolved: resolved, Opener: voices[0], LastAuthor: voices[len(voices)-1], LastAt: old,
+			Replied: containsOther(voices), Voices: dedupe(voices)}
+	}
+	pr := approvedPR()
+	pr.Number = 5
+	pr.Files, pr.FilesComplete = []string{"a/B.kt", "a/C.kt"}, true
+	pr.Threads = []StallThread{
+		th("T_disputed", "a/B.kt", false, "coderabbitai", "me", "coderabbitai"),
+		th("T_claude", "a/C.kt", false, "claude", "me", "claude"),
+		th("T_resolved", "a/B.kt", true, "coderabbitai", "me", "coderabbitai"),
+		th("T_answered", "a/B.kt", false, "coderabbitai", "me"),
+		th("T_unanswered", "a/B.kt", false, "coderabbitai"),
+		th("T_person", "a/B.kt", false, "alice", "me", "alice"),
+		th("T_moot", "gone.kt", false, "coderabbitai", "me", "coderabbitai"),
+		th("T_danger", "a/B.kt", false, dangerBot, "me", dangerBot),
+		th("T_own", "a/B.kt", false, "me"),
+		th("T_ownbot", "a/B.kt", false, "me", "coderabbitai"), // a bot answered your note: it disputes too
+	}
+	q := buildStallBodiesGraphQL("life360", "android", []StallPR{pr})
+	for _, want := range []string{`dc5_0: node(id:"T_disputed")`, `dc5_1: node(id:"T_claude")`, `dc5_2: node(id:"T_ownbot")`} {
+		if !strings.Contains(q, want) {
+			t.Errorf("query lacks %s:\n%s", want, q)
+		}
+	}
+	for _, not := range []string{"T_resolved", "T_answered", "T_unanswered", "T_person", "T_moot", "T_danger", `"T_own"`, "dc5_3"} {
+		if strings.Contains(q, not) {
+			t.Errorf("query reads %s:\n%s", not, q)
+		}
+	}
+	if strings.Count(q, "comments(last:1)") != 3 {
+		t.Errorf("one last comment per disputed thread:\n%s", q)
+	}
+	if q := buildSelfGraphQL("life360", "android", []int{5}); strings.Contains(q, "body") {
+		t.Errorf("the first pass reads a body:\n%s", q)
+	}
+}
+
+// The finding is kept in stalled.json and reused while nothing happens on the PR: the
+// next gather reads nothing and gives the same person-held blocker.
+func TestProcessStallsReusesTheDeviceCheck(t *testing.T) {
+	a := newTestApp(t.TempDir())
+	reads := 0
+	last := stallT0.Add(-20 * time.Minute)
+	a.StallBodies = func(prs []StallPR) (map[int]StallBodies, error) {
+		reads++
+		out := map[int]StallBodies{}
+		for _, pr := range prs {
+			out[pr.Number] = StallBodies{DeviceChecks: map[string]time.Time{"PRRT_d": last}}
+		}
+		return out, nil
+	}
+	now := stallT0.Add(2 * time.Hour)
+	facts := stallFacts(now)
+	facts.PRs[0].Stall.Threads = []StallThread{{ID: "PRRT_d", Path: "a/B.kt", Opener: "coderabbitai", LastAuthor: "coderabbitai", LastAt: last,
+		Replied: true, Voices: []string{"coderabbitai", "me"}}}
+	var runs []StallRun
+	for i := range 2 {
+		run := a.ProcessStalls(facts, now.Add(time.Duration(i)*time.Minute), false)
+		if run.BlockersErr != nil || run.WriteErr != nil {
+			t.Fatalf("run %+v", run)
+		}
+		runs = append(runs, run)
+	}
+	if reads != 1 {
+		t.Fatalf("%d reads, want 1", reads)
+	}
+	if got := blockerKeys(runs[1].Entries[0].Verdict); got != "device-check awaiting-reply-bot user" ||
+		!reflect.DeepEqual(runs[0].Entries[0].Verdict.Blockers, runs[1].Entries[0].Verdict.Blockers) {
+		t.Fatalf("reused blockers %s:\n%+v\n%+v", got, runs[0].Entries[0].Verdict.Blockers, runs[1].Entries[0].Verdict.Blockers)
+	}
+	f, _ := a.ReadStalled()
+	if r := f.Records()[7]; r.Bodies == nil || !r.Bodies.DeviceChecks["PRRT_d"].Equal(last) {
+		t.Fatalf("stalled.json keeps the finding: %+v", r.Bodies)
+	}
 }

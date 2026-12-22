@@ -569,7 +569,7 @@ beg.go          review-beg: beg.json store, NowDate seam, weekday/once-day guard
 tickets.go      the ticketing bridge: MergedSelf, TicketPRs, the provider's Env, StartTicketing, RecordTickets and the tickets-pending.json queue (TicketQueue), poll's RecordMergedTickets, SaveTicketing, the legacy-key check
 mergequeue.go   merge queue for approved base-branch PRs: queueReady, queue.json attempt log, EligibleEnqueue, EnqueuePR (enqueuePullRequest pinned to the head commit)
 stall.go        stall detection (prstall's criteria): StallInput / StallPR, AssessStall, the reason codes, StallBadge / StallDetail
-stallbodies.go  the blockers' second read, for stalled PRs only: their comment, opinion and people's newest review bodies (FetchStallBodies, reused from stalled.json while nothing happened: stallBodiesReusable) and the default branch's rulesets, read every gather (FetchStallRules); addStallBlockers
+stallbodies.go  the blockers' second read, for stalled PRs only: their comment, opinion and people's newest review bodies and the last reply on threads a bot still disputes, for stallDeviceCheck (FetchStallBodies, reused from stalled.json while nothing happened: stallBodiesReusable) and the default branch's rulesets, read every gather (FetchStallRules); addStallBlockers
 stallblockers.go a stalled PR's blockers (who must do what, since when, whether an agent can act): StallBlocker, the classes, StallDangerRules, the approvals rule, Actionable, StallBlockerGroups
 stalltickets.go stall-ticket upkeep (prstall's run): StallTicketStore, SyncStallTickets, the ticket body and triage directive, the blockers' re-analysis (StallBlockersKey, a comment when they change)
 stalled.go      stalled.json, ProcessStalls (the per-gather hook), PRState, `panopticon stalled`
