@@ -22,6 +22,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   versions are (1470553).
 
 ### Fixed
+- ATC: builds let through one after another in the same folder hold one build
+  slot, not one each. A tool that builds itself for a second at every run was
+  never seen building, so each run held a slot for a minute, and other builds
+  were refused with slots free (c6ec082).
 - Jobs: a job's Rex tab is no longer lost when its record goes while the tab
   is open. Auto-clear and `x` removed the record before closing the tab, so a
   failed close forgot the tab for good (and the "auto-cleared" note hid the
