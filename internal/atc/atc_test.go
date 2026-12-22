@@ -1412,6 +1412,23 @@ func TestARefusedBuildSaysNothingInItsCommandRan(t *testing.T) {
 	}
 }
 
+func TestARunningGradleQueryIsNotABuild(t *testing.T) {
+	e, w := fixture(t)
+	alpha, beta := worktree(e, "alpha"), worktree(e, "beta")
+	client := func(dir, args string) string {
+		return "/usr/bin/java -Xmx64m -jar " + dir + "/gradle/wrapper/gradle-wrapper.jar " + args
+	}
+	w.procs = []string{client(alpha, "--status"), client(beta, "--stop")}
+	if builds := mustBuilds(t, e); len(builds) != 0 {
+		t.Errorf("a question put to Gradle counts as a build: %+v", builds)
+	}
+	// Beside a real build in the same folder it does not hide that one either.
+	w.procs = []string{client(alpha, "assembleDebug"), client(alpha, "--status")}
+	if builds := mustBuilds(t, e); len(builds) != 1 || builds[0].tasks != "assembleDebug" {
+		t.Errorf("running builds %+v, want the one that builds", builds)
+	}
+}
+
 func TestWhichGitCommandsChangeAWorktree(t *testing.T) {
 	writes := []string{
 		"git commit -m x", "git -C /w/alpha push origin HEAD", "git push", "git push --force-with-lease",

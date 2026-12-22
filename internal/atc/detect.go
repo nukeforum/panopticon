@@ -332,6 +332,9 @@ func (e *Env) runningBuilds(timeout time.Duration) ([]build, error) {
 		}
 		fields := strings.Fields(line)
 		b := build{dir: line[m[2]:m[3]], pid: fields[0], elapsed: fields[1], tasks: strings.TrimSpace(line[m[1]:])}
+		if gradleQuery(strings.Fields(b.tasks)) {
+			continue // it only asks, as on a command line; a shed command may, just when slots are short
+		}
 		if at, seen := index[b.dir]; seen {
 			builds[at] = b
 		} else {
