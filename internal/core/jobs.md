@@ -413,6 +413,10 @@ the stall verdicts the gather computes off the UI thread. `poll` starts no job.
   for the other kinds. The playbook's pre-approved GitHub actions (resolving
   addressed or moot threads, `@coderabbitai review` or `resume`, bot-thread
   replies) need no OK; a post to a person needs the user's OK of its text.
+  In every `AUTOFIX` mode that starts jobs, the session may also correct the
+  PR's description without an OK: only on your own PRs, only the outdated,
+  wrong or missing part, on the live text re-read right before the edit, with
+  no @mention or request to anyone, and its summary says what changed.
 - **Status.** The usual statuses, plus `waiting_on`: who the PR still waits
   on, each `{who, what, since, draft}` (`draft`: text for the user to post).
   `nothing_to_do` means only people can move it now. The sweep keeps the list

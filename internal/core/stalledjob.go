@@ -410,6 +410,11 @@ func (a *App) stalledContract(b *strings.Builder, j Job) {
 		"run at most %d such rounds, then hand the remaining finding back to the user as a decision. ", StallRound(a.botWait()), a.botRounds())
 	b.WriteString("Never approve a PR, dismiss a review, or re-trigger claude[bot] without the user's OK. " +
 		"Anything addressed to a person needs the user's OK of its exact text first. ")
+	b.WriteString("You may correct the PR's description without asking, but only on the user's own PRs: " +
+		"change only the part that is outdated, wrong or missing and keep the rest as it is; " +
+		"re-read the live description right before you write it and edit that text, so that nobody's concurrent edit is lost; " +
+		"add no @mention, team ask or request to anyone, since that is a post to a person; " +
+		"and say in your summary what you changed. ")
 	if a.AutoFix == "auto" {
 		b.WriteString("You may push the head branch once a fix is ready. ")
 	} else {

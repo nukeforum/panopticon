@@ -52,7 +52,7 @@ Also gather:
 - **CodeRabbit's "Breaking Change Documentation" pre-merge check fails:** first rule out stale parent commits (section 7), which fail the same check and need a rebase, not text. If the PR itself removes or moves public `:kokolib` symbols, add a "Breaking changes" section to the description that lists each old name -> new name (or "removed"), then ask CodeRabbit again as above if its change request stands. Declining the check ("kokolib isn't published") didn't clear it on one PR; on android#44466 CodeRabbit approved anyway, and then the check holds nothing.
 - **"Decision for the owner" with no owner named:** find the epic or program owner, in Jira or on the program's status page. If you find one, it's a human ask to that person (section 5). If you don't, it's a decision for the user. Don't guess a name.
 - **Stale text** ("Stacked on #N" after #N merged or the base moved): check #N's state and the PR's current base, then fix the description. It misleads reviewers and triage. If #N was squash-merged, check for its stale commits too (section 7).
-- Change only the part that is wrong or missing, and keep the rest of the description as it is.
+- These corrections need no OK on the user's own PRs, within the limits in section 5. Change only the part that is wrong or missing, and keep the rest of the description as it is.
 
 ## 3. Danger blockers: who clears what (from history)
 
@@ -94,6 +94,11 @@ Write a deterministic test for each, using the test dispatcher without `runCurre
   - Resolving class a and a′ threads.
   - `@coderabbitai review` and `resume`.
   - Bot-thread "Done in <sha>" replies.
+  - Correcting outdated, wrong or missing parts of the PR description (section 2), approved by the user on 2026-12-22, within these limits:
+    - Only on the user's own PRs, never on anyone else's (a stack's base PR, for example).
+    - Change only that part. Re-read the live body right before you write it and edit that text, not a copy from earlier, so nobody's concurrent edit is lost.
+    - Add no @mentions, team asks or requests to people: those are human-facing posts, whatever field they are in, and need the user's OK.
+    - Say in the summary what you changed.
 - **Decision timeout (the user's standing rule #1):** if the user hasn't answered a PR decision within 2h, research and decide using precedent, sub-agents, Orbit, Cortex, Confluence and Slack history. Approving, dismissing, and re-triggering claude[bot] still need the user's OK (rule #2). Merging or queueing the user's own PR is allowed.
 - After any Slack send: `agentbus slack watch <permalink> --note "..."` (rule #4).
 - A reply to a review-level comment goes to the PR as an issue comment starting with `@login`. A reply to a thread goes in the thread (`addPullRequestReviewThreadReply`).
@@ -129,7 +134,7 @@ Look here before you spend a build slot or change code. panopticon's `ci` jobs r
 
 For each PR:
 - **State:** head sha, CI, mergeStateStatus, queue entry.
-- **Done:** threads resolved (ids plus reason), commits pushed (sha plus what), bot triggers posted.
+- **Done:** threads resolved (ids plus reason), commits pushed (sha plus what), bot triggers posted, description parts corrected (what changed).
 - **Waiting on humans:** each as `<who> — <what> — <draft text if any>`.
 - **Decisions for the user:** each as a single yes/no or A/B question with a recommendation.
 - **Follow-ups found outside the PR:** pre-existing bugs and doc errors, as Jira candidates.

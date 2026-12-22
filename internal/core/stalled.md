@@ -242,7 +242,8 @@ Stage 2 acts on the blockers: a stalled PR with an actionable blocker gets a
 `stalled` job, an interactive session that follows the stalled-PR playbook
 (`$PANOPTICON_DIR/playbooks/stalled.md`, [kept
 current](jobs.md#the-playbook-file) unless you edited it), claims the PR's
-stall ticket, if it has one, while it runs, and comments its outcome there. A
+stall ticket, if it has one, while it runs, and comments its outcome there. It
+may correct outdated or missing parts of your PR's description without asking. A
 ticket another agent claimed keeps the PR from a job. The ticket's assignee is
 the only ticket field the jobs add to what the upkeep reads. See [jobs.md](jobs.md#stalled-prs-kindstalled).
 `ci` jobs read one section of the same file, the [known failures that are not

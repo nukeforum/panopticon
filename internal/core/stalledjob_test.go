@@ -588,6 +588,49 @@ func TestStalledSeedAndContract(t *testing.T) {
 	}
 }
 
+// TestStalledDescriptionPermission: the contract allows description corrections without an
+// OK in both modes that start jobs, with their limits, and keeps posts to people behind
+// the user's OK; the shipped playbook lists them as pre-approved in section 5. The other
+// kinds' contracts say nothing of it.
+func TestStalledDescriptionPermission(t *testing.T) {
+	for _, mode := range []string{"confirm", "auto"} {
+		c := stubApp(t, mode).SystemPromptFor(Job{Number: 42, Kind: "stalled", Branch: "feat/x"})
+		for _, want := range []string{
+			"You may correct the PR's description without asking",
+			"only on the user's own PRs",
+			"change only the part that is outdated, wrong or missing and keep the rest",
+			"re-read the live description right before you write it",
+			"add no @mention, team ask or request to anyone",
+			"say in your summary what you changed",
+			"Anything addressed to a person needs the user's OK of its exact text first",
+		} {
+			if !strings.Contains(c, want) {
+				t.Errorf("%s: contract lacks %q", mode, want)
+			}
+		}
+		if c := stubApp(t, mode).SystemPromptFor(Job{Number: 42, Kind: "ci"}); strings.Contains(c, "description without asking") {
+			t.Errorf("%s: the ci contract has the stalled job's permission", mode)
+		}
+	}
+
+	_, after, ok := strings.Cut(string(defaultStalledPlaybook), "The rest is pre-approved:\n")
+	if !ok {
+		t.Fatal("the playbook has no pre-approved list")
+	}
+	list, _, _ := strings.Cut(after, "\n- ") // up to the next top-level bullet
+	for _, want := range []string{
+		"parts of the PR description (section 2)",
+		"Only on the user's own PRs",
+		"Re-read the live body right before you write it",
+		"Add no @mentions, team asks or requests to people",
+		"Say in the summary what you changed",
+	} {
+		if !strings.Contains(list, want) {
+			t.Errorf("the playbook's pre-approved list lacks %q:\n%s", want, list)
+		}
+	}
+}
+
 // TestStallBotConfig: config.json's stallBotWait and stallBotRounds, defaulted, and an
 // unusable value refused.
 func TestStallBotConfig(t *testing.T) {
