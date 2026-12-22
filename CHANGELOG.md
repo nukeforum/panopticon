@@ -16,6 +16,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   line as a build command and is refused in a worktree that is already
   building. Its worktree is the one a path in its input names, else the
   session's (ef74f33).
+- ATC: Xcode's build output (`~/Library/Developer/Xcode/DerivedData`) is in
+  the disk ledger, and a folder in it that nothing has written to for 7 days
+  is removed by the continuous clean-up, as the caches of unused tool
+  versions are (1470553).
 
 ### Fixed
 - Jobs: a job's Rex tab is no longer lost when its record goes while the tab
