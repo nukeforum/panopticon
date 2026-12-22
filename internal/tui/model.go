@@ -724,6 +724,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case collectDoneMsg:
 		m.collecting = false
 		m.tickCount++
+		// Close the Rex tabs that outlived their job record (a failed close, or a record
+		// replaced while its tab was open), whether or not the gather worked.
+		(&m).retryRexOrphans()
 		var cmds []tea.Cmd
 		if msg.err != nil {
 			// Keep the header compact — just a flag + the affordance; the full reason

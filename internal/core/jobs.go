@@ -187,10 +187,85 @@ func (s *JobStore) ReconcileOrphanedJobs(live func(Job) bool) []int {
 
 // JobStore is the persisted set of jobs keyed by PR number (jobs.json). Cleared holds a
 // memo of the last auto-cleared checked-off job per PR, so re-dispatch after the clear
-// still waits for something new (see clearedBlocks).
+// still waits for something new (see clearedBlocks). RexOrphans holds the Rex blocks
+// whose job record is gone (cleared, or replaced by a newer job for the PR) while the
+// block may still be running: watch keeps closing them until Rex reports them gone.
 type JobStore struct {
-	Jobs    map[string]Job        `json:"jobs"`
-	Cleared map[string]ClearedJob `json:"cleared,omitempty"`
+	Jobs       map[string]Job        `json:"jobs"`
+	Cleared    map[string]ClearedJob `json:"cleared,omitempty"`
+	RexOrphans []RexOrphan           `json:"rexOrphans,omitempty"`
+}
+
+// RexOrphan is a Rex block that outlived its job record. A block ID is never forgotten
+// while the block may be alive: removing or replacing a record that holds one moves the
+// block here (orphanRexBlock), and only RexBlockGone takes it off the list. Number, Kind,
+// SessionID, Branch and Workspace say what the session was; Why how its record went;
+// Error the last failed close, if any (shown by `panopticon jobs`).
+type RexOrphan struct {
+	Number     int    `json:"number"`
+	Kind       string `json:"kind"`
+	SessionID  string `json:"sessionId,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	Workspace  string `json:"workspace,omitempty"`
+	RexBlockID string `json:"rexBlockId"`
+	RexSession string `json:"rexSession,omitempty"`
+	Why        string `json:"why"`
+	OrphanedAt string `json:"orphanedAt"`
+	Error      string `json:"error,omitempty"`
+	FailedAt   string `json:"failedAt,omitempty"`
+}
+
+// orphanRexBlock keeps j's Rex block, if it has one, on RexOrphans (once per block).
+func (s *JobStore) orphanRexBlock(j Job, why string) {
+	if j.RexBlockID == "" {
+		return
+	}
+	for _, o := range s.RexOrphans {
+		if o.RexBlockID == j.RexBlockID && o.RexSession == j.RexSession {
+			return
+		}
+	}
+	s.RexOrphans = append(s.RexOrphans, RexOrphan{Number: j.Number, Kind: j.Kind, SessionID: j.SessionID,
+		Branch: j.Branch, Workspace: j.Workspace, RexBlockID: j.RexBlockID, RexSession: j.RexSession,
+		Why: why, OrphanedAt: nowUTC()})
+}
+
+// RexBlockGone records that Rex block blockID of PR number is gone (Rex reported its exit
+// or closed it, or no longer lists it): the PR's record forgets it, and so does
+// RexOrphans. It is the only way a block ID leaves the store. It reports whether
+// anything changed.
+func (s *JobStore) RexBlockGone(number int, blockID string) bool {
+	if blockID == "" {
+		return false
+	}
+	changed := false
+	if j, ok := s.Get(number); ok && j.RexBlockID == blockID {
+		j.RexBlockID, j.RexSession = "", ""
+		s.put(j)
+		changed = true
+	}
+	kept := s.RexOrphans[:0]
+	for _, o := range s.RexOrphans {
+		if o.Number == number && o.RexBlockID == blockID {
+			changed = true
+			continue
+		}
+		kept = append(kept, o)
+	}
+	s.RexOrphans = kept
+	if len(s.RexOrphans) == 0 {
+		s.RexOrphans = nil
+	}
+	return changed
+}
+
+// NoteRexOrphanFailure records why closing orphaned block blockID failed.
+func (s *JobStore) NoteRexOrphanFailure(blockID, why string) {
+	for i := range s.RexOrphans {
+		if s.RexOrphans[i].RexBlockID == blockID {
+			s.RexOrphans[i].Error, s.RexOrphans[i].FailedAt = why, nowUTC()
+		}
+	}
 }
 
 // ClearedJob is the memo left behind when a checked-off job auto-clears (and, for a
@@ -207,7 +282,8 @@ type ClearedJob struct {
 // ClearCheckedOff removes every checked-off (pushed / noop) job from the store, leaving a
 // ClearedJob memo per PR, and returns the removed jobs sorted by PR number. keep, when
 // non-nil, exempts a PR (e.g. the session the user is typing into right now). The caller
-// tears down any live session and persists the store.
+// tears down any live session and persists the store; a cleared job's Rex block stays on
+// RexOrphans until the teardown (or a later retry) confirms it gone.
 func (s *JobStore) ClearCheckedOff(keep func(int) bool) []Job {
 	var out []Job
 	for k, j := range s.Jobs {
@@ -215,6 +291,7 @@ func (s *JobStore) ClearCheckedOff(keep func(int) bool) []Job {
 			continue
 		}
 		s.remember(j)
+		s.orphanRexBlock(j, "auto-cleared ("+string(j.State)+")")
 		delete(s.Jobs, k)
 		out = append(out, j)
 	}
@@ -233,10 +310,14 @@ func (s *JobStore) remember(j Job) {
 
 // Drop removes j's PR's job record, as `x` on the Jobs tab does. A stalled job leaves
 // its memo, whatever its state, so the PR gets no new stalled job until its stall key
-// changes; the other kinds leave none (they rely on their signal and the debounce).
+// changes; the other kinds leave none (they rely on their signal and the debounce). The
+// stored record's Rex block, if it still has one, stays on RexOrphans.
 func (s *JobStore) Drop(j Job) {
 	if j.Kind == "stalled" {
 		s.remember(j)
+	}
+	if cur, ok := s.Get(j.Number); ok {
+		s.orphanRexBlock(cur, "cleared ("+string(cur.State)+")")
 	}
 	delete(s.Jobs, itoa(j.Number))
 }
@@ -319,8 +400,23 @@ func (s *JobStore) HasActiveJob(number int) bool {
 }
 
 // Put upserts a job (stamping UpdatedAt). A live job record supersedes any
-// auto-cleared memo for the PR.
+// auto-cleared memo for the PR. A record it replaces whose Rex block j does not carry (a
+// new job for the PR while the old one's tab is still open) leaves that block on
+// RexOrphans: forgetting a block that is gone takes RexBlockGone.
 func (s *JobStore) Put(j Job) {
+	if old, ok := s.Get(j.Number); ok && old.RexBlockID != "" &&
+		(old.RexBlockID != j.RexBlockID || old.RexSession != j.RexSession) {
+		why := "replaced by a new " + j.Kind + " job"
+		if old.SessionID == j.SessionID {
+			why = "its record was rewritten without it"
+		}
+		s.orphanRexBlock(old, why)
+	}
+	s.put(j)
+}
+
+// put is Put without the Rex block check.
+func (s *JobStore) put(j Job) {
 	j.UpdatedAt = nowUTC()
 	s.Jobs[itoa(j.Number)] = j
 	delete(s.Cleared, itoa(j.Number))

@@ -47,8 +47,12 @@ type jobHost interface {
 	reattach(m Model, j core.Job) (tea.Model, tea.Cmd)
 	// push types instr into the session of the selected Jobs row.
 	push(m *Model, r muxRow, instr string) error
-	// stop ends j's session if it has one. j may already be gone from the store.
+	// stop ends j's session if it has one. j may already be gone from the store (its Rex
+	// block, if any, is then on RexOrphans until stop confirms it closed).
 	stop(m *Model, j core.Job)
+	// rexMux returns a Rex driver for the blocks recorded in the store (retryRexOrphans),
+	// or why there is none.
+	rexMux() (*core.RexMux, error)
 	// liveCount is the number of live job/shell sessions for the header.
 	liveCount(m Model) int
 	// shutdown runs on program quit.
@@ -165,6 +169,10 @@ func (ptyHost) hasJobsTab() bool { return true }
 func (ptyHost) name() string     { return core.BackendPTY }
 func (ptyHost) init() tea.Cmd    { return nil }
 
+// rexMux: the PTY mux has no Rex of its own; a rex CLI, if there is one, reaches the
+// blocks a rex-backed watch started.
+func (ptyHost) rexMux() (*core.RexMux, error) { return core.NewRexMux() }
+
 // hosts: no in-process session survives a restart, but a Rex-hosted one does.
 func (ptyHost) hosts(j core.Job) bool { return j.RexBlockID != "" }
 
@@ -259,6 +267,7 @@ func (ptyHost) stop(m *Model, j core.Job) {
 	}
 	rx, err := core.NewRexMux()
 	if err != nil {
+		m.jobs.NoteRexOrphanFailure(j.RexBlockID, core.Asciiize(err.Error()))
 		m.setTransient(fmt.Sprintf("#%d's Rex tab is still open (no rex CLI to close it)", j.Number))
 		return
 	}

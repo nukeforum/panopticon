@@ -212,10 +212,10 @@ func (m *Model) applyCancelRequests() {
 	}
 	for _, n := range reqs {
 		if j, ok := m.jobs.Get(n); ok {
+			m.setTransient(fmt.Sprintf("cancelled #%d (panopticon cancel)", n)) // a failed close below has the last word
 			m.host.stop(m, j)
 			j, _ = m.jobs.Get(n) // stop may have updated the record (rex: block ID cleared)
 			m.jobs.Put(m.app.CancelJob(j))
-			m.setTransient(fmt.Sprintf("cancelled #%d (panopticon cancel)", n))
 		}
 	}
 	if err := m.app.SaveJobs(m.jobs); err != nil {
@@ -233,7 +233,9 @@ func (m *Model) applyCancelRequests() {
 // before this sweep — so a ✅ stays visible for one full cycle — dropping each one's live
 // session and status file, and leaving a memo so a later dispatch waits for new activity
 // (core.ClearCheckedOff / EligibleJobs). The session the user is typing into (TERMINAL
-// focus) is kept until they leave it. Reports whether the store changed.
+// focus) is kept until they leave it. A cleared job's Rex tab that cannot be closed stays
+// on RexOrphans (retryRexOrphans) and its failure is what the status line shows. Reports
+// whether the store changed.
 func (m *Model) clearCheckedOff() bool {
 	typing := -1
 	if m.activeTab == tabJobs && m.muxTermFocus {
@@ -252,11 +254,14 @@ func (m *Model) clearCheckedOff() bool {
 	nums := make([]int, 0, len(cleared))
 	for _, j := range cleared {
 		nums = append(nums, j.Number)
+	}
+	// Said before the teardown, so a tab that cannot be closed has the last word.
+	m.setTransient("auto-cleared checked-off " + joinHashNums(nums))
+	for _, j := range cleared {
 		m.app.RemoveStatusFile(j.Number)
 		m.host.stop(m, j)
 	}
 	m.clampMuxSel()
-	m.setTransient("auto-cleared checked-off " + joinHashNums(nums))
 	return true
 }
 

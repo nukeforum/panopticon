@@ -98,8 +98,10 @@ func (a *App) RunJobsList(args []string) int {
 	jobs := s.List()
 	if len(jobs) == 0 {
 		fmt.Fprintln(a.Out, "No remediation jobs.")
+		a.printRexOrphans(s)
 		return 0
 	}
+	defer a.printRexOrphans(s)
 	fmt.Fprintf(a.Out, "%-7s %-18s %s\n", "PR", "STATE", "DETAIL")
 	for _, j := range jobs {
 		detail := j.Summary
@@ -117,6 +119,29 @@ func (a *App) RunJobsList(args []string) int {
 		}
 	}
 	return 0
+}
+
+// printRexOrphans lists the Rex tabs that outlived their job record (JobStore.RexOrphans),
+// which watch keeps trying to close.
+func (a *App) printRexOrphans(s *JobStore) {
+	if len(s.RexOrphans) == 0 {
+		return
+	}
+	fmt.Fprintf(a.Out, "\nRex tabs left open by cleared or replaced jobs (watch keeps closing them):\n")
+	for _, o := range s.RexOrphans {
+		fmt.Fprintf(a.Out, "#%-6d %s block %s", o.Number, o.Kind, o.RexBlockID)
+		if o.RexSession != "" {
+			fmt.Fprintf(a.Out, " in %s", o.RexSession)
+		}
+		fmt.Fprintf(a.Out, " — %s", o.Why)
+		if o.Workspace != "" {
+			fmt.Fprintf(a.Out, "; worktree %s", o.Workspace)
+		}
+		fmt.Fprintln(a.Out)
+		if o.Error != "" {
+			fmt.Fprintf(a.Out, "        last close failed %s: %s\n", o.FailedAt, o.Error)
+		}
+	}
 }
 
 func parseJobNumber(a *App, args []string, verb string) (int, bool) {

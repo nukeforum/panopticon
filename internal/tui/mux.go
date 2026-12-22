@@ -613,11 +613,13 @@ func (m Model) reattachDetached(j core.Job) (tea.Model, tea.Cmd) {
 // selection. This is the in-TUI clear for a job with no live session (the old accordion
 // `x`); a live row's `x` keeps its kill+drop path (killSelected).
 func (m *Model) clearDetached(j core.Job) {
-	m.host.stop(m, j) // rex: a "detached" row may still have a running block
+	// Said first, so a failed close below has the last word. A "detached" row may still
+	// have a running Rex block; one stop cannot close stays on RexOrphans (dropJob).
+	m.setTransient(fmt.Sprintf("cleared #%d", j.Number))
+	m.host.stop(m, j)
 	m.dropJob(j)
 	_ = m.app.SaveJobs(m.jobs)
 	m.clampMuxSel()
-	m.setTransient(fmt.Sprintf("cleared #%d", j.Number))
 }
 
 // setPrimary makes registry index idx the primary (rendered) session: it moves the

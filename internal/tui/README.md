@@ -343,6 +343,10 @@ Any other value is an error.
   session is running. Every later call (focus, push, close, liveness) is
   scoped to that session, so a block ID, which Rex resolves only within its
   session, still works when a later `watch` runs in a different session.
+  A record that is cleared or replaced while it holds a block leaves the
+  block on `rexOrphans` (see [jobs.md](../core/jobs.md)); every collect
+  retries closing those (`retryRexOrphans`) until Rex reports each gone. A
+  close that keeps failing is on the status line and in `panopticon jobs`.
 - **Keys (SELF row; 🔁 row for a review job).** The tab bar and
   `1`/`2`/`tab`/`t` are gone, and the row's inline job glyph shows the job's
   state. A 🔁 row takes `p` and `x` only (review jobs start on their own).
@@ -353,7 +357,10 @@ Any other value is an error.
     into the job's tab and presses Enter.
   - `x` closes the tab and clears the job.
 
-  `panopticon cancel` and checked-off auto-clear also close the tab. With no
+  `panopticon cancel` and checked-off auto-clear also close the tab. If the
+  close fails, the status line says so (after the "cleared" or "cancelled"
+  note, not under it); a cancelled job keeps its block, and a cleared one's
+  block goes on `rexOrphans` for the retry. With no
   Jobs tab, a `needs_input` question shows only in the job's own tab; the
   SELF row's glyph shows the state.
 - **Exits.** panopticon follows `rex events` for its own hosting session. A
@@ -381,7 +388,9 @@ Any other value is an error.
   `● #N kind (rex)` and count as live, and they are never failed as orphaned.
   `enter` and `p` on them refuse with a hint to run `watch` in a Rex pane.
   `x`, `panopticon cancel` and auto-clear close their Rex tab, when a `rex`
-  CLI is available. At startup and on each dispatch tick, with `rex`
+  CLI is available; `X` leaves the tabs of the jobs it clears to the next
+  collect's retry, and without `rex` a cleared job's tab waits on
+  `rexOrphans` until there is one. At startup and on each dispatch tick, with `rex`
   available, jobs whose Rex tab is gone are released and reconciled as usual.
   Without `rex`, they are left as they are and the startup message says so.
 - **Notifications.** In a Rex pane, notifications go through Rex as well:
@@ -487,7 +496,7 @@ stall.go      the stalled indicator on SELF rows (badge suffix, reasons line, he
 frame.go      frame renderer (+ SELF beg checkbox column, beg-drafts and tickets header indicators, inline job glyph or next-step tag on SELF / 🔁 rows, ✋ held marker, shared prStatusLine)
 mux.go        the Jobs-tab PTY/x-vt terminal multiplexer (session registry, side-list, primary panel, LIST/TERMINAL focus)
 host.go       jobHost seam (where job sessions run) + hostFromEnv (auto/pty/rex + Rex session resolution) + ptyHost (the in-process mux; leaves Rex-hosted jobs alone)
-rexjobs.go    rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling
+rexjobs.go    rexHost: job sessions as Rex tabs — launch/push/close/focus/resume, startup adoption, exit-event handling, closing the tabs of cleared jobs (retryRexOrphans)
 relaunch.go   both hosts: launching a job session again when it ended before claude could start (claude away during an npm reinstall)
 atctab.go     the ATC tab: board read (atcCmd/atcSnapshotMsg) and history read (refreshATCHistory/atcHistoryMsg), keys (scrolling, events filter, lapsed-lease toggle, o for the web dashboard), atcLines (snapshot -> lines) and atcHistoryLines (history -> lines); reporting merged PRs' worktrees to ATC
 ```

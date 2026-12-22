@@ -110,31 +110,74 @@ func adoptRexJobs(rx *core.RexMux, store *core.JobStore) (bool, error) {
 			continue
 		}
 		if !alive {
-			store.Put(withoutRexBlock(j))
+			store.RexBlockGone(j.Number, j.RexBlockID)
 			changed = true
 		}
 	}
 	return changed, firstErr
 }
 
-// withoutRexBlock records that j's Rex block is gone.
-func withoutRexBlock(j core.Job) core.Job {
-	j.RexBlockID, j.RexSession = "", ""
-	return j
+// closeRexBlock closes block blockID of Rex session session and returns nil once it is
+// gone. A close that fails because the block is already gone counts as closed; any other
+// failure (the block is still listed, or its liveness cannot be checked) returns the
+// close error: the block may still be running.
+func closeRexBlock(rx *core.RexMux, session, blockID string) error {
+	err := rx.In(session).Close(blockID)
+	if err == nil {
+		return nil
+	}
+	alive, aerr := rx.BlockAlive(session, blockID)
+	if aerr != nil {
+		return fmt.Errorf("%w (and its liveness could not be checked: %v)", err, aerr)
+	}
+	if alive {
+		return err
+	}
+	return nil
 }
 
-// closeRexJob closes j's Rex tab (in the session it lives in) and clears the record. A
-// close that fails because the block is already gone counts as closed; any other failure
-// keeps the record (the block may still be running) and is shown. Shared by both hosts.
+// closeRexJob closes j's Rex tab (in the session it lives in, closeRexBlock) and, once it
+// is gone, forgets the block (core.JobStore.RexBlockGone: on the job's record, or on
+// RexOrphans when the record was cleared first). A failed close is shown and changes
+// nothing: the block stays recorded (on the record, or on RexOrphans, which
+// retryRexOrphans keeps closing). Shared by both hosts.
 func closeRexJob(m *Model, rx *core.RexMux, j core.Job) {
-	if err := rx.In(j.RexSession).Close(j.RexBlockID); err != nil {
-		if alive, aerr := rx.BlockAlive(j.RexSession, j.RexBlockID); aerr != nil || alive {
-			m.setTransient(fmt.Sprintf("rex: could not close #%d — %s", j.Number, core.Asciiize(err.Error())))
-			return
-		}
+	if err := closeRexBlock(rx, j.RexSession, j.RexBlockID); err != nil {
+		why := core.Asciiize(err.Error())
+		m.jobs.NoteRexOrphanFailure(j.RexBlockID, why)
+		m.setTransient(fmt.Sprintf("rex: could not close #%d — %s", j.Number, why))
+		return
 	}
-	if cur, ok := m.jobs.Get(j.Number); ok && cur.RexBlockID == j.RexBlockID {
-		m.jobs.Put(withoutRexBlock(cur))
+	m.jobs.RexBlockGone(j.Number, j.RexBlockID)
+}
+
+// retryRexOrphans tries again to close every Rex block whose job record is gone
+// (core.JobStore.RexOrphans), forgetting each one Rex closes or no longer lists. A block
+// that still cannot be closed stays on the list with the error (`panopticon jobs` shows
+// it) and is named on the status line. watch runs it on every collect.
+func (m *Model) retryRexOrphans() {
+	if len(m.jobs.RexOrphans) == 0 {
+		return
+	}
+	orphans := append([]core.RexOrphan(nil), m.jobs.RexOrphans...)
+	rx, err := m.host.rexMux()
+	var failed []int
+	for _, o := range orphans {
+		if err == nil {
+			if cerr := closeRexBlock(rx, o.RexSession, o.RexBlockID); cerr != nil {
+				m.jobs.NoteRexOrphanFailure(o.RexBlockID, core.Asciiize(cerr.Error()))
+				failed = append(failed, o.Number)
+				continue
+			}
+			m.jobs.RexBlockGone(o.Number, o.RexBlockID)
+			continue
+		}
+		m.jobs.NoteRexOrphanFailure(o.RexBlockID, core.Asciiize(err.Error()))
+		failed = append(failed, o.Number)
+	}
+	_ = m.app.SaveJobs(m.jobs)
+	if len(failed) > 0 {
+		m.setTransient("rex: could not close the leftover tab of " + joinHashNums(failed) + " — see panopticon jobs")
 	}
 }
 
@@ -170,6 +213,9 @@ func rexJobCount(m Model) int {
 }
 
 func (h *rexHost) hosts(j core.Job) bool { return j.RexBlockID != "" }
+
+// rexMux returns the host's own Rex driver.
+func (h *rexHost) rexMux() (*core.RexMux, error) { return h.rx, nil }
 
 // recheck re-checks every hosted job's block (recheckRexBlocks).
 func (h *rexHost) recheck(m *Model) { m.recheckRexBlocks(h.rx, rexTabGone) }
@@ -259,7 +305,7 @@ func (h *rexHost) stopWatch() {
 // actively-processing state after that had its session end without saying how it went,
 // and is failed (with why) rather than left looking busy.
 func (m *Model) sessionEnded(j core.Job, why string) {
-	m.jobs.Put(withoutRexBlock(j))
+	m.jobs.RexBlockGone(j.Number, j.RexBlockID)
 	m.sweepArtifacts()
 	if cur, ok := m.jobs.Get(j.Number); ok && cur.InProgressProcessState() {
 		cur.State = core.JobFailed
@@ -279,7 +325,7 @@ func (m Model) handleRexMsg(h *rexHost, msg tea.Msg) (tea.Model, tea.Cmd) {
 			if j.RexBlockID == msg.exit.BlockID {
 				if relaunch := (&m).relaunchAfterExit(j.Number, msg.exit.ExitCode); relaunch != nil {
 					// The block closed with its program; the job keeps running meanwhile.
-					m.jobs.Put(withoutRexBlock(j))
+					m.jobs.RexBlockGone(j.Number, j.RexBlockID)
 					_ = m.app.SaveJobs(m.jobs)
 					(&m).setTransient(notStartedNote(j.Number, msg.exit.ExitCode))
 					return m, tea.Batch(h.waitEvent(), relaunch)

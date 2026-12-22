@@ -202,6 +202,22 @@ pushed rebase/ci memo never blocks. The
 status file is also removed whenever a new session starts, so it can't
 inherit the previous session's report.
 
+**A Rex tab is never forgotten while it may be open.** A job record that
+holds a Rex block (`rexBlockId`) and is removed (auto-clear, `x`, `X`) or
+replaced (a new job for the PR while the old job's tab is still open) leaves
+the block on `rexOrphans` in `jobs.json`: PR, kind, claude session, branch,
+worktree, block and Rex session, and why the record went. The store enforces
+this itself (`ClearCheckedOff`, `Drop`, `Put`); the only way a block ID
+leaves the store is `RexBlockGone`, once Rex reported the program's exit,
+closed the block, or no longer lists it. `watch` closes the block straight
+away where it can and, on every collect, tries again to close each block on
+the list (`retryRexOrphans`). A close that fails while the block is still
+listed, or while Rex cannot say, keeps it there with the error, says so on
+the status line, and is listed by `panopticon jobs` until a later try
+succeeds. Before this list, a failed close lost the block for good: its
+session kept running in its worktree (keeping it from being cleaned up) with
+nothing left to close it.
+
 **No session timeout.** A job session is interactive, so panopticon never
 kills it on a clock: it runs until its process exits or you clear it with `x`
 (or `panopticon cancel`).
