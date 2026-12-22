@@ -319,7 +319,8 @@ func DefaultSettings() Settings {
 	s.Pressure.LimitSeconds = 10 * 60
 	s.Pressure.CalmSeconds = 30 * 60
 	s.Disk.LedgerSeconds = 24 * 3600
-	s.Disk.Ledger = []string{"~/.gradle/caches/build-cache-1", "~/.gradle", "~/.android/avd", "~/Library/Caches", "~/.npm"}
+	s.Disk.Ledger = []string{"~/.gradle/caches/build-cache-1", "~/.gradle", "~/.android/avd", "~/Library/Caches", "~/.npm",
+		"~/Library/Developer/Xcode/DerivedData"}
 	s.Disk.Reclaim = Reclaim{
 		Seconds:      900,
 		Tiers:        []ReclaimTier{{BelowGB: 400, IdleDays: 7}, {BelowGB: 200, IdleDays: 3}, {BelowGB: 100, IdleDays: 1}},
@@ -333,6 +334,8 @@ func DefaultSettings() Settings {
 			{Name: "Gradle version caches", Glob: "~/.gradle/caches/[0-9]*.[0-9]*", IdleDays: 30, GradleWrapper: true,
 				Activity: "~/.gradle/daemon/{name}"},
 			{Name: "Android Studio caches", Glob: "~/Library/Caches/Google/AndroidStudio*", KeepNewest: 1, IdleDays: 30},
+			// Xcode's build output: a folder per project, and the caches its builds share.
+			{Name: "Xcode build output", Glob: "~/Library/Developer/Xcode/DerivedData/*", IdleDays: 7},
 		},
 	}
 	s.Disk.Cleanup = []CleanupStep{{

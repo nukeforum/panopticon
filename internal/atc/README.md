@@ -90,6 +90,9 @@ all end in one. Its worktree is the one its working folder is in (read with
 folder are one build. A build started from the Xcode app is not seen: it runs
 no such process.
 
+Xcode's build output is measured with the other folders of the ledger and
+cleaned up when it is left unused; see [Continuous clean-up](#continuous-clean-up).
+
 A build can also be started by a tool that is not the shell, such as one an
 MCP server offers; the hook never sees a command for it. Name such tools in
 `builds.tool_patterns` and add them to the hook's matcher (see
@@ -313,7 +316,7 @@ through and the services do not start; the event log says so once
 | `disk.sample_seconds` | 300 | How often free space is recorded for the rate. 0 turns it off. |
 | `disk.warn_gb` | 0 | Free space under which you and the sessions are told, once. Nothing is held. 0 turns it off. |
 | `disk.fall_gb`, `disk.fall_seconds` | 0, 3600 | The same when free space has fallen by more than this many GB within this long, going by the recorded samples. 0 GB turns it off. |
-| `disk.ledger`, `disk.ledger_seconds` | Gradle, emulator, cache folders; a day | The folders measured for the ledger besides the worktree roots, and how often. 0 turns it off. |
+| `disk.ledger`, `disk.ledger_seconds` | Gradle, emulator, cache and Xcode build-output folders; a day | The folders measured for the ledger besides the worktree roots, and how often. 0 turns it off. |
 | `dashboard.port` | 8765 | The web dashboard's port. |
 | `agents.separate` | false | Give each sub-agent leases and places in line of its own. Turn it on only with the `SubagentStop` hook registered. See [Sub-agents](#sub-agents). |
 | `agents.idle_seconds` | 300 | A sub-agent that has left what it holds unused this long gives way to another sub-agent of its session. |
@@ -505,6 +508,7 @@ switch. Nothing here deletes work.
 | A subagent's worktree (`agent-*`) | Nobody holds or waits for it, nothing has touched it for two hours, nothing is uncommitted, and it has no commit that another branch or a remote does not also have. Removed with its branch, by the same code as merged worktrees. | `subagents` (the name pattern; `""`: off) |
 | Run files (`*.apk` under the run directory) | Older than `run_file_days` (2), unless the device its run belongs to is held. Before that, identical copies are replaced by copy-on-write clones (`cp -c`), which take no room of their own. | `run_files` (the name pattern; `""`: off) |
 | Caches of unused tool versions | Checked once a day (`cache_seconds`). A folder goes when nothing in it has changed for the rule's `idle_days`, it is not among the `keep_newest` newest, and, for Gradle, no worktree's wrapper asks for that version and no daemon of that version has run in that time. | `caches` (the rules; empty: off) |
+| Xcode's build output (the folders in `~/Library/Developer/Xcode/DerivedData`) | One of the `caches` rules: a project's folder, or a cache the builds share, goes when nothing in it has changed for 7 days. One that a build is still writing to is never that idle, so only what is left behind goes. | `caches` |
 
 **Tiers.** Build output and build-cache entries go sooner the less space is
 free. `disk.reclaim.tiers` is a list of `{below_gb, idle_days}`; the tier with

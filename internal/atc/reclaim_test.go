@@ -565,3 +565,47 @@ func TestLedgerMeasuresFoldersWhenNothingBuilds(t *testing.T) {
 		t.Errorf("the report lists it:\n%s", report.String())
 	}
 }
+
+func TestXcodeBuildOutputIsMeasuredAndCleaned(t *testing.T) {
+	e, w, _ := reclaimFixture(t)
+	derived := filepath.Join(e.Home, "Library", "Developer", "Xcode", "DerivedData")
+	old := func(path string, days float64) {
+		write(t, path, "x")
+		aged(t, days, path)
+	}
+	old(filepath.Join(derived, "Old-abc", "Build", "Products", "app.o"), 30)   // a project nobody has built in a month
+	old(filepath.Join(derived, "App-def", "Build", "Products", "app.o"), 30)   // one file of it written yesterday
+	old(filepath.Join(derived, "App-def", "Logs", "build.log"), 1)             //
+	old(filepath.Join(derived, "ModuleCache.noindex", "a", "module.pcm"), 6.5) // shared by every build, used this week
+	old(filepath.Join(derived, "Stale.noindex", "b", "x.bin"), 8)              // a shared cache nothing has used
+	old(filepath.Join(derived, "notes.txt"), 30)                               // not a folder: not ours to judge
+
+	out := reclaim(t, e)
+	for name, stays := range map[string]bool{"Old-abc": false, "App-def": true, "ModuleCache.noindex": true, "Stale.noindex": false, "notes.txt": true} {
+		if exists(filepath.Join(derived, name)) != stays {
+			t.Errorf("%s: still there %v, want %v", name, !stays, stays)
+		}
+	}
+	if !exists(derived) {
+		t.Errorf("the folder itself stays")
+	}
+	for _, name := range []string{"Old-abc", "Stale.noindex"} {
+		if want := "RECLAIM removed " + filepath.Join(derived, name) + " (Xcode build output, unused for 7 days)"; !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	// And what is left is in the ledger.
+	w.sizes = map[string]float64{derived: 41.5}
+	var said strings.Builder
+	if err := e.LedgerStep(&said); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := e.ledger()
+	found := false
+	for _, row := range rows {
+		found = found || (row.Path == derived && row.GB == 41.5)
+	}
+	if !found {
+		t.Errorf("Xcode's build output is measured with the other folders: %q %+v", said.String(), rows)
+	}
+}
