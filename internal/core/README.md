@@ -343,8 +343,9 @@ merge-queue attempt log), so it cannot disagree with what panopticon does.
 - **Merge slot.** `🚂` replaces the merge glyph when the PR is in the merge
   queue (`isInMergeQueue`, whatever the settings), or when it is approved,
   `CLEAN`, not a draft, with no failing check, targets the base branch,
-  auto-queue is on, it is not held, it has no active job (auto-queue waits for
-  the job: see [mergequeue.md](mergequeue.md)), and the attempt log does not rule it out
+  auto-queue is on, it is not held, it has no active job nor one that ended
+  after the last gather started (auto-queue waits for the job, then for the next
+  gather: see [mergequeue.md](mergequeue.md)), and the attempt log does not rule it out
   (an attempt made after the last gather started counts as queued: GitHub has
   not been asked since). The row's merge state is the last known one, so a PR
   GitHub briefly reports `UNKNOWN` keeps its `🚂`; auto-queue sends it once the
@@ -364,6 +365,7 @@ merge-queue attempt log), so it cannot disagree with what panopticon does.
   | the same, no job | autofix off, held, or a cleared job holds it off | `👉 rebase` / `👉 fix CI` / `👉 address feedback` |
   | stalled with an actionable blocker, no job | autofix on, not held, its ticket not claimed by another agent, a stalled job would start but for a free slot or worktree | `⏳ stall job pending` (otherwise no tag: the ⌛ line says who must act) |
   | any of those, with a job | any | the job's tag, no next-step tag |
+  | any `⏳` or `👉` job tag above, no job, but its last job ended after the last gather started | any | no next-step tag until the next gather: the state is from before that job's work |
   | a draft | any | no next-step tag (a draft is yours in progress) |
   | anything else (awaiting review, or `BLOCKED` / `UNSTABLE` / `UNKNOWN` with nothing for a job to do) | any | no next-step tag (it waits on reviewers or GitHub) |
   | a 🔁 row, no job | auto-review on, autofix on, a re-review would start but for a free slot | `⏳ re-review pending` |

@@ -71,6 +71,23 @@ worktree is free. Its SELF row's worktree line reads `· busy, job waits:
 (the 2-hour part of `in-use`) does not lease a worktree. Neither does a missing
 clone: with no clone configured nothing is ever leased.
 
+**A gather older than the PR's last job starts nothing on it.** A gather takes
+a while, so one that began before a job ended can finish after it, with the
+head, checks, threads or stall from before the job's work. So a PR gets no job
+of any kind from a gather that started before its last job ended
+(`JobStore.endedSince`), and is not [auto-queued](mergequeue.md) from it; the
+next gather, about 2 minutes later, decides. However the job ended counts:
+pushed, nothing to do, failed, cancelled, or removed with `x`. Other PRs are
+not affected, nor is a manual start (`g` / `G`). Until the next gather the row
+shows no next-step tag.
+
+The gather's start is `generatedAt`, stamped before the first read of GitHub.
+The job's end is its record's last update or, once the record is gone, when it
+was removed. Both are this machine's clock, in whole seconds; an end in the
+gather's starting second counts as after it. A late end time therefore costs
+one gather, never more. The removal times are kept in memory only: a gather
+does not outlive its `watch`, so after a restart every gather is newer.
+
 **Delegated workspace — panopticon runs no git.** panopticon does not
 reimplement git mechanics. It hands the session a high-level task + context
 (repo `owner/name`, PR number, the failure specifics) and instructs it to
@@ -199,7 +216,8 @@ re-dispatches only once a human reviews/comments after that job started
 job blocks the same failing-check signature; a **noop rebase** uses the
 30-minute debounce from the clear; a **stalled** job's memo, left whenever it
 is cleared, blocks while the PR's stall key is the one it started under. A
-pushed rebase/ci memo never blocks.
+pushed rebase/ci memo never blocks (but the gather that was running when the
+job ended starts nothing: see above).
 
 Storing a job drops the memo of its own kind and leaves the others, except
 that a push makes a ci or rebase memo moot. (With one memo per PR, a stalled and a feedback job that both found

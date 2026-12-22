@@ -199,6 +199,11 @@ type JobStore struct {
 	Jobs       map[string]Job        `json:"jobs"`
 	Cleared    map[string]ClearedJob `json:"cleared,omitempty"`
 	RexOrphans []RexOrphan           `json:"rexOrphans,omitempty"`
+
+	// ended is when each PR's last job record was removed, whatever its state and
+	// whichever way it went, for endedSince. It is not saved: a gather does not outlive
+	// the process that started it, so every gather of a later process started after it.
+	ended map[string]string
 }
 
 // RexOrphan is a Rex block that outlived its job record. A block ID is never forgotten
@@ -400,12 +405,34 @@ func (s *JobStore) ClearEnded(number int, how string) {
 }
 
 // remove deletes the PR's record, keeping its Rex block, if it still has one, on
-// RexOrphans (why: how the record went).
+// RexOrphans (why: how the record went), and dates the job's end (endedSince).
 func (s *JobStore) remove(number int, why string) {
 	if j, ok := s.Get(number); ok {
 		s.orphanRexBlock(j, why)
+		if s.ended == nil {
+			s.ended = map[string]string{}
+		}
+		s.ended[itoa(number)] = nowUTC()
 	}
 	delete(s.Jobs, itoa(number))
+}
+
+// endedSince reports whether the PR's last job ended after the gather that started at
+// gatheredAt (RenderModel.GeneratedAt) began. What that gather read of the PR may predate
+// what the job did (the head it pushed, the threads it resolved), so nothing is started
+// from it; the next gather decides. An ended record is dated by its last update, a
+// removed one by its removal, both this machine's clock like gatheredAt. They can be a
+// little later than the real end, which costs one gather at most. Times are whole
+// seconds, so an end in the gather's starting second counts as after it. An unparsable
+// time (no gather yet) rules nothing out.
+func (s *JobStore) endedSince(number int, gatheredAt string) bool {
+	end := s.ended[itoa(number)]
+	if j, ok := s.Get(number); ok && j.IsTerminal() {
+		end = j.UpdatedAt
+	}
+	g, gerr := time.Parse(time.RFC3339, gatheredAt)
+	t, terr := time.Parse(time.RFC3339, end)
+	return gerr == nil && terr == nil && !t.Before(g)
 }
 
 // clearedBlocks reports whether an ended job's memo c still holds off a new intent of
@@ -672,6 +699,10 @@ func ciEligible(j Job, exists bool, sig string) bool {
 // for every kind too, but only for this cycle: nothing is recorded, so it is considered
 // again on the next tick and starts once the worktree is free. It takes no MaxJobs slot.
 //
+// A PR whose last job ended after rm's gather started is skipped for every kind as well
+// (endedSince): the gather may have read the PR as it was before that job's work. The
+// next gather decides.
+//
 // live reports whether a job's session is live; the cap counts SlotsTaken(live), so a
 // needs_input / ready_review job whose session has ended takes no slot (nil: no session
 // is live). It changes only the count: such a job is still active, so its PR still gets
@@ -694,7 +725,9 @@ func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 			draftSelf[r.Number] = true
 		}
 	}
-	skip := func(n int) bool { return held[n] || draftSelf[n] || leased[n] }
+	skip := func(n int) bool {
+		return held[n] || draftSelf[n] || leased[n] || s.endedSince(n, rm.GeneratedAt)
+	}
 	// A record of the kind itself decides for its kind; no record, or one of another
 	// kind, leaves that to the kind's memo.
 	blocked := func(n int, kind, sig, commitAt string) bool {
@@ -797,7 +830,7 @@ func (a *App) eligibleJobs(rm RenderModel, s *JobStore, held, leased map[int]boo
 			return out
 		}
 		n := rc.Number
-		if emitted[n] || held[n] || leased[n] {
+		if emitted[n] || skip(n) {
 			continue
 		}
 		j, exists := s.Get(n)

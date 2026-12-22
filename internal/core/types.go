@@ -167,6 +167,8 @@ type MCRow struct {
 // field, the object the bash derive.jq emitted, plus DirtySelf (the remediation
 // dispatch signal).
 type RenderModel struct {
+	// GeneratedAt is when the gather started (this machine's clock, RFC3339), before
+	// anything was read from GitHub: what happened to a PR since may be missing.
 	GeneratedAt   string
 	State         map[string]interface{}
 	MergedClosed  []MCRow

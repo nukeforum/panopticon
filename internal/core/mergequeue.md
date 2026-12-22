@@ -22,7 +22,8 @@ settings-screen `auto-queue` row (`config.json` `autoQueue`,
   Derive lists the ready PRs, on any base, as `RenderModel.QueueReady`.
 - **Not sent (`EligibleEnqueue`).** A ready PR is skipped when its base is not
   the base branch (a PR stacked on another branch never qualifies), when it is held
-  (`h`), when it has an active job (`JobStore.HasActiveJob`), or when the
+  (`h`), when it has an active job (`JobStore.HasActiveJob`) or one that ended
+  after the gather started (`JobStore.endedSince`), or when the
   attempt log already has an attempt at the same head
   commit that succeeded, or that failed less than 30 minutes ago. GitHub takes
   a PR out of the queue when its merge group fails; re-adding the same commit
@@ -31,9 +32,10 @@ settings-screen `auto-queue` row (`config.json` `autoQueue`,
   (`Job.IsActive`): `queued`, `running` and `pushing` are about to move the
   head, and `needs_input` / `ready_review` may hold commits in the worktree
   that are not pushed yet (a local rebase, a prepared fix awaiting your push),
-  so the head judged ready is not the one to merge. The PR is queued on the
-  first tick after the job ends (`pushed`, `noop`, `retried`, `failed`,
-  `cancelled`) or is cleared (`x`). A job left waiting on you keeps the PR out
+  so the head judged ready is not the one to merge. The PR is queued by the
+  first gather that starts after the job ends (`pushed`, `noop`, `retried`,
+  `failed`, `cancelled`) or is cleared (`x`): one already running then may have
+  judged it on the state from before the job's work. A job left waiting on you keeps the PR out
   until you answer or clear it; its row shows the job's tag (`⏸ needs input`,
   `📄 …`) next to `🟢`, not `🚂`. A job on another PR changes nothing. There
   is no manual enqueue key, so this applies to every enqueue panopticon makes.

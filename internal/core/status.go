@@ -86,11 +86,14 @@ func (rm RenderModel) SignalKind(n int) string {
 //     after the last gather started); else 👉 queue it (👉 merge it off the base
 //     branch), 👉 dropped from queue, or 👉 enqueue failed. With an active job
 //     (HasActiveJob) on the base branch it keeps its merge glyph and gets no queue tag:
-//     auto-queue waits for the job, and the row shows the job's tag.
+//     auto-queue waits for the job, and the row shows the job's tag. The same goes for
+//     a job that ended after rm's gather started (endedSince).
 //   - Jobs, only for a PR with no job record (a job shows its own tag) and not a draft
 //     (a draft is the user's work in progress): ⏳ <kind> pending when EligibleJobs
 //     would start one, else 👉 <step> when the PR's state calls for a job panopticon
-//     will not start (autofix off, held, or a cleared job holding it off).
+//     will not start (autofix off, held, or a cleared job holding it off). Neither when
+//     the PR's last job ended after rm's gather started: the state is from before that
+//     job's work, and the next gather decides.
 //
 // held is the explicit hold set; jobs and queue are the live stores.
 func (a *App) RowStatuses(rm RenderModel, jobs *JobStore, queue *QueueStore, held map[int]bool, now time.Time) map[int]RowStatus {
@@ -101,14 +104,16 @@ func (a *App) RowStatuses(rm RenderModel, jobs *JobStore, queue *QueueStore, hel
 	out := make(map[int]RowStatus, len(rm.Table1)+len(rm.Commits))
 	for _, r := range rm.Table1 {
 		st := RowStatus{Merge: r.Merge}
+		outdated := jobs.endedSince(r.Number, rm.GeneratedAt)
 		if r.InMergeQueue {
 			st.Merge = "🚂"
 		} else if r.RD == "APPROVED" && r.MS == "CLEAN" && !r.Failing && !r.Draft {
 			switch {
 			case r.Base != a.BaseBranch:
 				st.Next = NextMerge
-			case jobs.HasActiveJob(r.Number):
-				// Auto-queue waits for the job (EligibleEnqueue); the row shows the job's tag.
+			case jobs.HasActiveJob(r.Number) || outdated:
+				// Auto-queue waits for the job, or for the first gather after it
+				// (EligibleEnqueue); the row shows the job's tag, if it has one.
 			case !a.AutoQueue || held[r.Number] || r.HeadOid == "":
 				// (No head commit: a stub gather; auto-queue can't send it, see queueReady.)
 				st.Next = NextQueue
@@ -123,7 +128,7 @@ func (a *App) RowStatuses(rm RenderModel, jobs *JobStore, queue *QueueStore, hel
 				}
 			}
 		}
-		if _, hasJob := jobs.Get(r.Number); st.Next == "" && !hasJob && !r.Draft {
+		if _, hasJob := jobs.Get(r.Number); st.Next == "" && !hasJob && !r.Draft && !outdated {
 			if k, ok := due[r.Number]; ok {
 				st.Next = pendingTag[k]
 			} else if k := rm.SignalKind(r.Number); k != "" {

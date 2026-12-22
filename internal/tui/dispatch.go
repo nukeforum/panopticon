@@ -16,7 +16,9 @@ import (
 // intent becomes an interactive muxed session (Phase 2): the session is added to the
 // registry WITHOUT switching activeTab (queue + badge; attentionCount surfaces it on both
 // tab labels). AUTOFIX=off dispatches nothing. A PR whose worktree is leased (another
-// process is working in it) is skipped this cycle and noted in leaseWaits.
+// process is working in it) is skipped this cycle and noted in leaseWaits. A PR whose
+// last job ended while this collect was running is skipped too: the collect may have read
+// it before that job's work, so the next one decides.
 //
 // The MaxJobs cap counts only the jobs that take a slot (core.Job.TakesSlot): a job
 // waiting on the user whose session is not live (jobSessionLive) takes none. Rex blocks

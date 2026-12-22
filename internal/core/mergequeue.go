@@ -147,14 +147,17 @@ func (s *QueueStore) outlook(n int, head, gatheredAt string, now time.Time) queu
 // when auto-queue is off; otherwise those that target BaseBranch, are not explicitly
 // held (a hold means hands off), have no active job (jobs.HasActiveJob: the job may
 // move the head or hold unpushed work, so the head judged ready is not the one to merge)
-// and are not blocked by the attempt log. A terminal job does not keep a PR out.
+// nor one that ended after rm's gather started (jobs.endedSince: the PR was judged ready
+// before that job's work), and are not blocked by the attempt log. A job that ended
+// before the gather does not keep a PR out.
 func (a *App) EligibleEnqueue(rm RenderModel, s *QueueStore, jobs *JobStore, held map[int]bool, now time.Time) []QueueCandidate {
 	if !a.AutoQueue {
 		return nil
 	}
 	var out []QueueCandidate
 	for _, c := range rm.QueueReady {
-		if c.Base != a.BaseBranch || held[c.Number] || jobs.HasActiveJob(c.Number) || s.blocks(c, now) {
+		if c.Base != a.BaseBranch || held[c.Number] || jobs.HasActiveJob(c.Number) ||
+			jobs.endedSince(c.Number, rm.GeneratedAt) || s.blocks(c, now) {
 			continue
 		}
 		out = append(out, c)
