@@ -117,8 +117,11 @@ A running build is a process whose program matches
 `builds.xcode.process_pattern` (`xcodebuild`, `swift-build`); the tools above
 all end in one. Its worktree is the one its working folder is in (read once,
 with `lsof`), since the command line does not say. Several such processes in one
-folder are one build. A build started from the Xcode app is not seen: it runs
-no such process.
+folder are one build. Until that process shows up, the command that starts it
+(`tuist test`, a script matching `builds.xcode.build_patterns`) keeps the slot
+for as long as it runs; a build started with a tool (`builds.tool_patterns`)
+has no such command, and keeps it for `builds.grant_pending_seconds`. A build
+started from the Xcode app is not seen: it runs no such process.
 
 Xcode's build output is measured with the other folders of the ledger and
 cleaned up when it is left unused; see [Continuous clean-up](#continuous-clean-up).
@@ -320,7 +323,7 @@ through and the services do not start; the event log says so once
 | `builds.xcode.skip_patterns` | questions and fetches | Invocations matching a build pattern that are not builds. |
 | `builds.xcode.process_pattern` | `^(?:xcodebuild\|swift-build)$` | The program name of a running Xcode build. `""`: none is looked for. |
 | `builds.lane_slots` | 1 | Slots kept for module builds. |
-| `builds.grant_pending_seconds`, `builds.grant_gap_seconds` | 60, 30 | How long a build let through holds its slot before its process shows up, and after its process has gone. One command can run several builds in a row (a script that builds a tool, then the app); without the gap the slot was offered to the next in line between two of them, and that session was then refused. A session starting its own next build does not wait the gap out. A folder holds one slot, however many builds are let through in it, and a session's next build there takes over the one its last build left. |
+| `builds.grant_pending_seconds`, `builds.grant_gap_seconds` | 60, 30 | How long a build let through holds its slot before its process shows up, and after its process has gone. One command can run several builds in a row (a script that builds a tool, then the app); without the gap the slot was offered to the next in line between two of them, and that session was then refused. A session starting its own next build does not wait the gap out. An Xcode build whose command is still running keeps its slot past the first time: preparing the build (generating a project, fetching packages) can take minutes. A folder holds one slot, however many builds are let through in it, and a session's next build there takes over the one its last build left. |
 | `builds.watch_seconds` | 10 | How often the service looks for builds that have ended, to record how long each ran, and for the ones running, so that a short build's slot is freed soon after it; and for scripts that drive an emulator. See [Build times](#build-times). 0 for never. |
 | `builds.hook_deadline_seconds` | 20 | A build the hook cannot judge within this long is refused and told to retry. Keep it under the hook's `timeout` in `settings.json`. 0 for no deadline. |
 | `builds.heavy_modules` | `[]` | Modules whose tasks do not qualify for the module-build slot. |

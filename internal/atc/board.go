@@ -47,6 +47,8 @@ type Board struct {
 	// or one whose build has only just ended. Set by freeSlots.
 	starting int
 
+	// launchers is the folders launching found a build command running in; nil: not looked.
+	launchers map[string]bool
 	// dropped is the places in line current left out, by ticket: logged when the board
 	// is saved without them, which is when they are gone for good.
 	dropped map[string]drop
@@ -88,6 +90,17 @@ func (b *Board) building(dir string) bool {
 	return ok
 }
 
+// launching reports whether a command that starts an Xcode build is running in dir. The
+// processes are listed once per board, and only when a slot is about to lapse.
+func (b *Board) launching(dir string) bool {
+	if b.launchers == nil {
+		found, err := b.e.xcodeLaunchers(4 * time.Second)
+		must(err)
+		b.launchers = found
+	}
+	return b.launchers[dir]
+}
+
 // laneBuilds is the builds running, or just let through, in the module lane.
 func (b *Board) laneBuilds() *lane {
 	kept := &lane{at: map[string]float64{}}
@@ -119,6 +132,10 @@ func (b *Board) freeSlots() int {
 			grant["seen"] = b.now
 		case has(grant, "seen") && b.now-num(grant, "seen") < b.e.Builds.GrantGapSeconds,
 			!has(grant, "seen") && b.now-num(grant, "t") < b.e.Builds.GrantPendingSeconds:
+			b.starting++
+		case !has(grant, "seen") && b.launching(str(grant, "dir")):
+			// Past that time, but the command it was given for still runs: it prepares the
+			// build (generates a project, fetches packages), which can take minutes.
 			b.starting++
 		default:
 			continue

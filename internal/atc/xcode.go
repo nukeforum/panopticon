@@ -205,14 +205,11 @@ func (e *Env) xcodeProcesses(ps string, builds []build, index map[string]int) []
 	if len(found) == 0 {
 		return builds
 	}
-	folders := e.buildFolders(found)
+	folders := e.foldersOf(found, e.foldersPath())
 	for _, b := range found {
 		b.dir = "pid " + b.pid
 		if folder := folders[b.pid]; folder != "" {
-			b.dir = folder
-			if in := e.worktreeKeys(folder + "/"); !in.empty() {
-				b.dir = in.firstDir()
-			}
+			b.dir = e.buildDir(folder)
 		}
 		// A test run has several such processes at once in the one folder, and Gradle may
 		// be building there too: that is one build, the first listed.
@@ -237,6 +234,54 @@ func (e *Env) skipsXcode(c simpleCommand) bool {
 	return onlyCleans(c)
 }
 
+// xcodeLaunchers is the folders in which a command that starts an Xcode build is running,
+// whether or not the build itself has shown up: the worktrees its arguments name, or else
+// the one it works in.
+func (e *Env) xcodeLaunchers(timeout time.Duration) (map[string]bool, error) {
+	dirs := map[string]bool{}
+	if len(e.patterns.xcodeBuild) == 0 {
+		return dirs, nil
+	}
+	out, err := e.Run(timeout, "ps", "-axo", "pid=,etime=,command=")
+	if err != nil {
+		return nil, err
+	}
+	var unplaced []build
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		// The program's own name can differ in case from the command's: `python3` runs one
+		// called `Python` on a Mac.
+		if !e.xcodeBuilds(simpleCommand{strings.ToLower(pyBase(fields[2])), fields[3:]}) {
+			continue
+		}
+		named := e.worktreeKeys(strings.Join(fields[3:], " "))
+		for _, dir := range named.dirs {
+			dirs[dir] = true
+		}
+		if named.empty() {
+			unplaced = append(unplaced, build{pid: fields[0], elapsed: fields[1]})
+		}
+	}
+	if len(unplaced) > 0 {
+		for _, folder := range e.foldersOf(unplaced, e.path("xcode-launcher-folders.json")) {
+			dirs[e.buildDir(folder)] = true
+		}
+	}
+	return dirs, nil
+}
+
+// buildDir is where a build working in folder is counted: its worktree, or the folder
+// itself outside them.
+func (e *Env) buildDir(folder string) string {
+	if in := e.worktreeKeys(folder + "/"); !in.empty() {
+		return in.firstDir()
+	}
+	return folder
+}
+
 func (e *Env) foldersPath() string { return e.path("xcode-folders.json") }
 
 // buildFolder is the folder a running build works in, as once read, and when the build
@@ -246,12 +291,12 @@ type buildFolder struct {
 	Started float64 `json:"started"`
 }
 
-// buildFolders is the folder each build works in, by process id. It is asked of the
-// machine once per build and remembered: lsof takes seconds on a busy machine, and most
+// foldersOf is the folder each build works in, by process id. It is asked of the
+// machine once per build and remembered in the file at path: lsof takes seconds on a busy machine, and most
 // callers hold the lock that every session's hook waits on.
-func (e *Env) buildFolders(builds []build) map[string]string {
+func (e *Env) foldersOf(builds []build, path string) map[string]string {
 	known, kept := map[string]buildFolder{}, map[string]buildFolder{}
-	readJSON(e.foldersPath(), &known)
+	readJSON(path, &known)
 	folders, started := map[string]string{}, map[string]float64{}
 	var unread []string
 	for _, b := range builds {
@@ -271,7 +316,7 @@ func (e *Env) buildFolders(builds []build) map[string]string {
 	}
 	// Two writers may each lose what the other read; it is then read once more. Not being
 	// able to keep it costs time, not correctness.
-	_ = writeFile(e.foldersPath(), encode(kept, true))
+	_ = writeFile(path, encode(kept, true))
 	return folders
 }
 

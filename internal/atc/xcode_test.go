@@ -667,3 +667,56 @@ func TestBuildStartedWithAToolTakesABuildSlot(t *testing.T) {
 		t.Errorf("a pattern that does not compile is named: %v", err)
 	}
 }
+
+func TestASlotIsKeptWhileItsCommandPreparesTheBuild(t *testing.T) {
+	const python = "/opt/python/Python.app/Contents/MacOS/Python"
+	for _, c := range []struct {
+		name, process string
+		folder        string // under the worktrees; "" when it cannot be read
+		kept          bool
+	}{
+		{"works in the worktree", "/opt/bin/tuist test App", "alpha/ios", true},
+		{"names the worktree", python + ` client.py call run_tests {"path":"ALPHA"}`, "", true},
+		{"a launcher in front", "mise exec -- tuist build App", "alpha", true},
+		{"works in another worktree", "/opt/bin/tuist test App", "beta", false},
+		{"names another worktree", python + ` client.py call run_tests {"path":"BETA"}`, "alpha", false},
+		{"not a build", "/opt/bin/tuist generate", "alpha", false},
+		{"a mention", "/bin/zsh -c tuist test App", "alpha", false},
+		{"over", "", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, w := fixture(t)
+			e.Builds.Limit = 1
+			e.Builds.Xcode.BuildPatterns = append(e.Builds.Xcode.BuildPatterns, `python[\d.]*\s+\S+\.py\s+call\s+run_tests\b`)
+			var err error
+			if e.patterns, err = compilePatterns(e); err != nil {
+				t.Fatal(err)
+			}
+			alpha, beta, gamma := worktree(e, "alpha"), worktree(e, "beta"), worktree(e, "gamma")
+			if reason := bash(t, e, "sess-1", "tuist test App", alpha); reason != "" {
+				t.Fatalf("the first build is let through: %s", reason)
+			}
+			if c.process != "" {
+				w.procs = []string{strings.NewReplacer("ALPHA", alpha, "BETA", beta).Replace(c.process)}
+			}
+			if c.folder != "" {
+				w.folders = map[int]string{0: filepath.Join(filepath.Dir(alpha), c.folder)}
+			}
+			for range 3 { // looked at again and again, minutes past the pending time
+				w.now += e.Builds.GrantPendingSeconds + 1
+				reason := bash(t, e, "sess-2", "./gradlew assembleDebug", gamma)
+				if kept := strings.Contains(reason, "build limit reached"); kept != c.kept {
+					t.Fatalf("slot kept: %v, want %v: %s", kept, c.kept, reason)
+				}
+				if !c.kept {
+					return
+				}
+			}
+			// The command ends without having built anything: the slot is free at once.
+			w.procs, w.folders = nil, nil
+			if reason := bash(t, e, "sess-2", "./gradlew assembleDebug", gamma); reason != "" {
+				t.Errorf("with the command over the slot is free: %s", reason)
+			}
+		})
+	}
+}
