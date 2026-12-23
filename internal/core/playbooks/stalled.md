@@ -159,6 +159,20 @@ What the session should do:
 - **Ownership:** the job owns the PR's stalled work, and its prstall ticket if it has one. Usually it has none: stall tickets (`stallTickets`) were turned off on 2026-12-22. Announce on agentbus before any GitHub write, and check `agentbus read --peek` first so you don't duplicate a peer.
 - **Priority:** rebase > ci > feedback > stalled. If a feedback job is due (open class b threads), report that instead of fixing inline, unless the contract says this job covers it.
 - **Bounded bot rounds:** after replying to a CodeRabbit thread or posting `@coderabbitai review`, wait for its reply as long as panopticon's contract says (1 hour by default). Iterate at most the contract's number of rounds (3 by default), then hand back with the remaining finding as a decision.
+  To wait for a reply on a thread, run this in the background, with the thread's node id and the contract's wait in minutes:
+  ```zsh
+  thread='<thread id>' minutes='<minutes>'
+  for ((i = 0; i <= minutes; i++)); do
+    ((i == 0)) || sleep 60
+    last=$(gh api graphql -f id="$thread" -f query='query($id: ID!) { node(id: $id) { ... on PullRequestReviewThread {
+        isResolved comments(last: 1) { nodes { author { login } } } } } }' \
+      --jq '.data.node | if .isResolved then "resolved" else .comments.nodes[0].author.login // error("no thread or author") end') ||
+      { echo "the query failed: this says nothing about a reply"; exit 1; }
+    case $last in resolved | coderabbitai) break ;; esac
+  done
+  echo "last: $last"
+  ```
+  It ends once the thread is resolved or its last comment is the bot's; any other login at the end means no reply came in time. If the query fails, read the error, then run it again for the time that is left. Keep the filter in `--jq`, don't fetch `body`, and don't add `2>/dev/null`: zsh's `echo` turns the `\n` in a JSON string into real line breaks, so `echo "$json" | jq` fails on a multi-line comment, and with the error hidden that looks like "no reply yet". GraphQL calls the bot `coderabbitai`, REST `coderabbitai[bot]`.
 - **Stacked PRs:** if the base PR is the blocker, say so and stop. The base gets its own job.
 - **Output (status file):**
   - `waiting_on`: `[{who, what, since, draft?}]`
