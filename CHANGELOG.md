@@ -64,6 +64,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   chained in front of the build has to be made again (df00400).
 
 ### Fixed
+- ATC: an Xcode build whose project took more than a minute to prepare lost its
+  slot before `xcodebuild` started, and one build more than the limit then ran.
+  The slot is kept while the command that starts the build is running (1b7f7ca).
 - ATC: an emulator shut down to free memory is listed as that, with the time it
   had really gone unused, and not as unused for `devices.idle_seconds` (08736d9).
 - Jobs: a gather that was already running when a PR's job ended no longer
