@@ -64,6 +64,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   chained in front of the build has to be made again (df00400).
 
 ### Fixed
+- Stalled jobs: the playbook gives a loop that waits for a bot's reply on a
+  thread. A session wrote its own, which ran the full hour although CodeRabbit
+  had replied after two minutes: zsh's `echo` broke the JSON of a multi-line
+  comment, and the loop hid the error. The new one filters in `gh --jq`, and a
+  query that fails ends it instead of reading as "no reply yet" (638ac7b).
 - ATC: an Xcode build whose project took more than a minute to prepare lost its
   slot before `xcodebuild` started, and one build more than the limit then ran.
   The slot is kept while the command that starts the build is running (1b7f7ca).
